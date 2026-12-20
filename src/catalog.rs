@@ -24,17 +24,26 @@ mod hidden;
 #[path = "catalog_index.rs"]
 mod index;
 #[cfg(feature = "catalog-revamp")]
+#[path = "catalog_m5.rs"]
+mod m5;
+#[cfg(feature = "catalog-revamp")]
 #[path = "catalog_nav.rs"]
 mod nav;
 #[cfg(feature = "catalog-revamp")]
 #[path = "catalog_panes.rs"]
 mod panes;
 #[cfg(feature = "catalog-revamp")]
+#[path = "catalog_query.rs"]
+mod query;
+#[cfg(feature = "catalog-revamp")]
 #[path = "catalog_render.rs"]
 mod render;
 #[cfg(feature = "catalog-revamp")]
 #[path = "catalog_revamp.rs"]
 mod revamp;
+#[cfg(feature = "catalog-revamp")]
+#[path = "catalog_smart.rs"]
+mod smart;
 #[path = "catalog_style.rs"]
 pub(crate) mod style;
 #[cfg(feature = "catalog-revamp")]
@@ -145,6 +154,9 @@ pub struct Catalog {
     /// record. The shipping build keeps these sections as they are.
     #[cfg(feature = "catalog-revamp")]
     nav: nav::NavStore,
+    /// What M5 keeps (user smart folders, ...), in the same record.
+    #[cfg(feature = "catalog-revamp")]
+    m5: m5::M5Store,
     /// Fields of the saved view record this version does not know, and
     /// style sections it could not read (written back as they are).
     view_extra: serde_json::Map<String, serde_json::Value>,
@@ -489,7 +501,7 @@ impl Catalog {
             return Some(raw.clone());
         }
         #[cfg(feature = "catalog-revamp")]
-        let nav_default = self.nav.is_default();
+        let nav_default = self.nav.is_default() && self.m5.is_default();
         #[cfg(not(feature = "catalog-revamp"))]
         let nav_default = true;
         if self.hidden_folders.is_empty()
@@ -502,7 +514,10 @@ impl Catalog {
         let mut other = self.view_extra.clone();
         self.styles.write(&mut other);
         #[cfg(feature = "catalog-revamp")]
-        self.nav.write(&mut other);
+        {
+            self.nav.write(&mut other);
+            self.m5.write(&mut other);
+        }
         serde_json::to_value(crate::storage::CatalogViewRec {
             schema: crate::storage::CATALOG_VIEW_SCHEMA,
             hidden_folders: self.hidden_folders.iter().copied().collect(),
@@ -524,12 +539,14 @@ impl Catalog {
             && self.view_extra.is_empty()
             && self.styles.is_default()
             && self.nav.is_settled_default()
+            && self.m5.is_default()
         {
             return None;
         }
         let mut other = self.view_extra.clone();
         self.styles.write(&mut other);
         self.nav.write_settled(&mut other);
+        self.m5.write(&mut other);
         serde_json::to_value(crate::storage::CatalogViewRec {
             schema: crate::storage::CATALOG_VIEW_SCHEMA,
             hidden_folders: self.hidden_folders.iter().copied().collect(),
@@ -558,6 +575,9 @@ impl Catalog {
             let nav_revision = self.nav.revision.wrapping_add(1);
             self.nav = nav::NavStore::default();
             self.nav.revision = nav_revision;
+            let m5_revision = self.m5.revision.wrapping_add(1);
+            self.m5 = m5::M5Store::default();
+            self.m5.revision = m5_revision;
         }
         let Some(raw) = raw else {
             return;
@@ -585,6 +605,9 @@ impl Catalog {
                         },
                     );
                     self.nav.revision = nav_revision;
+                    let m5_revision = self.m5.revision;
+                    self.m5 = m5::M5Store::read(&mut self.view_extra);
+                    self.m5.revision = m5_revision;
                 }
             }
             _ => self.view_unreadable = Some(raw.clone()),
@@ -1965,7 +1988,9 @@ impl App {
             || self.catalog.revamp.color_apply.is_some()
             || self.catalog.revamp.status_dialog.is_some()
             || self.catalog.revamp.note_dialog.is_some()
-            || self.catalog.revamp.delete_dialog.is_some();
+            || self.catalog.revamp.delete_dialog.is_some()
+            || self.catalog.revamp.mine_editor.is_some()
+            || self.catalog.revamp.mine_delete.is_some();
         #[cfg(not(feature = "catalog-revamp"))]
         false
     }
@@ -2540,6 +2565,7 @@ impl App {
                     #[cfg(feature = "catalog-revamp")]
                     {
                         self.catalog.revamp.smart[FOLDER_TAB] = None;
+                        self.catalog.revamp.mine[FOLDER_TAB] = None;
                     }
                 }
             }

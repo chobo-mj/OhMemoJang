@@ -461,6 +461,55 @@ fn expanded_catalog_frame_costs() {
     }
 }
 
+/// M5-1: user smart folders over 20,000 memos — 20 open in the tree and
+/// one with 8 conditions selected in three panes (warm frames reuse the
+/// results), and the cold evaluation of all of them.
+#[cfg(feature = "catalog-revamp")]
+#[test]
+#[ignore]
+fn m5_smart_folder_frame_costs() {
+    use crate::catalog::{FOLDER_TAB, PROJECT_TAB};
+    for (tab, name) in [(FOLDER_TAB, "folders"), (PROJECT_TAB, "projects")] {
+        let mut app = expanded_app();
+        app.catalog.tab = tab;
+        app.bench_mine(20, 8);
+        let before = app.bench_mine_evaluations();
+        frames(
+            &format!("m5-1 expanded {name} 20000 smart folders 20×8 open"),
+            &mut app,
+            40,
+            |a, ui| a.catalog_ui(ui),
+        );
+        println!(
+            "  queries evaluated (incl. warmup): {}",
+            app.bench_mine_evaluations() - before
+        );
+        app.bench_view(1, false, "");
+        app.bench_select_mine(Some(3));
+        frames(
+            &format!("m5-1 expanded {name} 20000 smart folder 8 conditions selected, three panes"),
+            &mut app,
+            40,
+            |a, ui| a.catalog_ui(ui),
+        );
+        app.bench_view(0, false, "");
+        app.bench_select_mine(None);
+        // Cold: every result worked out again in one frame.
+        let mut costs = Vec::new();
+        for _ in 0..5 {
+            app.bench_mine_cold();
+            let start = Instant::now();
+            app.bench_projection();
+            costs.push(start.elapsed().as_secs_f64() * 1000.);
+        }
+        costs.sort_by(f64::total_cmp);
+        println!(
+            "m5-1 expanded {name} 20000 smart folders 20×8 cold: median {:.2} ms, max {:.2} ms",
+            costs[2], costs[4]
+        );
+    }
+}
+
 #[test]
 #[ignore]
 fn page_frame_costs() {

@@ -253,6 +253,8 @@ pub(super) enum NavAct {
     Empty,
     Smart,
     Dates,
+    /// Make a user smart folder (M5-1).
+    NewMine,
     SearchScope(u8),
     Builtin(usize),
     Preset(usize),
@@ -412,7 +414,9 @@ impl App {
             ui,
             rect,
             &GroupRow {
-                selected: selected && self.catalog.revamp.smart[FOLDER_TAB].is_none(),
+                selected: selected
+                    && self.catalog.revamp.smart[FOLDER_TAB].is_none()
+                    && self.catalog.revamp.mine[FOLDER_TAB].is_none(),
                 hovered: r.hovered(),
                 open: Some(self.catalog.folders[f].open),
                 icon: Icon::Folder,
@@ -477,6 +481,24 @@ impl App {
         count: Option<String>,
         group: &GroupLook,
     ) -> (egui::Response, bool) {
+        self.revamp_group_row_reserving(ui, id, selected, open, icon, title, count, group, 0.)
+    }
+
+    /// `revamp_group_row` keeping `reserve` points free at its right end
+    /// (for a small icon drawn over the row afterwards).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn revamp_group_row_reserving(
+        &self,
+        ui: &mut egui::Ui,
+        id: egui::Id,
+        selected: bool,
+        open: Option<bool>,
+        icon: Icon,
+        title: &str,
+        count: Option<String>,
+        group: &GroupLook,
+        reserve: f32,
+    ) -> (egui::Response, bool) {
         let (rect, _) = ui.allocate_exact_size(
             Vec2::new(ui.available_width(), self.catalog.revamp.look.row),
             Sense::hover(),
@@ -492,7 +514,7 @@ impl App {
                 icon,
                 title,
                 count: count.as_deref(),
-                reserve: 0.,
+                reserve,
             },
             group,
         );
@@ -515,7 +537,7 @@ impl App {
     /// The group a toolbar command works on: the selected real group.
     fn revamp_selected_key(&self) -> Option<super::nav::NodeKey> {
         let tab = self.catalog.tab.min(1);
-        if self.catalog.revamp.smart[tab].is_some() {
+        if self.catalog.revamp.smart[tab].is_some() || self.catalog.revamp.mine[tab].is_some() {
             return None;
         }
         if tab == FOLDER_TAB {
@@ -574,12 +596,16 @@ impl App {
                     .catalog
                     .folder_selected
                     .and_then(|f| self.catalog.folders.get(f))
-                    .filter(|_| self.catalog.revamp.smart[FOLDER_TAB].is_none())
-                {
+                    .filter(|_| {
+                        self.catalog.revamp.smart[FOLDER_TAB].is_none()
+                            && self.catalog.revamp.mine[FOLDER_TAB].is_none()
+                    }) {
                     Some(f) => format!("새 메모 — ‘{}’ 폴더에 만듭니다", f.title),
                     None => "새 메모 — 미분류로 만듭니다".into(),
                 }
-            } else if self.catalog.revamp.smart[PROJECT_TAB].is_some() {
+            } else if self.catalog.revamp.smart[PROJECT_TAB].is_some()
+                || self.catalog.revamp.mine[PROJECT_TAB].is_some()
+            {
                 "새 메모 — 미분류로 만듭니다".into()
             } else {
                 "새 메모 — 선택한 프로젝트 위치에 만듭니다".into()
@@ -1309,6 +1335,13 @@ impl App {
                         act = Some(Act::Nav(what));
                     }
                 }
+                ui.separator();
+                if icons::menu_item(ui, Icon::Preset, "새 스마트 폴더…", None)
+                    .on_hover_text("조건으로 메모를 모아 보는 가상 폴더 — 메모는 옮기지 않습니다")
+                    .clicked()
+                {
+                    act = Some(Act::Nav(NavAct::NewMine));
+                }
             }
             Tool::Presets => {
                 for (k, (name, what)) in BUILTIN.iter().enumerate() {
@@ -1525,6 +1558,7 @@ impl App {
                     self.toast = format!("프리셋은 {PRESET_LIMIT}개까지 저장할 수 있습니다");
                 }
             }
+            NavAct::NewMine => self.revamp_new_mine(),
             NavAct::DeletePreset(at) => {
                 let name = self
                     .catalog
@@ -1595,6 +1629,7 @@ impl App {
                     self.catalog.selection.clear();
                 }
                 self.catalog.revamp.smart[FOLDER_TAB] = None;
+                self.catalog.revamp.mine[FOLDER_TAB] = None;
             }
             Tool::Manual => self.catalog.folder_manual = !self.catalog.folder_manual,
             Tool::Manage => self.extra.project_manager = true,
@@ -1662,7 +1697,9 @@ impl App {
     /// option is on. Existing memos keep theirs.
     pub(super) fn revamp_new_project_memo(&mut self) -> usize {
         // A smart group never forces a place on a new memo: unfiled.
-        let target = if self.catalog.revamp.smart[PROJECT_TAB].is_some() {
+        let target = if self.catalog.revamp.smart[PROJECT_TAB].is_some()
+            || self.catalog.revamp.mine[PROJECT_TAB].is_some()
+        {
             None
         } else {
             self.revamp_project_target()

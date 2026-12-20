@@ -8,6 +8,8 @@ pub(super) enum GroupKey {
     Status(Location, Bucket),
     Date(Location, Age),
     Smart(Smart),
+    /// A user smart folder (M5) opened in the tree.
+    Mine(u64),
 }
 
 /// Sections opened or closed by hand in one view this session. Whether the
@@ -33,7 +35,7 @@ impl Options {
                 self.open_status.contains(&key) || (all && !self.closed_status.contains(&key))
             }
             GroupKey::Date(..) => !self.closed_dates.contains(&key),
-            GroupKey::Smart(_) => self.open_smart.contains(&key),
+            GroupKey::Smart(_) | GroupKey::Mine(_) => self.open_smart.contains(&key),
         }
     }
 
@@ -56,7 +58,7 @@ impl Options {
                     self.closed_dates.remove(&key);
                 }
             }
-            GroupKey::Smart(..) => {
+            GroupKey::Smart(..) | GroupKey::Mine(..) => {
                 if open {
                     self.open_smart.remove(&key);
                 } else {
@@ -103,6 +105,8 @@ pub(super) enum Section {
     Favorites,
     Recent,
     Smart,
+    /// User smart folders (M5-1).
+    Mine,
 }
 
 impl Section {
@@ -111,6 +115,7 @@ impl Section {
             Self::Favorites => "즐겨찾기",
             Self::Recent => "최근 접근",
             Self::Smart => "스마트 그룹",
+            Self::Mine => "내 스마트 폴더",
         }
     }
 
@@ -119,8 +124,18 @@ impl Section {
             Self::Favorites => icons::Icon::Star,
             Self::Recent => icons::Icon::History,
             Self::Smart => icons::Icon::Filter,
+            Self::Mine => icons::Icon::Preset,
         }
     }
+}
+
+/// What a user smart folder row counts: its query's memos (`None`: the
+/// query has a problem, or it was not worked out while folded) and how many
+/// the view shows with its filters and search.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct MineCount {
+    pub base: Option<usize>,
+    pub shown: usize,
 }
 
 /// Why a list has nothing to show.
@@ -132,6 +147,8 @@ pub(super) enum Empty {
     NoMatch,
     /// The group has no memos.
     Nothing,
+    /// A user smart folder whose query must be fixed (대상 없음 …).
+    Invalid,
 }
 
 /// What a group row counts. `count` is shown (memos of the group itself
@@ -162,14 +179,18 @@ pub(super) enum Row {
     Shortcut(Section, NodeKey),
     Smart(Smart, usize),
     Status(ProjectStatus, usize),
+    /// A user smart folder by ID.
+    Mine(u64, MineCount),
 }
 
 /// What a view shows its memos for: a group (`Folder(None)` is the folder
-/// view's unfiled inbox and top level) or a smart group.
+/// view's unfiled inbox and top level), a smart group or a user smart
+/// folder.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum Scope {
     Group(Location),
     Smart(Smart),
+    User(u64),
 }
 
 /// The state one view host draws with. The main window passes its own; a
@@ -192,6 +213,8 @@ pub(super) struct HostView<'a> {
     /// Every memo's place in the view's order, shared between builds while
     /// the memos and the sort stay the same (none: worked out here).
     pub ranks: Option<&'a [u32]>,
+    /// The view's user smart folders with their memos (M5-1).
+    pub mine: &'a [super::smart::Mine],
 }
 
 #[derive(Default)]
@@ -324,8 +347,26 @@ impl<'a> Builder<'a> {
     fn scope_node(&self) -> Option<Location> {
         match self.local.scope {
             Scope::Group(node) => Some(node),
-            Scope::Smart(_) => None,
+            Scope::Smart(_) | Scope::User(_) => None,
         }
+    }
+
+    /// A user smart folder's memos that the view shows: its filters, status
+    /// filter and search applied, in the view's order.
+    fn mine_shown(&self, ids: &[usize]) -> Vec<usize> {
+        let notes = &self.app.data.notes;
+        super::smart::shown(
+            ids,
+            |id| {
+                self.pass.get(id).copied().unwrap_or(false)
+                    && (self.local.query.is_empty() || self.hit.get(id).copied().unwrap_or(false))
+                    && notes
+                        .get(id)
+                        .and_then(super::index::bucket)
+                        .is_some_and(|b| self.shows(b))
+            },
+            &self.rank,
+        )
     }
 
     fn prepass(&mut self) {
@@ -749,23 +790,45 @@ impl<'a> Builder<'a> {
                     .extend(keys.into_iter().map(|k| Row::Shortcut(section, k)));
             }
         }
-        if !self.nav.smart {
-            return;
-        }
-        let kinds = smart.iter().filter(|ids| !ids.is_empty()).count();
-        self.p.rows.push(Row::Section(Section::Smart, kinds));
-        if self.nav.fold_smart {
-            return;
-        }
-        for (k, kind) in Smart::ALL.into_iter().enumerate() {
-            let ids = &smart[k];
-            if ids.is_empty() {
-                continue;
+        if self.nav.smart {
+            let kinds = smart.iter().filter(|ids| !ids.is_empty()).count();
+            self.p.rows.push(Row::Section(Section::Smart, kinds));
+            if !self.nav.fold_smart {
+                for (k, kind) in Smart::ALL.into_iter().enumerate() {
+                    let ids = &smart[k];
+                    if ids.is_empty() {
+                        continue;
+                    }
+                    self.p.rows.push(Row::Smart(kind, ids.len()));
+                    if !self.local.three && self.options.open(GroupKey::Smart(kind), self.nav) {
+                        let ids = ids.clone();
+                        self.push_memos(false, &ids, 2, None);
+                    }
+                }
             }
-            self.p.rows.push(Row::Smart(kind, ids.len()));
-            if !self.local.three && self.options.open(GroupKey::Smart(kind), self.nav) {
-                let ids = ids.clone();
-                self.push_memos(false, &ids, 2, None);
+        }
+        // User smart folders: no room is taken before the first is made.
+        let mine = self.local.mine;
+        if mine.is_empty() {
+            return;
+        }
+        self.p.rows.push(Row::Section(Section::Mine, mine.len()));
+        if self.nav.fold_mine {
+            return;
+        }
+        for m in mine {
+            let shown = m.ids.as_ref().map(|ids| self.mine_shown(ids));
+            self.p.rows.push(Row::Mine(
+                m.id,
+                MineCount {
+                    base: m.ids.as_ref().map(|ids| ids.len()),
+                    shown: shown.as_ref().map_or(0, Vec::len),
+                },
+            ));
+            if let Some(shown) = shown {
+                if !self.local.three && self.options.open(GroupKey::Mine(m.id), self.nav) {
+                    self.push_memos(false, &shown, 2, None);
+                }
             }
         }
     }
@@ -853,6 +916,27 @@ impl<'a> Builder<'a> {
                         self.p.list.push(Row::Empty(0, why));
                     } else {
                         self.push_memos(true, &ids, 0, None);
+                    }
+                }
+                Scope::User(id) => {
+                    let ids = self
+                        .local
+                        .mine
+                        .iter()
+                        .find(|m| m.id == id)
+                        .and_then(|m| m.ids.as_ref())
+                        .map(|ids| self.mine_shown(ids));
+                    match ids {
+                        Some(ids) if !ids.is_empty() => self.push_memos(true, &ids, 0, None),
+                        Some(_) => {
+                            let why = if self.nav.filtering() || !self.local.query.is_empty() {
+                                Empty::NoMatch
+                            } else {
+                                Empty::Nothing
+                            };
+                            self.p.list.push(Row::Empty(0, why));
+                        }
+                        None => self.p.list.push(Row::Empty(0, Empty::Invalid)),
                     }
                 }
                 Scope::Group(node) => {
@@ -999,6 +1083,14 @@ pub(super) struct ViewState {
     last_projection: Option<Rc<Projection>>,
     /// The folder deletion waiting for its confirmation.
     pub(super) delete_dialog: Option<super::panes::DeleteDialog>,
+    /// A selected user smart folder per view, shown instead of the selected
+    /// group (M5-1).
+    pub(super) mine: [Option<u64>; 2],
+    /// Results of the user smart folders.
+    pub(super) mine_cache: super::smart::MineCache,
+    /// The smart folder editor and the smart folder waiting to be deleted.
+    pub(super) mine_editor: Option<super::smart::Editor>,
+    pub(super) mine_delete: Option<u64>,
     #[cfg(test)]
     pub(super) hidden_button: Option<egui::Rect>,
     /// Projections built so far (benchmarks).
@@ -1049,6 +1141,10 @@ impl Default for ViewState {
             preview_key: None,
             last_projection: None,
             delete_dialog: None,
+            mine: [None; 2],
+            mine_cache: Default::default(),
+            mine_editor: None,
+            mine_delete: None,
             #[cfg(test)]
             hidden_button: None,
             #[cfg(test)]
@@ -1131,6 +1227,11 @@ impl App {
     /// What the current view shows its memos for.
     pub(super) fn revamp_scope(&self) -> Scope {
         let tab = self.catalog.tab.min(1);
+        if let Some(id) = self.catalog.revamp.mine[tab]
+            .filter(|&id| self.catalog.m5.smart(id).is_some_and(|d| d.shows_in(tab)))
+        {
+            return Scope::User(id);
+        }
         if let Some(smart) = self.catalog.revamp.smart[tab] {
             return Scope::Smart(smart);
         }
@@ -1174,10 +1275,12 @@ impl App {
                     .collect::<Vec<_>>(),
             ))
         });
+        // What the user smart folders worked out now read besides the index.
+        let mine_reads = self.revamp_mine_reads(tab, &nav, scope);
         // Titles are not in the index: searching and name order follow them
         // here. Hashed again only when a memo was borrowed for writing (the
         // preview's editor does so every frame without changing titles).
-        let titles = (!query.is_empty() || nav.sort == 2).then(|| {
+        let titles = (!query.is_empty() || nav.sort == 2 || mine_reads.titles).then(|| {
             let revision = (self.data.notes.revision(), self.data.notes.len());
             match state.titles {
                 Some((at, hash)) if at == revision => hash,
@@ -1198,7 +1301,8 @@ impl App {
             || matches!(scope, Scope::Smart(_))
             || nav.schedule != 0
             || nav.starred
-            || nav.sort == 3)
+            || nav.sort == 3
+            || mine_reads.schedules)
             .then(|| {
                 let revision = (self.data.notes.revision(), self.data.notes.len());
                 match state.schedules {
@@ -1210,6 +1314,21 @@ impl App {
                     }
                 }
             });
+        let mine = self.revamp_mine(
+            &mut state.mine_cache,
+            &nav,
+            scope,
+            &super::smart::MineInputs {
+                tab,
+                index: &index,
+                epoch: state.index.epoch,
+                today,
+                open: &open,
+                titles,
+                schedules,
+                activity: None,
+            },
+        );
         let key = crate::lists::key((
             (state.index.epoch, tab, today, state.three[tab]),
             state.folder_unfiled_open,
@@ -1253,6 +1372,7 @@ impl App {
                         nav.fold_favorites,
                         nav.fold_recent,
                         nav.fold_smart,
+                        nav.fold_mine,
                     ],
                     &nav.fold_status,
                     &nav.favorites,
@@ -1260,6 +1380,7 @@ impl App {
                 )),
                 state.options[tab].key(),
                 self.catalog.nav.revision,
+                mine.iter().map(|m| (m.id, m.key)).collect::<Vec<_>>(),
             ),
             // Ordered set: an unchanged set has the same key.
             &self.catalog.hidden_folders,
@@ -1310,6 +1431,7 @@ impl App {
                     keep: self.catalog.rename,
                     open: &open,
                     ranks: Some(&ranks),
+                    mine: &mine,
                 };
                 let projection = Rc::new(Projection::build(
                     self,
@@ -1614,6 +1736,7 @@ impl App {
                     }
                     self.catalog.folder_selected = None;
                     self.catalog.revamp.smart[FOLDER_TAB] = None;
+                    self.catalog.revamp.mine[FOLDER_TAB] = None;
                 }
                 self.catalog_folder_drop(ui, &r, None);
             }
@@ -1680,6 +1803,7 @@ impl App {
                             Empty::Inbox => "분류할 메모가 없습니다",
                             Empty::NoMatch => "조건에 맞는 메모가 없습니다",
                             Empty::Nothing => "메모가 없습니다",
+                            Empty::Invalid => "대상 없음 — 스마트 폴더의 조건을 고쳐야 합니다",
                         })
                         .color(ui::t(ui).muted),
                     );
@@ -1696,6 +1820,7 @@ impl App {
             Row::Shortcut(section, key) => self.revamp_shortcut_row(ui, section, key),
             Row::Smart(kind, count) => self.revamp_smart_row(ui, kind, count),
             Row::Status(status, count) => self.revamp_status_row(ui, status, count),
+            Row::Mine(id, count) => self.revamp_mine_row(ui, id, count),
         }
     }
 }
@@ -1821,6 +1946,7 @@ mod tests {
                 keep: None,
                 open: &[],
                 ranks: None,
+                mine: &[],
             },
             &BTreeSet::from([f]),
             today(),

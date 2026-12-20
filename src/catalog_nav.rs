@@ -326,6 +326,13 @@ pub(super) struct NavPrefs {
     pub selected: Option<NodeKey>,
     /// A selected smart group (code), shown instead of the selected group.
     pub smart_scope: Option<u8>,
+    /// A selected user smart folder (M5), shown instead of the selected
+    /// group.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mine_scope: Option<u64>,
+    /// The user smart folder section folded.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fold_mine: bool,
     /// Project view: expanded branches.
     #[serde(deserialize_with = "lenient_keys")]
     pub expanded: Vec<NodeKey>,
@@ -377,6 +384,8 @@ impl Default for NavPrefs {
             fold_status: vec![ProjectStatus::Archived.code()],
             selected: None,
             smart_scope: None,
+            mine_scope: None,
+            fold_mine: false,
             expanded: Vec::new(),
             unfiled_open: true,
             favorites: Vec::new(),
@@ -405,6 +414,8 @@ impl NavPrefs {
         Self {
             selected: d.selected,
             smart_scope: d.smart_scope,
+            mine_scope: d.mine_scope,
+            fold_mine: d.fold_mine,
             expanded: d.expanded,
             unfiled_open: d.unfiled_open,
             recent: d.recent,

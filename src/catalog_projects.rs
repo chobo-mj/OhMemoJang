@@ -427,7 +427,8 @@ impl App {
                     };
                     let group = look.group_for(self.revamp_branch_color(branch), own);
                     let selected = self.catalog.project_branch == Some(branch)
-                        && self.catalog.revamp.smart[PROJECT_TAB].is_none();
+                        && self.catalog.revamp.smart[PROJECT_TAB].is_none()
+                        && self.catalog.revamp.mine[PROJECT_TAB].is_none();
                     let out = self.revamp_group_row(
                         ui,
                         ui.id().with("branch"),
@@ -519,6 +520,7 @@ impl App {
                         } else {
                             self.catalog.project_branch = Some(branch);
                             self.catalog.revamp.smart[PROJECT_TAB] = None;
+                            self.catalog.revamp.mine[PROJECT_TAB] = None;
                             if !open && !self.catalog.revamp.three[PROJECT_TAB] {
                                 self.catalog.project_expanded.insert(branch);
                             }

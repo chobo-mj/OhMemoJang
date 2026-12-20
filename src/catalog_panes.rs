@@ -11,7 +11,7 @@
 //! view remembers between runs.
 use super::index::{Bucket, Index, Location};
 use super::nav::{self, NodeKey, ProjectStatus, Smart};
-use super::revamp::{GroupKey, Projection, Row, Scope, ScrollTo, Section};
+use super::revamp::{GroupKey, MineCount, Projection, Row, Scope, ScrollTo, Section};
 use super::visibility::Topology;
 use super::*;
 use crate::icons::{self, Icon};
@@ -171,6 +171,7 @@ pub(super) struct NoteDialog {
 pub(super) struct NavLive {
     selected: Option<NodeKey>,
     smart: Option<u8>,
+    mine: Option<u64>,
     expanded: Vec<NodeKey>,
     unfiled_open: bool,
 }
@@ -195,16 +196,18 @@ enum Crumb {
 }
 
 impl App {
-    fn revamp_tab(&self) -> usize {
+    pub(super) fn revamp_tab(&self) -> usize {
         self.catalog.tab.min(FOLDER_TAB)
     }
 
     pub(super) fn revamp_nav_live(&self, tab: usize) -> NavLive {
         let smart = self.catalog.revamp.smart[tab].map(Smart::code);
+        let mine = self.catalog.revamp.mine[tab];
         if tab == FOLDER_TAB {
             NavLive {
                 selected: self.catalog.folder_selected.map(NodeKey::Folder),
                 smart,
+                mine,
                 expanded: Vec::new(),
                 unfiled_open: self.catalog.revamp.folder_unfiled_open,
             }
@@ -220,6 +223,7 @@ impl App {
             NavLive {
                 selected: self.catalog.project_branch.map(NodeKey::of_branch),
                 smart,
+                mine,
                 expanded,
                 unfiled_open: self
                     .catalog
@@ -235,6 +239,7 @@ impl App {
         let view = &mut self.catalog.nav.views[tab];
         view.selected = after.selected;
         view.smart_scope = after.smart;
+        view.mine_scope = after.mine;
         view.expanded = after.expanded;
         view.unfiled_open = after.unfiled_open;
         if after.selected != before.selected {
@@ -254,6 +259,9 @@ impl App {
         let view = self.catalog.nav.views[tab].sanitized();
         if self.catalog.revamp.smart[tab].is_none() {
             self.catalog.revamp.smart[tab] = view.smart_scope();
+        }
+        if self.catalog.revamp.mine[tab].is_none() {
+            self.catalog.revamp.mine[tab] = view.mine_scope;
         }
         if tab == FOLDER_TAB {
             self.catalog.revamp.folder_unfiled_open = view.unfiled_open;
@@ -296,6 +304,7 @@ impl App {
     pub(super) fn revamp_select(&mut self, node: Location, reveal: bool) {
         let tab = self.revamp_tab();
         self.catalog.revamp.smart[tab] = None;
+        self.catalog.revamp.mine[tab] = None;
         self.catalog.revamp.peek = false;
         match node {
             Location::Folder(f) => {
@@ -347,6 +356,7 @@ impl App {
 
     fn revamp_select_smart(&mut self, smart: Smart) {
         let tab = self.revamp_tab();
+        self.catalog.revamp.mine[tab] = None;
         self.catalog.revamp.smart[tab] = Some(smart);
         self.catalog.revamp.peek = false;
     }
@@ -477,6 +487,15 @@ impl App {
                 out.push(("스마트 그룹".into(), Crumb::Root));
                 out.push((smart.title().into(), Crumb::Here));
             }
+            Scope::User(id) => {
+                out.push(("내 스마트 폴더".into(), Crumb::Root));
+                let name = self
+                    .catalog
+                    .m5
+                    .smart(id)
+                    .map_or_else(String::new, |d| d.name.clone());
+                out.push((name, Crumb::Here));
+            }
             Scope::Group(Location::Folder(Some(f))) => {
                 let top = Topology::new(&self.catalog.folders);
                 for a in top.ancestors(f).into_iter().rev() {
@@ -568,6 +587,11 @@ impl App {
                 .map(|n| n.text.clone())
                 .filter(|t| !t.trim().is_empty()),
             Scope::Smart(smart) => Some(smart.rule().into()),
+            Scope::User(id) => self
+                .catalog
+                .m5
+                .smart(id)
+                .map(|d| self.revamp_query_summary(&d.query)),
         };
         for (at, (label, target)) in all.into_iter().enumerate() {
             if at > 0 {
@@ -883,41 +907,149 @@ impl App {
             Section::Favorites => nav.fold_favorites,
             Section::Recent => nav.fold_recent,
             Section::Smart => nav.fold_smart,
+            Section::Mine => nav.fold_mine,
         };
         let look = self.catalog.revamp.look.clone();
-        let (r, _) = self.revamp_group_row(
+        // The smart sections end in a ＋ that makes a smart folder (M5-1).
+        let plus = matches!(section, Section::Smart | Section::Mine);
+        let (r, _) = self.revamp_group_row_reserving(
             ui,
             ui.id().with(("section", section)),
             false,
             Some(!folded),
             section.icon(),
             section.title(),
-            (look.view.counts && count > 0).then(|| count.to_string()),
+            (look.view.counts && count > 0 && section != Section::Mine).then(|| count.to_string()),
             &look.group,
+            if plus { 26. } else { 0. },
         );
         let mut hide_smart = false;
-        if section == Section::Smart {
-            r.context_menu(|ui| {
-                if icons::menu_item(ui, Icon::EyeOff, "스마트 그룹 감추기", None)
+        let mut new_mine = false;
+        if plus {
+            let at = Rect::from_center_size(
+                pos2(r.rect.right() - 13., r.rect.center().y),
+                Vec2::splat(22.),
+            );
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at));
+            if icons::small_icon(
+                &mut child,
+                Icon::Plus,
+                "새 스마트 폴더 — 조건으로 메모를 모아 보는 가상 폴더 (메모는 옮기지 않음)",
+            )
+            .clicked()
+            {
+                new_mine = true;
+            }
+        }
+        r.context_menu(|ui| {
+            if plus && icons::menu_item(ui, Icon::Plus, "새 스마트 폴더…", None).clicked() {
+                new_mine = true;
+                ui.close_menu();
+            }
+            if section == Section::Smart
+                && icons::menu_item(ui, Icon::EyeOff, "스마트 그룹 감추기", None)
                     .on_hover_text("보기 메뉴에서 다시 보이게 할 수 있습니다")
                     .clicked()
-                {
-                    hide_smart = true;
-                    ui.close_menu();
-                }
-            });
-        }
+            {
+                hide_smart = true;
+                ui.close_menu();
+            }
+        });
         if r.clicked() {
             let nav = self.revamp_nav_mut();
             let fold = match section {
                 Section::Favorites => &mut nav.fold_favorites,
                 Section::Recent => &mut nav.fold_recent,
                 Section::Smart => &mut nav.fold_smart,
+                Section::Mine => &mut nav.fold_mine,
             };
             *fold = !*fold;
         }
         if hide_smart {
             self.revamp_nav_mut().smart = false;
+        }
+        if new_mine {
+            self.revamp_new_mine();
+        }
+    }
+
+    /// A user smart folder: its glyph and color, name (★ first when it is a
+    /// favorite), and the count of its query (with what the view's filters
+    /// leave, when they leave less). Never a drop target.
+    pub(super) fn revamp_mine_row(&mut self, ui: &mut egui::Ui, id: u64, count: MineCount) {
+        let tab = self.revamp_tab();
+        let Some(def) = self.catalog.m5.smart(id).cloned() else {
+            return;
+        };
+        let three = self.catalog.revamp.three[tab];
+        let nav = self.catalog.nav.views[tab].sanitized();
+        let key = GroupKey::Mine(id);
+        let open = self.catalog.revamp.options[tab].open(key, &nav);
+        let selected = self.catalog.revamp.mine[tab] == Some(id);
+        let look = self.catalog.revamp.look.clone();
+        let editable = !self.catalog.m5.read_only();
+        let mut act = None;
+        ui.horizontal(|ui| {
+            ui.add_space(self.revamp_indent(ui, 1));
+            let text = match count.base {
+                None => Some("—".to_string()),
+                Some(n) if look.view.counts => Some(if count.shown != n {
+                    format!("{}/{n}", count.shown)
+                } else {
+                    n.to_string()
+                }),
+                Some(_) => None,
+            };
+            let title = if def.favorite {
+                format!("★ {}", def.name)
+            } else {
+                def.name.clone()
+            };
+            let (r, toggled) = self.revamp_group_row(
+                ui,
+                ui.id().with(("mine", id)),
+                selected,
+                (!three && count.base.is_some()).then_some(open),
+                super::smart::icon_of(&def),
+                &title,
+                text,
+                &look.group_for(def.color, None),
+            );
+            // Worked out only while hovering (names of the groups it uses).
+            let r = r.on_hover_ui(|ui| {
+                let summary = self.revamp_query_summary(&def.query);
+                ui.label(match count.base {
+                    None => format!("대상 없음 — 조건을 고쳐야 합니다\n{summary}"),
+                    Some(n) if count.shown != n => format!(
+                        "{summary}\n조건에 맞는 메모 {n}개 · 현재 표시 {}개 (추가 필터·검색)",
+                        count.shown
+                    ),
+                    Some(n) => format!("{summary}\n조건에 맞는 메모 {n}개"),
+                });
+            });
+            if r.clicked() {
+                if three || count.base.is_none() {
+                    self.revamp_select_mine(id);
+                } else {
+                    if !toggled {
+                        self.revamp_select_mine(id);
+                    }
+                    if toggled || !open {
+                        self.catalog.revamp.options[tab].toggle(key, &nav);
+                    }
+                }
+            }
+            if r.double_clicked() && editable {
+                act = Some(super::smart::MineAct::Edit);
+            }
+            r.context_menu(|ui| {
+                if let Some(a) = super::smart::mine_menu(ui, def.favorite, editable) {
+                    act = Some(a);
+                }
+            });
+        });
+        if let Some(act) = act {
+            self.revamp_mine_act(id, act);
         }
     }
 
@@ -1298,7 +1430,10 @@ impl App {
                 self.catalog.folders.get(f).is_some_and(|f| !f.deleted)
                     && hidden.get(f) != Some(&true)
             })
-            .filter(|_| self.catalog.revamp.smart[FOLDER_TAB].is_none());
+            .filter(|_| {
+                self.catalog.revamp.smart[FOLDER_TAB].is_none()
+                    && self.catalog.revamp.mine[FOLDER_TAB].is_none()
+            });
         let id = self.add_note(None);
         if let Some(f) = target {
             self.catalog.assign_notes(&[id], Some(f));
@@ -1314,7 +1449,7 @@ impl App {
     }
 
     /// The project-completion warning and the group-note dialog.
-    pub(super) fn revamp_nav_dialogs(&mut self, ctx: &egui::Context, _index: &Index) {
+    pub(super) fn revamp_nav_dialogs(&mut self, ctx: &egui::Context, index: &Index) {
         if let Some(dialog) = self.catalog.revamp.status_dialog.take() {
             let name = self
                 .data
@@ -1459,6 +1594,7 @@ impl App {
             }
         }
         self.revamp_delete_dialog(ctx);
+        self.revamp_mine_dialogs(ctx, index);
     }
 
     /// What a folder deletion takes: (folders below, memos of the folder,
@@ -1579,6 +1715,7 @@ impl App {
     /// pointing at the source.
     pub(crate) fn catalog_project_merged(&mut self, source: usize, target: usize) {
         self.catalog.nav.merge_project(source, target);
+        self.catalog.m5.merge_project(source, target);
         if self.catalog.styles.projects.contains_key(&source) {
             if let Some(style) = self.catalog.styles.projects.remove(&source) {
                 self.catalog.styles.projects.entry(target).or_insert(style);
@@ -1628,6 +1765,12 @@ impl App {
             self.catalog.revamp.index_epoch(),
             self.catalog.revamp.projection_builds,
         )
+    }
+
+    /// Benchmarks: work out the current view's projection (no drawing).
+    #[cfg(test)]
+    pub(crate) fn bench_projection(&mut self) {
+        self.revamp_projection(Local::now().date_naive());
     }
 
     /// Benchmarks: the 중요 filter of the current view.
@@ -2677,6 +2820,7 @@ pub(super) mod tests {
             keep: None,
             open: &[],
             ranks: None,
+            mine: &[],
         };
         let detached = HostView {
             tab: PROJECT_TAB,
@@ -2689,6 +2833,7 @@ pub(super) mod tests {
             keep: None,
             open: &[],
             ranks: None,
+            mine: &[],
         };
         assert_eq!(build(&app, &index, &main).order, [0]);
         assert_eq!(build(&app, &index, &detached).order, [3], "its own search");
