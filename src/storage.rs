@@ -1362,6 +1362,8 @@ impl App {
     /// copied in the background and stay readable meanwhile; everything is
     /// written in full to the new folder.
     fn switch_data_dir(&mut self, dir: &Path) {
+        #[cfg(feature = "catalog-revamp")]
+        self.clear_catalog_transients();
         if let Some(old) = self.saving.dir.take() {
             // Data already in the new folder is kept as a backup there
             // before this workspace is written over it.

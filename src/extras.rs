@@ -338,7 +338,7 @@ impl App {
                     "# {}",
                     self.data.notes[i]
                         .project
-                        .map(|p| self.data.projects[p].as_str())
+                        .and_then(|p| self.data.projects.get(p).map(String::as_str))
                         .unwrap_or("프로젝트 없음")
                 ))
                 .show_ui(ui, |ui| {

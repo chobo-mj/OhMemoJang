@@ -29,6 +29,8 @@ impl ProjectLocation {
     }
 }
 
+#[cfg(any(not(feature = "catalog-revamp"), test))]
+#[cfg_attr(feature = "catalog-revamp", allow(dead_code))]
 #[derive(Clone, Copy)]
 enum TreeRow {
     Branch(ProjectBranch, usize, (usize, usize)),
@@ -36,7 +38,7 @@ enum TreeRow {
 }
 
 impl App {
-    fn project_branch_location(&self, branch: ProjectBranch) -> Option<ProjectLocation> {
+    pub(super) fn project_branch_location(&self, branch: ProjectBranch) -> Option<ProjectLocation> {
         match branch {
             ProjectBranch::Project(id) => Some(ProjectLocation::root(Some(id))),
             ProjectBranch::Unfiled => Some(ProjectLocation::root(None)),
@@ -110,6 +112,7 @@ impl App {
             Some((id, self.catalog.project_folders[id].title.clone(), true));
     }
 
+    #[cfg(any(not(feature = "catalog-revamp"), test))]
     fn project_tree_rows(&self) -> Vec<TreeRow> {
         let mut memos = HashMap::<ProjectBranch, Vec<usize>>::new();
         let mut children = HashMap::<ProjectBranch, Vec<ProjectBranch>>::new();
@@ -173,7 +176,7 @@ impl App {
         rows
     }
 
-    pub(super) fn catalog_projects(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn catalog_project_controls(&mut self, ui: &mut egui::Ui, legacy: bool) {
         let target = self
             .catalog
             .project_branch
@@ -210,8 +213,15 @@ impl App {
             if ui.button("프로젝트 관리").clicked() {
                 self.desktop.project_popup = true;
             }
-            ui.toggle_value(&mut self.catalog.project_show_completed, "완료 메모 보기");
+            if legacy {
+                ui.toggle_value(&mut self.catalog.project_show_completed, "완료 메모 보기");
+            }
         });
+    }
+
+    #[cfg(not(feature = "catalog-revamp"))]
+    pub(super) fn catalog_projects(&mut self, ui: &mut egui::Ui) {
+        self.catalog_project_controls(ui, true);
         if self.catalog.selected.is_some_and(|id| {
             self.data.notes.get(id).is_none_or(|n| {
                 !self.visible(id) || n.purged || (n.done && !self.catalog.project_show_completed)
@@ -231,6 +241,30 @@ impl App {
                 .collect(),
         );
 
+        self.catalog_project_panes(ui, |app, tree, height| {
+            egui::ScrollArea::vertical()
+                .id_salt("catalog_project_items")
+                .max_height(height.max(0.))
+                .auto_shrink([false, false])
+                .show_rows(tree, 30., rows.len(), |ui, range| {
+                    app.catalog_drag_scroll(ui);
+                    for row in &rows[range] {
+                        match *row {
+                            TreeRow::Branch(branch, depth, count) => {
+                                app.project_tree_branch(ui, branch, depth, count)
+                            }
+                            TreeRow::Memo(id, depth) => app.project_tree_memo(ui, id, depth),
+                        }
+                    }
+                });
+        });
+    }
+
+    pub(super) fn catalog_project_panes(
+        &mut self,
+        ui: &mut egui::Ui,
+        draw_tree: impl FnOnce(&mut Self, &mut egui::Ui, f32),
+    ) {
         let height = panel_height(ui);
         let full =
             egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), height));
@@ -301,21 +335,7 @@ impl App {
                 .max_rect(tree_content),
         );
         tree.set_clip_rect(tree_content.intersect(ui.clip_rect()));
-        egui::ScrollArea::vertical()
-            .id_salt("catalog_project_items")
-            .max_height(tree_content.height().max(0.))
-            .auto_shrink([false, false])
-            .show_rows(&mut tree, 30., rows.len(), |ui, range| {
-                self.catalog_drag_scroll(ui);
-                for row in &rows[range] {
-                    match *row {
-                        TreeRow::Branch(branch, depth, count) => {
-                            self.project_tree_branch(ui, branch, depth, count)
-                        }
-                        TreeRow::Memo(id, depth) => self.project_tree_memo(ui, id, depth),
-                    }
-                }
-            });
+        draw_tree(self, &mut tree, tree_content.height());
         let mut memo = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt("project_preview")
@@ -325,7 +345,7 @@ impl App {
         self.catalog_preview(&mut memo, height);
     }
 
-    fn project_tree_branch(
+    pub(super) fn project_tree_branch(
         &mut self,
         ui: &mut egui::Ui,
         branch: ProjectBranch,
@@ -347,8 +367,20 @@ impl App {
                     ProjectBranch::Project(id) => {
                         format!("{}  {done}/{total}", self.data.projects[id])
                     }
-                    ProjectBranch::Unfiled => format!("미분류 메모  {done}/{total}"),
-                    ProjectBranch::Folder(id) => self.catalog.project_folders[id].title.clone(),
+                    ProjectBranch::Unfiled => {
+                        if cfg!(feature = "catalog-revamp") {
+                            format!("미분류 메모  {total}")
+                        } else {
+                            format!("미분류 메모  {done}/{total}")
+                        }
+                    }
+                    ProjectBranch::Folder(id) => {
+                        if cfg!(feature = "catalog-revamp") {
+                            format!("{}  {total}", self.catalog.project_folders[id].title)
+                        } else {
+                            self.catalog.project_folders[id].title.clone()
+                        }
+                    }
                 };
                 let open = self.catalog.project_expanded.contains(&branch);
                 let (response, _) = ui::tree_row(
@@ -422,7 +454,7 @@ impl App {
         true
     }
 
-    fn project_tree_memo(&mut self, ui: &mut egui::Ui, id: usize, depth: usize) {
+    pub(super) fn project_tree_memo(&mut self, ui: &mut egui::Ui, id: usize, depth: usize) {
         let note = &self.data.notes[id];
         let (mut done, day) = (note.done, note.date);
         let selecting = self.catalog_selecting();
@@ -484,6 +516,12 @@ impl App {
                 if !self.catalog_selecting() {
                     if r.clicked() {
                         let loc = self.project_note_location(id);
+                        #[cfg(feature = "catalog-revamp")]
+                        let loc = if self.valid_project_location(loc) {
+                            loc
+                        } else {
+                            ProjectLocation::root(None)
+                        };
                         self.catalog.project_branch = Some(
                             loc.folder.map_or(
                                 loc.project

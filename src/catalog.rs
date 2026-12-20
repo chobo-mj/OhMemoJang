@@ -14,6 +14,12 @@ use batch::{Action as BatchAction, DropTarget, Edit};
 mod projects;
 use projects::ProjectBranch;
 pub(crate) use projects::ProjectFolder;
+#[cfg(feature = "catalog-revamp")]
+#[path = "catalog_index.rs"]
+mod index;
+#[cfg(feature = "catalog-revamp")]
+#[path = "catalog_revamp.rs"]
+mod revamp;
 
 pub(crate) const PROJECT_TAB: usize = 0;
 pub(crate) const FOLDER_TAB: usize = 1;
@@ -61,6 +67,8 @@ pub struct Folder {
 
 #[derive(Default)]
 pub struct Catalog {
+    #[cfg(feature = "catalog-revamp")]
+    revamp: revamp::ViewState,
     pub tab: usize,
     pub folders: Vec<Folder>,
     pub assignments: BTreeMap<usize, usize>,
@@ -485,15 +493,12 @@ impl App {
             return;
         }
         if matches!(self.catalog.tab, FOLDER_TAB | PROJECT_TAB) {
-            // M0: isolate experimental widget IDs, but use the same model and
-            // legacy renderers until each replacement is ready.
-            if cfg!(feature = "catalog-revamp") {
-                ui.push_id(("catalog_revamp", self.catalog.tab), |ui| {
-                    self.catalog_tree_ui(ui)
-                });
-            } else {
-                self.catalog_tree_ui(ui);
-            }
+            #[cfg(feature = "catalog-revamp")]
+            ui.push_id(("catalog_revamp", self.catalog.tab), |ui| {
+                self.catalog_revamp_ui(ui)
+            });
+            #[cfg(not(feature = "catalog-revamp"))]
+            self.catalog_tree_ui(ui);
         } else {
             self.catalog_controls(ui);
             let mut cache = std::mem::take(&mut self.lists);
@@ -528,6 +533,7 @@ impl App {
         self.catalog_replace_window(ui.ctx());
     }
 
+    #[cfg(not(feature = "catalog-revamp"))]
     fn catalog_tree_ui(&mut self, ui: &mut egui::Ui) {
         if self.catalog.tab == FOLDER_TAB {
             self.catalog_folders(ui);
@@ -1888,6 +1894,8 @@ impl App {
         self.catalog.project_branch = None;
         self.catalog.project_expanded.clear();
         self.catalog.project_folder_rename = None;
+        #[cfg(feature = "catalog-revamp")]
+        self.clear_revamp_transients();
         self.lists = Default::default();
     }
 
@@ -1964,6 +1972,7 @@ impl App {
     }
 
     /// Visible memos by folder (`None`: not filed), reused until input.
+    #[cfg(not(feature = "catalog-revamp"))]
     fn catalog_folder_index(&mut self) -> std::rc::Rc<HashMap<Option<usize>, Vec<usize>>> {
         let mut cache = std::mem::take(&mut self.lists);
         let key = crate::lists::key((
@@ -1991,7 +2000,7 @@ impl App {
         self.lists = cache;
         index
     }
-    fn catalog_folders(&mut self, ui: &mut egui::Ui) {
+    fn catalog_folder_controls(&mut self, ui: &mut egui::Ui) {
         let previous_folder = self.catalog.folder_selected;
         ui.horizontal(|ui| {
             ui.toggle_value(&mut self.catalog.folder_manual, "수동 정렬");
@@ -2022,6 +2031,11 @@ impl App {
         if previous_folder != self.catalog.folder_selected {
             self.catalog.selection.clear();
         }
+    }
+
+    #[cfg(not(feature = "catalog-revamp"))]
+    fn catalog_folders(&mut self, ui: &mut egui::Ui) {
+        self.catalog_folder_controls(ui);
         let index = self.catalog_folder_index();
         let mut children: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
         for (id, folder) in self
@@ -2173,10 +2187,7 @@ impl App {
         );
     }
 
-    fn catalog_folder_node(&mut self, ui: &mut egui::Ui, f: usize, depth: usize) {
-        if depth > self.catalog.folders.len() {
-            return;
-        }
+    fn catalog_folder_header(&mut self, ui: &mut egui::Ui, f: usize, count: usize) -> bool {
         let selected = self.catalog.folder_selected == Some(f);
         let mut remove = false;
         let mut remove_all = false;
@@ -2232,10 +2243,6 @@ impl App {
                 crate::icons::Icon::Folder,
                 if selected { ui::accent(ui) } else { tone.muted },
             );
-            let count = self
-                .catalog_folder_index()
-                .get(&Some(f))
-                .map_or(0, Vec::len);
             ui.painter().text(
                 egui::pos2(rect.left() + 48., rect.center().y),
                 egui::Align2::LEFT_CENTER,
@@ -2307,6 +2314,7 @@ impl App {
                 Some((hovered, since)) if hovered == f && now - since >= 0.5 => {
                     self.catalog.folders[f].open = true;
                     self.catalog.hover_folder = None;
+                    ui.ctx().request_repaint();
                 }
                 Some((hovered, _)) if hovered == f => {}
                 _ => {
@@ -2324,13 +2332,25 @@ impl App {
         }
         if remove {
             self.catalog.remove_folder(f);
-            return;
+            return false;
         }
         if remove_all {
             self.trash_catalog_folder_with_notes(f);
+            return false;
+        }
+        self.catalog.folders[f].open
+    }
+
+    #[cfg(not(feature = "catalog-revamp"))]
+    fn catalog_folder_node(&mut self, ui: &mut egui::Ui, f: usize, depth: usize) {
+        if depth > self.catalog.folders.len() {
             return;
         }
-        if self.catalog.folders[f].open {
+        let count = self
+            .catalog_folder_index()
+            .get(&Some(f))
+            .map_or(0, Vec::len);
+        if self.catalog_folder_header(ui, f, count) {
             ui.indent(("catalog_folder", f), |ui| {
                 let notes = self
                     .catalog_folder_index()
@@ -2357,6 +2377,7 @@ impl App {
         }
     }
 
+    #[cfg(not(feature = "catalog-revamp"))]
     fn catalog_unfiled_drop(&mut self, ui: &mut egui::Ui) {
         let response = ui.add_sized(
             [ui.available_width(), self.catalog_folder_row_height()],
@@ -3921,6 +3942,8 @@ mod tests {
         let folder = a.catalog.create_folder();
         a.catalog.rename = None;
         a.catalog.tab = FOLDER_TAB;
+        #[cfg(feature = "catalog-revamp")]
+        a.expand_revamp_wiki();
         let ctx = egui::Context::default();
         let draw = |a: &mut App, events| {
             let _ = ctx.run(
@@ -4036,6 +4059,8 @@ mod tests {
     fn project_drop_uses_the_displayed_selection_as_one_command() {
         let mut app = App::sample(NaiveDate::from_ymd_opt(2026, 11, 23).unwrap());
         app.catalog.tab = PROJECT_TAB;
+        #[cfg(feature = "catalog-revamp")]
+        app.expand_revamp_wiki();
         app.catalog.project_expanded.insert(ProjectBranch::Unfiled);
         app.data.notes[0].project = None;
         app.data.notes[1].project = None;

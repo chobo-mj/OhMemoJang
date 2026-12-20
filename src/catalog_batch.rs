@@ -32,8 +32,10 @@ pub(super) enum Action {
 
 impl App {
     pub(super) fn catalog_project_visibility_key(&self) -> u64 {
-        let hidden: Vec<_> = self.extra.hidden_projects.iter().copied().collect();
-        let deleted: Vec<_> = self.extra.deleted_projects.iter().copied().collect();
+        let mut hidden: Vec<_> = self.extra.hidden_projects.iter().copied().collect();
+        let mut deleted: Vec<_> = self.extra.deleted_projects.iter().copied().collect();
+        hidden.sort_unstable();
+        deleted.sort_unstable();
         crate::lists::key((hidden, deleted))
     }
     pub(super) fn catalog_batch_ids(&self) -> Vec<usize> {
