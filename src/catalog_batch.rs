@@ -20,6 +20,10 @@ pub(super) enum Edit {
     Project(Vec<(usize, ProjectLocation, ProjectLocation)>),
     Trash(Vec<usize>),
     Order(OrderScope, Vec<usize>, Vec<usize>),
+    /// Hide marks that changed, and the folder structure they were computed
+    /// for (folder count, `visibility::structure_key`).
+    #[cfg(feature = "catalog-revamp")]
+    FolderVisibility(Vec<super::visibility::Change>, (usize, u64)),
 }
 
 #[derive(Clone, Copy)]
@@ -62,8 +66,8 @@ impl App {
             if ui.button("폴더 분류 해제").clicked() {
                 action = Some(Action::Folder(None));
             }
-            for (id, folder) in self.catalog.folders.iter().enumerate() {
-                if !folder.deleted && ui.button(self.catalog_folder_path(id)).clicked() {
+            for id in self.catalog_folder_targets() {
+                if ui.button(self.catalog_folder_path(id)).clicked() {
                     action = Some(Action::Folder(Some(id)));
                 }
             }
@@ -107,6 +111,31 @@ impl App {
         })
     }
 
+    /// Whether each general folder is hidden in the folder view (marked or
+    /// below a marked folder). Nothing is hidden in the shipping build.
+    #[cfg(feature = "catalog-revamp")]
+    pub(super) fn catalog_hidden_mask(&self) -> Vec<bool> {
+        super::visibility::Topology::new(&self.catalog.folders)
+            .effective(&self.catalog.hidden_folders)
+    }
+    #[cfg(not(feature = "catalog-revamp"))]
+    pub(super) fn catalog_hidden_mask(&self) -> Vec<bool> {
+        vec![false; self.catalog.folders.len()]
+    }
+
+    /// Folders offered as the destination of a new move: live and shown.
+    /// Undo still accepts any live folder.
+    pub(super) fn catalog_folder_targets(&self) -> Vec<usize> {
+        let hidden = self.catalog_hidden_mask();
+        (0..self.catalog.folders.len())
+            .filter(|&id| !self.catalog.folders[id].deleted && !hidden[id])
+            .collect()
+    }
+
+    fn catalog_hidden_target(&self, id: Option<usize>) -> bool {
+        id.is_some_and(|id| self.catalog_hidden_mask().get(id) == Some(&true))
+    }
+
     pub(super) fn catalog_valid_project(&self, id: Option<usize>) -> bool {
         id.is_none_or(|id| {
             id < self.data.projects.len()
@@ -120,6 +149,10 @@ impl App {
             return;
         }
         let edit = match action {
+            Action::Folder(target) if self.catalog_hidden_target(target) => {
+                self.toast = "숨긴 폴더로는 옮길 수 없습니다".into();
+                return;
+            }
             Action::Folder(target) if self.catalog_valid_folder(target) => Edit::Folder(
                 ids.into_iter()
                     .filter_map(|id| {
@@ -300,7 +333,7 @@ impl App {
         }
     }
 
-    fn catalog_apply_new(&mut self, edit: Edit) {
+    pub(super) fn catalog_apply_new(&mut self, edit: Edit) {
         if self.catalog_apply_edit(&edit, true) {
             self.catalog.undo.push(edit);
             if self.catalog.undo.len() > 30 {
@@ -324,6 +357,12 @@ impl App {
                     self.catalog.redo.push(edit);
                 }
             } else {
+                #[cfg(feature = "catalog-revamp")]
+                if matches!(edit, Edit::FolderVisibility(..)) {
+                    self.toast =
+                        "폴더 구조나 숨김 상태가 바뀌어 숨김 작업을 되돌릴 수 없습니다".into();
+                    return;
+                }
                 self.toast = "메모나 대상 위치가 바뀌어 작업을 되돌릴 수 없습니다".into();
             }
         }
@@ -353,7 +392,22 @@ impl App {
                     let (_, to) = endpoints(forward, old, new);
                     self.catalog.assign_notes(&[id], to);
                 }
-                (changes.len(), "폴더 위치 변경")
+                // Undo may return memos into a folder hidden since: allowed,
+                // and said, since they disappear from the folder view.
+                let hidden = self.catalog_hidden_mask();
+                let into_hidden = changes.iter().any(|&(_, old, new)| {
+                    endpoints(forward, old, new)
+                        .1
+                        .is_some_and(|f| hidden.get(f) == Some(&true))
+                });
+                (
+                    changes.len(),
+                    if into_hidden {
+                        "폴더 위치 변경 · 숨긴 폴더로 돌아감"
+                    } else {
+                        "폴더 위치 변경"
+                    },
+                )
             }
             Edit::Project(changes) => {
                 if changes.is_empty()
@@ -413,6 +467,10 @@ impl App {
                 self.catalog.order_revision = self.catalog.order_revision.wrapping_add(1);
                 (0, "메모 순서 변경")
             }
+            #[cfg(feature = "catalog-revamp")]
+            Edit::FolderVisibility(changes, structure) => {
+                return self.revamp_apply_visibility(changes, *structure, forward);
+            }
         };
         self.toast = if count == 0 {
             verb.into()
@@ -423,7 +481,7 @@ impl App {
         true
     }
 
-    fn catalog_changed(&mut self) {
+    pub(super) fn catalog_changed(&mut self) {
         crate::lists::CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.saving.request();
     }

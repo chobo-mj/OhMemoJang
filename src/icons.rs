@@ -48,6 +48,10 @@ pub enum Icon {
     ChevronUp,
     Check,
     Eye,
+    /// Eye with a slash: hide (not delete).
+    EyeOff,
+    /// Eye in a frame: show everything hidden.
+    EyeAll,
     Bell,
     Restore2,
     Stand,
@@ -513,19 +517,39 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             line((10.3, 11.), (10.3, 16.));
             line((13.7, 11.), (13.7, 16.));
         }
-        Icon::Eye => {
+        Icon::Eye | Icon::EyeOff | Icon::EyeAll => {
+            // EyeAll draws a smaller eye inside four corner brackets.
+            let (half, height) = if icon == Icon::EyeAll {
+                (6.5, 4.2)
+            } else {
+                (9.5, 6.2)
+            };
             let lid = |sign: f32| -> Vec<(f32, f32)> {
                 (0..=16)
                     .map(|k| {
                         let t = k as f32 / 16.;
-                        let x = 2.5 + 19. * t;
-                        (x, 12. + sign * 6.2 * (std::f32::consts::PI * t).sin())
+                        let x = 12. - half + 2. * half * t;
+                        (x, 12. + sign * height * (std::f32::consts::PI * t).sin())
                     })
                     .collect()
             };
             path(&lid(-1.));
             path(&lid(1.));
-            ring((12., 12.), 2.9);
+            ring((12., 12.), if icon == Icon::EyeAll { 2. } else { 2.9 });
+            match icon {
+                Icon::EyeOff => line((4.5, 4.5), (19.5, 19.5)),
+                Icon::EyeAll => {
+                    for (x, y, dx, dy) in [
+                        (3.5, 3.5, 1., 1.),
+                        (20.5, 3.5, -1., 1.),
+                        (3.5, 20.5, 1., -1.),
+                        (20.5, 20.5, -1., -1.),
+                    ] {
+                        path(&[(x + 4. * dx, y), (x, y), (x, y + 4. * dy)]);
+                    }
+                }
+                _ => {}
+            }
         }
         Icon::Bell => {
             path(&[

@@ -173,6 +173,35 @@ fn expanded_catalog_frame_costs() {
             );
         }
     }
+    // M2: hidden general folders (marks only; the shipping view ignores them).
+    #[cfg(feature = "catalog-revamp")]
+    {
+        app.catalog.tab = crate::catalog::FOLDER_TAB;
+        app.catalog.selected = None;
+        // Every other 20-deep chain: 500 folders and 5,000 filed memos.
+        app.catalog.hidden_folders = (0..1000).step_by(40).collect();
+        frames(
+            "expanded folders 20000 hidden=500",
+            &mut app,
+            40,
+            |a, ui| a.catalog_ui(ui),
+        );
+        let mut hide = false;
+        frames(
+            "expanded folders 20000 hide/reveal 20 every frame",
+            &mut app,
+            40,
+            |a, ui| {
+                hide = !hide;
+                if hide {
+                    a.catalog.hidden_folders.insert(20);
+                } else {
+                    a.catalog.hidden_folders.remove(&20);
+                }
+                a.catalog_ui(ui)
+            },
+        );
+    }
 }
 
 #[test]

@@ -85,6 +85,9 @@ struct Projection {
     rows: Vec<Row>,
     order: Vec<usize>,
     inbox_start: usize,
+    /// Folder view: which general folders are hidden, and how many.
+    hidden_mask: Vec<bool>,
+    hidden_count: usize,
 }
 
 impl Projection {
@@ -122,6 +125,8 @@ impl Projection {
         let mut projection = Self::default();
         if folder_view {
             projection.rows.push(Row::RootDrop);
+            projection.hidden_mask = index.topology.effective(hidden_folders);
+            projection.hidden_count = projection.hidden_mask.iter().filter(|&&h| h).count();
         }
         while let Some((node, depth)) = stack.pop() {
             if matches!(node, Location::Folder(Some(id)) if hidden_folders.contains(&id)) {
@@ -216,6 +221,10 @@ pub(super) struct ViewState {
     folder_unfiled_open: bool,
     project_initialized: bool,
     projection: Option<(u64, Rc<Projection>)>,
+    /// The hidden-folder dialog while it is open (folder view only).
+    pub(super) hidden_dialog: Option<super::hidden::Dialog>,
+    #[cfg(test)]
+    pub(super) hidden_button: Option<egui::Rect>,
 }
 
 impl Default for ViewState {
@@ -226,6 +235,9 @@ impl Default for ViewState {
             folder_unfiled_open: true,
             project_initialized: false,
             projection: None,
+            hidden_dialog: None,
+            #[cfg(test)]
+            hidden_button: None,
         }
     }
 }
@@ -234,6 +246,32 @@ impl App {
     #[cfg(test)]
     pub(super) fn expand_revamp_wiki(&mut self) {
         self.catalog.revamp.options[self.catalog.tab].wiki = true;
+    }
+
+    /// What the current tab shows: general folder rows, memos in display
+    /// order, the hidden folder count, and the index. Prunes the selection
+    /// as a frame would.
+    #[cfg(test)]
+    pub(super) fn revamp_shown(
+        &mut self,
+        today: NaiveDate,
+    ) -> (Vec<usize>, Vec<usize>, usize, Rc<Index>) {
+        let (index, projection) = self.revamp_projection(today);
+        self.revamp_retain_visible(&projection);
+        let folders = projection
+            .rows
+            .iter()
+            .filter_map(|row| match *row {
+                Row::Branch(Location::Folder(Some(id)), ..) => Some(id),
+                _ => None,
+            })
+            .collect();
+        (
+            folders,
+            projection.order.clone(),
+            projection.hidden_count,
+            index,
+        )
     }
 
     pub(super) fn clear_revamp_transients(&mut self) {
@@ -300,6 +338,8 @@ impl App {
             set_key(&options.open_status),
             set_key(&options.closed_status),
             set_key(&options.closed_dates),
+            // Ordered set: an unchanged set has the same key.
+            &self.catalog.hidden_folders,
         ));
         let projection =
             if let Some((_, projection)) = state.projection.as_ref().filter(|(k, _)| *k == key) {
@@ -310,7 +350,7 @@ impl App {
                     &index,
                     options,
                     state.folder_unfiled_open,
-                    &BTreeSet::new(),
+                    &self.catalog.hidden_folders,
                     today,
                 ));
                 state.projection = Some((key, projection.clone()));
@@ -358,6 +398,8 @@ impl App {
             }
             self.catalog_folder_controls(ui);
         } else {
+            // The dialog belongs to the folder view.
+            self.catalog.revamp.hidden_dialog = None;
             if !self.catalog.revamp.project_initialized {
                 self.catalog.project_expanded.insert(ProjectBranch::Unfiled);
                 self.catalog.revamp.project_initialized = true;
@@ -417,6 +459,15 @@ impl App {
         }
         let today = Local::now().date_naive();
         let (index, projection) = self.revamp_projection(today);
+        if folder_view {
+            // A folder hidden by an undo, a restore or another window.
+            let hidden = |f: usize| projection.hidden_mask.get(f) == Some(&true);
+            if self.catalog.folder_selected.is_some_and(hidden)
+                || self.catalog.rename.is_some_and(hidden)
+            {
+                self.revamp_visibility_changed();
+            }
+        }
         self.revamp_retain_visible(&projection);
         self.catalog_selection_bar(ui, projection.order.clone());
         let preview_fields = self.catalog.selected.and_then(|id| {
@@ -441,11 +492,11 @@ impl App {
                 // A large expanded folder tree cannot push the inbox offscreen.
                 let left_top = cols[0].cursor().min.y;
                 let (folders, inbox) = projection.rows.split_at(projection.inbox_start);
-                ui::section_header(
+                let live = self.catalog.folders.iter().filter(|f| !f.deleted).count();
+                self.revamp_folder_heading(
                     &mut cols[0],
-                    icons::Icon::Folder,
-                    "폴더",
-                    Some(self.catalog.folders.iter().filter(|f| !f.deleted).count()),
+                    live.saturating_sub(projection.hidden_count),
+                    projection.hidden_count,
                 );
                 self.revamp_tree(
                     &mut cols[0],
@@ -462,6 +513,9 @@ impl App {
             self.catalog_project_panes(ui, |app, tree, height| {
                 app.revamp_tree(tree, height, "projects", &projection.rows);
             });
+        }
+        if folder_view {
+            self.revamp_hidden_dialog(ui.ctx(), &index);
         }
         // Refresh after input, including mutations made by the preview or a
         // row context menu, before the shared drag handler consumes a release.

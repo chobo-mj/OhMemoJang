@@ -42,6 +42,11 @@ pub struct Saved {
     pub catalog_manual_order: Vec<(crate::catalog::OrderScope, Vec<usize>)>,
     pub project_folders: Vec<crate::catalog::ProjectFolder>,
     pub project_folder_assignments: Vec<(usize, usize)>,
+    /// Catalog view settings (`CatalogViewRec`), kept as raw JSON: a record
+    /// this version cannot read never fails the load and is written back
+    /// unchanged. Absent when there is nothing to keep.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog_view_v1: Option<serde_json::Value>,
     pub hidden_projects: Vec<usize>,
     pub deleted_projects: Vec<usize>,
     /// Wiki tabs deleted (soft) so they stay gone after a restart.
@@ -245,6 +250,24 @@ pub struct CatalogFolderRec {
     pub parent: Option<usize>,
     pub open: bool,
     pub deleted: bool,
+}
+
+/// Version of `CatalogViewRec` this program writes and reads. A record with
+/// a higher schema is kept as it is and treated as read-only.
+pub const CATALOG_VIEW_SCHEMA: u32 = 1;
+
+/// The catalog view settings of a workspace (`Saved::catalog_view_v1`):
+/// general folders hidden in the folder view, by folder ID.
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct CatalogViewRec {
+    pub schema: u32,
+    /// Sorted, without duplicates. Marks of deleted folders stay, so a
+    /// folder restored from the recycle bin keeps being hidden.
+    pub hidden_folders: Vec<usize>,
+    /// Fields a later version of the same schema wrote: kept as they are.
+    #[serde(flatten)]
+    pub other: serde_json::Map<String, serde_json::Value>,
 }
 
 /// User settings that are not in `prefs` (those are needed before the data
@@ -1069,6 +1092,7 @@ impl App {
                 .map(|(scope, ids)| (*scope, ids.clone()))
                 .collect(),
             project_folders: self.catalog.project_folders.clone(),
+            catalog_view_v1: self.catalog.view_record(),
             project_folder_assignments: self
                 .catalog
                 .project_assignments
@@ -1181,6 +1205,8 @@ impl App {
         self.catalog.manual_order = s.catalog_manual_order.iter().cloned().collect();
         self.catalog.project_folders = s.project_folders.clone();
         self.catalog.project_assignments = s.project_folder_assignments.iter().copied().collect();
+        // After the folders: marks are checked against them.
+        self.catalog.load_view_record(s.catalog_view_v1.as_ref());
         self.catalog.selected = None;
         self.extra.hidden_projects = s.hidden_projects.iter().copied().collect();
         self.extra.deleted_projects = s.deleted_projects.iter().copied().collect();

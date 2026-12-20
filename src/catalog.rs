@@ -15,11 +15,17 @@ mod projects;
 use projects::ProjectBranch;
 pub(crate) use projects::ProjectFolder;
 #[cfg(feature = "catalog-revamp")]
+#[path = "catalog_hidden.rs"]
+mod hidden;
+#[cfg(feature = "catalog-revamp")]
 #[path = "catalog_index.rs"]
 mod index;
 #[cfg(feature = "catalog-revamp")]
 #[path = "catalog_revamp.rs"]
 mod revamp;
+#[cfg(feature = "catalog-revamp")]
+#[path = "catalog_visibility.rs"]
+mod visibility;
 
 pub(crate) const PROJECT_TAB: usize = 0;
 pub(crate) const FOLDER_TAB: usize = 1;
@@ -92,6 +98,16 @@ pub struct Catalog {
     pub project_preview_width: f32,
     pub project_folders: Vec<ProjectFolder>,
     pub project_assignments: BTreeMap<usize, usize>,
+    /// General folders hidden in the folder view: explicit marks by folder
+    /// ID (a folder below a marked one is hidden too). Saved in every build;
+    /// only the development view reads it. Never changes folders, their
+    /// assignments or memos.
+    pub hidden_folders: BTreeSet<usize>,
+    /// Fields of the saved view record this version does not know.
+    view_extra: serde_json::Map<String, serde_json::Value>,
+    /// A saved view record this version cannot read: written back as it is,
+    /// and folder hiding stays read-only meanwhile.
+    view_unreadable: Option<serde_json::Value>,
     batch_targets: Vec<(egui::Rect, DropTarget)>,
     hover_folder: Option<(usize, f64)>,
     pub folder_selected: Option<usize>,
@@ -414,6 +430,58 @@ impl Catalog {
         if self.folder_selected == Some(f) {
             self.folder_selected = None;
         }
+        // Not restorable from the bin: its own hide mark goes. Children keep
+        // theirs and stay hidden under the new parent.
+        self.hidden_folders.remove(&f);
+    }
+
+    /// The saved view record (`Saved::catalog_view_v1`). `None` when there
+    /// is nothing to keep, so saves of users who never hid a folder stay as
+    /// before.
+    pub fn view_record(&self) -> Option<serde_json::Value> {
+        if let Some(raw) = &self.view_unreadable {
+            return Some(raw.clone());
+        }
+        if self.hidden_folders.is_empty() && self.view_extra.is_empty() {
+            return None;
+        }
+        serde_json::to_value(crate::storage::CatalogViewRec {
+            schema: crate::storage::CATALOG_VIEW_SCHEMA,
+            hidden_folders: self.hidden_folders.iter().copied().collect(),
+            other: self.view_extra.clone(),
+        })
+        .ok()
+    }
+
+    /// Read the saved view record after the folders. Marks beyond the folder
+    /// list are dropped (a new folder would otherwise inherit one); marks of
+    /// deleted folders stay for the recycle bin. A record of a newer schema
+    /// or one that does not parse is kept untouched and read-only.
+    pub fn load_view_record(&mut self, raw: Option<&serde_json::Value>) {
+        self.hidden_folders.clear();
+        self.view_extra.clear();
+        self.view_unreadable = None;
+        let Some(raw) = raw else {
+            return;
+        };
+        match serde_json::from_value::<crate::storage::CatalogViewRec>(raw.clone()) {
+            Ok(rec) if rec.schema <= crate::storage::CATALOG_VIEW_SCHEMA => {
+                let count = self.folders.len();
+                self.hidden_folders = rec
+                    .hidden_folders
+                    .into_iter()
+                    .filter(|&id| id < count)
+                    .collect();
+                self.view_extra = rec.other;
+            }
+            _ => self.view_unreadable = Some(raw.clone()),
+        }
+    }
+
+    /// Folder hiding cannot change while an unreadable record is kept.
+    #[cfg(feature = "catalog-revamp")]
+    pub fn view_read_only(&self) -> bool {
+        self.view_unreadable.is_some()
     }
 }
 
@@ -1716,6 +1784,14 @@ impl App {
         self.catalog.selection_ui && self.catalog.selection.active
     }
 
+    /// A catalog dialog that takes keys and drags away from the lists.
+    fn catalog_modal_open(&self) -> bool {
+        #[cfg(feature = "catalog-revamp")]
+        return self.revamp_hidden_dialog_open();
+        #[cfg(not(feature = "catalog-revamp"))]
+        false
+    }
+
     fn catalog_selection_bar(&mut self, ui: &mut egui::Ui, order: Vec<usize>) {
         if self.catalog.selection_order != order {
             self.catalog.selection_order = order;
@@ -1733,7 +1809,8 @@ impl App {
             || self.desktop.purge_target.is_some()
             || self.extra.picker.is_some()
             || self.extra.completion_scope.is_some()
-            || self.catalog.batch_completion.is_some();
+            || self.catalog.batch_completion.is_some()
+            || self.catalog_modal_open();
         let focused = ctx.memory(|m| m.has_focus(focus));
         self.catalog
             .selection
@@ -1796,11 +1873,9 @@ impl App {
                     ui.horizontal_wrapped(|ui| {
                         let r = ui.label("분류 해제");
                         self.catalog_folder_drop(ui, &r, None);
-                        for id in 0..self.catalog.folders.len() {
-                            if !self.catalog.folders[id].deleted {
-                                let r = ui.label(self.catalog_folder_path(id));
-                                self.catalog_folder_drop(ui, &r, Some(id));
-                            }
+                        for id in self.catalog_folder_targets() {
+                            let r = ui.label(self.catalog_folder_path(id));
+                            self.catalog_folder_drop(ui, &r, Some(id));
                         }
                     });
                 });
@@ -2191,6 +2266,8 @@ impl App {
         let selected = self.catalog.folder_selected == Some(f);
         let mut remove = false;
         let mut remove_all = false;
+        #[cfg(feature = "catalog-revamp")]
+        let mut hide = false;
         let inner = if self.catalog.rename == Some(f) {
             ui.horizontal(|ui| {
                 let r = ui.add(
@@ -2250,9 +2327,40 @@ impl App {
                 egui::FontId::proportional(13.5),
                 if selected { ui::accent(ui) } else { tone.ink },
             );
+            #[allow(unused_mut)]
+            let mut count_right = rect.right() - 10.;
+            // Hide sits on top of the row; it shows while the pointer is
+            // anywhere on the row (also over the icon itself) or on focus.
+            #[cfg(feature = "catalog-revamp")]
+            if (r.contains_pointer() || r.has_focus()) && !self.catalog.view_read_only() {
+                let hide_rect = egui::Rect::from_center_size(
+                    egui::pos2(rect.right() - 16., rect.center().y),
+                    Vec2::splat(22.),
+                );
+                let h = ui.interact(hide_rect, ui.id().with(("folder_hide", f)), Sense::click());
+                h.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "폴더 숨기기")
+                });
+                if h.hovered() {
+                    ui.painter().rect_filled(hide_rect, 5., tone.hover);
+                }
+                crate::icons::paint_icon(
+                    ui.painter(),
+                    hide_rect.shrink(4.),
+                    crate::icons::Icon::EyeOff,
+                    if h.hovered() { tone.ink } else { tone.muted },
+                );
+                if h.on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("폴더 숨기기 — 하위 폴더도 이 보기에서만 숨깁니다 (삭제 아님)")
+                    .clicked()
+                {
+                    hide = true;
+                }
+                count_right -= 26.;
+            }
             if count > 0 {
                 ui.painter().text(
-                    egui::pos2(rect.right() - 10., rect.center().y),
+                    egui::pos2(count_right, rect.center().y),
                     egui::Align2::RIGHT_CENTER,
                     count.to_string(),
                     egui::FontId::proportional(11.5),
@@ -2291,11 +2399,43 @@ impl App {
                     self.catalog.rename_focus = true;
                     ui.close_menu();
                 }
-                if ui.button("폴더 삭제 · 메모 유지").clicked() {
+                #[cfg(feature = "catalog-revamp")]
+                let hidden_below = self.revamp_hidden_below(f);
+                #[cfg(not(feature = "catalog-revamp"))]
+                let hidden_below = 0;
+                #[cfg(feature = "catalog-revamp")]
+                if ui
+                    .add_enabled(
+                        !self.catalog.view_read_only(),
+                        egui::Button::new("폴더 숨기기"),
+                    )
+                    .on_hover_text("폴더와 하위 폴더를 이 보기에서만 숨깁니다. 삭제되지 않습니다")
+                    .clicked()
+                {
+                    hide = true;
+                    ui.close_menu();
+                }
+                let keep = ui.button("폴더 삭제 · 메모 유지");
+                let keep = if hidden_below > 0 {
+                    keep.on_hover_text(format!(
+                        "숨긴 하위 폴더 {hidden_below}개는 삭제되지 않고 계속 숨겨집니다"
+                    ))
+                } else {
+                    keep
+                };
+                if keep.clicked() {
                     remove = true;
                     ui.close_menu();
                 }
-                if ui.button("폴더 삭제 · 메모 삭제").clicked() {
+                let all = ui.button("폴더 삭제 · 메모 삭제");
+                let all = if hidden_below > 0 {
+                    all.on_hover_text(format!(
+                        "숨긴 하위 폴더 {hidden_below}개와 그 메모도 함께 휴지통으로 옮깁니다"
+                    ))
+                } else {
+                    all
+                };
+                if all.clicked() {
                     remove_all = true;
                     ui.close_menu();
                 }
@@ -2336,6 +2476,11 @@ impl App {
         }
         if remove_all {
             self.trash_catalog_folder_with_notes(f);
+            return false;
+        }
+        #[cfg(feature = "catalog-revamp")]
+        if hide {
+            self.revamp_hide_folders(&[f]);
             return false;
         }
         self.catalog.folders[f].open
@@ -2512,6 +2657,7 @@ impl App {
             || self.desktop.purge_target.is_some()
             || self.catalog.replace_open
             || self.catalog.batch_completion.is_some()
+            || self.catalog_modal_open()
             || ctx.memory(|m| m.any_popup_open())
         {
             self.catalog.dragging = None;
@@ -2596,6 +2742,11 @@ impl App {
                         else {
                             continue;
                         };
+                        // Checked again on release: hidden since the press?
+                        #[cfg(feature = "catalog-revamp")]
+                        if !self.revamp_drop_allowed(&source, folder) {
+                            continue;
+                        }
                         match source {
                             FolderDrag::Notes(notes) => {
                                 self.catalog_batch_action(notes, BatchAction::Folder(folder))
@@ -3557,6 +3708,82 @@ mod tests {
             assert!(app.catalog.selection_order.contains(&1));
             assert!(app.snapshot(&dir) == before, "tab {tab} changed saved data");
         }
+    }
+
+    use crate::storage::Saved;
+
+    fn view_round_trip(source: &mut App) -> (Saved, App) {
+        let dir = std::env::temp_dir();
+        let json = serde_json::to_vec(&source.snapshot(&dir)).unwrap();
+        let saved: Saved = serde_json::from_slice(&json).unwrap();
+        let mut app = App::sample(NaiveDate::from_ymd_opt(2026, 12, 20).unwrap());
+        app.restore(&saved);
+        (saved, app)
+    }
+
+    #[test]
+    fn h08_hidden_folder_marks_survive_save_and_reload_in_every_build() {
+        let mut source = App::sample(NaiveDate::from_ymd_opt(2026, 12, 20).unwrap());
+        for _ in 0..3 {
+            source.catalog.create_folder();
+        }
+        source.catalog.folders[1].parent = Some(0);
+        source.catalog.folders[2].open = false;
+        source.catalog.assign_notes(&[1], Some(1));
+        // Nothing hidden: the field is not written, as in older saves.
+        let json = serde_json::to_string(&source.snapshot(&std::env::temp_dir())).unwrap();
+        assert!(!json.contains("catalog_view_v1"));
+
+        source.catalog.hidden_folders.extend([1, 2]);
+        let (saved, app) = view_round_trip(&mut source);
+        assert_eq!(
+            saved.catalog_view_v1,
+            Some(serde_json::json!({"schema": 1, "hidden_folders": [1, 2]}))
+        );
+        assert_eq!(app.catalog.hidden_folders, BTreeSet::from([1, 2]));
+        assert!(!app.catalog.folders[2].open && app.catalog.folders[0].open);
+        assert_eq!(app.catalog.folders[1].parent, Some(0));
+        assert_eq!(app.catalog.assignments, source.catalog.assignments);
+        let mut again = app;
+        assert!(view_round_trip(&mut again).0 == saved, "stable on resave");
+    }
+
+    #[test]
+    fn h08_unreadable_or_newer_view_records_are_kept_and_never_fail_the_load() {
+        let mut app = App::sample(NaiveDate::from_ymd_opt(2026, 12, 20).unwrap());
+        for _ in 0..3 {
+            app.catalog.create_folder();
+        }
+        // A mark beyond the folder list would hide the next new folder.
+        app.catalog.load_view_record(Some(&serde_json::json!({
+            "schema": 1, "hidden_folders": [2, 50], "folder_styles": [[0, "x"]]
+        })));
+        assert_eq!(app.catalog.hidden_folders, BTreeSet::from([2]));
+        assert_eq!(
+            app.catalog.view_record(),
+            Some(serde_json::json!({
+                "schema": 1, "hidden_folders": [2], "folder_styles": [[0, "x"]]
+            })),
+            "unknown fields of the same schema are kept"
+        );
+        for raw in [
+            serde_json::json!({"schema": 2, "hidden_folders": [1]}),
+            serde_json::json!({"schema": 1, "hidden_folders": "broken"}),
+            serde_json::json!([1, 2]),
+        ] {
+            app.catalog.load_view_record(Some(&raw));
+            assert!(app.catalog.hidden_folders.is_empty(), "{raw}");
+            assert_eq!(app.catalog.view_record(), Some(raw.clone()), "written back");
+            let mut saved = app.snapshot(&std::env::temp_dir());
+            saved.catalog_view_v1 = Some(raw.clone());
+            let text = serde_json::to_string(&saved).unwrap();
+            let read: Saved = serde_json::from_str(&text).expect("the load still works");
+            let mut reloaded = App::sample(NaiveDate::from_ymd_opt(2026, 12, 20).unwrap());
+            reloaded.restore(&read);
+            assert_eq!(reloaded.catalog.view_record(), Some(raw));
+        }
+        app.catalog.load_view_record(None);
+        assert_eq!(app.catalog.view_record(), None);
     }
 
     fn render_table_layout(a: &mut App, ctx: &egui::Context, width: f32) -> egui::FullOutput {

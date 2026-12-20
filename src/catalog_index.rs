@@ -1,3 +1,4 @@
+use super::visibility::Topology;
 use super::*;
 use chrono::NaiveDateTime;
 use std::rc::Rc;
@@ -118,56 +119,35 @@ pub(super) struct Index {
     pub project_roots: Vec<Location>,
     pub project_counts: HashMap<usize, (usize, usize)>,
     pub invalid_references: usize,
+    pub topology: Topology,
 }
 
 impl Index {
     fn build(app: &App) -> Self {
         let mut index = Self::default();
         let folders = &app.catalog.folders;
-        // Normalize invalid parents and break cycles in the display topology.
-        // Every live folder is reachable, and no persisted parent is modified.
-        let mut parents: Vec<_> = folders
+        // Invalid parents and cycles are normalized for display only (shared
+        // with folder hiding). Every live folder is reachable, and no
+        // persisted parent is modified.
+        let topology = Topology::new(folders);
+        index.invalid_references += topology.invalid_parents;
+        index.folder_roots = topology
+            .roots
             .iter()
-            .map(|folder| {
-                folder
-                    .parent
-                    .filter(|&p| folders.get(p).is_some_and(|f| !f.deleted))
-            })
+            .map(|&f| Location::Folder(Some(f)))
             .collect();
-        let mut visited = vec![false; folders.len()];
-        for id in 0..folders.len() {
-            if folders[id].deleted || visited[id] {
-                continue;
-            }
-            let mut path = Vec::new();
-            let mut cursor = Some(id);
-            while let Some(f) = cursor {
-                if visited[f] {
-                    if path.contains(&f) {
-                        parents[f] = None;
-                    }
-                    break;
-                }
-                visited[f] = true;
-                path.push(f);
-                cursor = parents[f];
+        for (parent, children) in topology.children.iter().enumerate() {
+            if !children.is_empty() {
+                index.children.insert(
+                    Location::Folder(Some(parent)),
+                    children
+                        .iter()
+                        .map(|&f| Location::Folder(Some(f)))
+                        .collect(),
+                );
             }
         }
-        for (id, folder) in folders.iter().enumerate().filter(|(_, f)| !f.deleted) {
-            if folder.parent.is_some() && parents[id].is_none() {
-                index.invalid_references += 1;
-            }
-            let node = Location::Folder(Some(id));
-            if let Some(parent) = parents[id] {
-                index
-                    .children
-                    .entry(Location::Folder(Some(parent)))
-                    .or_default()
-                    .push(node);
-            } else {
-                index.folder_roots.push(node);
-            }
-        }
+        index.topology = topology;
         index.folder_roots.push(Location::Folder(None));
 
         for id in 0..app.data.projects.len() {
