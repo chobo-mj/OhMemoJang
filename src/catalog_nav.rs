@@ -335,9 +335,16 @@ pub(super) struct NavPrefs {
     /// Most recently selected groups first, at most `RECENT`.
     #[serde(deserialize_with = "lenient_keys")]
     pub recent: Vec<NodeKey>,
+    /// The defaults the record was written with (`DEFAULTS`); a record
+    /// without it is older and gets what changed since (`upgrade`).
+    #[serde(default)]
+    pub defaults: u8,
     #[serde(flatten)]
     pub other: Map,
 }
+
+/// Version of the view defaults. 1: 미분류 날짜별 on.
+pub(super) const DEFAULTS: u8 = 1;
 
 pub(super) const RECENT: usize = 10;
 pub(super) const TARGETS: usize = 8;
@@ -354,7 +361,8 @@ impl Default for NavPrefs {
             kind: 0,
             schedule: 0,
             starred: false,
-            dates: false,
+            // Unfiled memos come grouped by creation date (today, this week…).
+            dates: true,
             completed: false,
             wiki: false,
             details: false,
@@ -373,12 +381,41 @@ impl Default for NavPrefs {
             unfiled_open: true,
             favorites: Vec::new(),
             recent: Vec::new(),
+            defaults: DEFAULTS,
             other: Map::new(),
         }
     }
 }
 
 impl NavPrefs {
+    /// A record written with older defaults takes the ones changed since:
+    /// 미분류 날짜별 became the default (its old default, off, was saved
+    /// along with every other choice).
+    pub(super) fn upgrade(&mut self) {
+        if self.defaults < 1 {
+            self.dates = true;
+        }
+        self.defaults = self.defaults.max(DEFAULTS);
+    }
+
+    /// The view without what navigation alone changes: the selection, the
+    /// expanded branches, the recent groups and the folded sections.
+    fn settled(&self) -> Self {
+        let d = Self::default();
+        Self {
+            selected: d.selected,
+            smart_scope: d.smart_scope,
+            expanded: d.expanded,
+            unfiled_open: d.unfiled_open,
+            recent: d.recent,
+            fold_favorites: d.fold_favorites,
+            fold_recent: d.fold_recent,
+            fold_smart: d.fold_smart,
+            fold_status: d.fold_status,
+            ..self.clone()
+        }
+    }
+
     /// Codes in range; an unknown code is the default.
     pub(super) fn sanitized(&self) -> Self {
         let mut s = self.clone();
@@ -570,7 +607,7 @@ pub(super) fn apply_builtin(k: usize, nav: &mut NavPrefs) {
         nav.kind = 0;
         nav.schedule = 0;
         nav.starred = false;
-        nav.dates = false;
+        nav.dates = NavPrefs::default().dates;
     };
     match k {
         0 => {
@@ -659,8 +696,19 @@ fn take_list<T: DeserializeOwned>(
 
 impl NavStore {
     pub(crate) fn is_default(&self) -> bool {
-        self.views.iter().all(|v| *v == NavPrefs::default())
-            && self.statuses.is_empty()
+        self.views.iter().all(|v| *v == NavPrefs::default()) && self.rest_default()
+    }
+
+    /// Like `is_default`, leaving out what navigation alone changes.
+    pub(crate) fn is_settled_default(&self) -> bool {
+        self.views
+            .iter()
+            .all(|v| v.settled() == NavPrefs::default())
+            && self.rest_default()
+    }
+
+    fn rest_default(&self) -> bool {
+        self.statuses.is_empty()
             && self.notes.is_empty()
             && self.presets.is_empty()
             && self.targets.is_empty()
@@ -680,6 +728,7 @@ impl NavStore {
         for (tab, key) in NAV_KEYS.iter().enumerate() {
             if let Some(mut view) = take::<NavPrefs>(extra, key) {
                 view.clean(tab, counts);
+                view.upgrade();
                 store.views[tab] = view;
             }
         }
@@ -723,9 +772,25 @@ impl NavStore {
 
     /// Write the sections that differ from the defaults into `map`.
     pub(crate) fn write(&self, map: &mut Map) {
+        self.write_as(map, false);
+    }
+
+    /// `write` without what navigation alone changes (`NavPrefs::settled`):
+    /// saving compares this, so clicking through groups does not rewrite
+    /// the workspace by itself (M4.5 R04).
+    pub(crate) fn write_settled(&self, map: &mut Map) {
+        self.write_as(map, true);
+    }
+
+    fn write_as(&self, map: &mut Map, settled: bool) {
         for (tab, key) in NAV_KEYS.iter().enumerate() {
-            if self.views[tab] != NavPrefs::default() {
-                if let Ok(value) = serde_json::to_value(&self.views[tab]) {
+            let view = if settled {
+                std::borrow::Cow::Owned(self.views[tab].settled())
+            } else {
+                std::borrow::Cow::Borrowed(&self.views[tab])
+            };
+            if *view != NavPrefs::default() {
+                if let Ok(value) = serde_json::to_value(&*view) {
                     map.insert((*key).into(), value);
                 }
             }
@@ -1160,5 +1225,51 @@ mod tests {
             "the target keeps its own"
         );
         assert_eq!(store.targets, [NodeKey::Project(1), NodeKey::Folder(3)]);
+    }
+
+    #[test]
+    fn older_records_turn_dates_on_once_and_navigation_stays_out_of_the_settled_record() {
+        // Written before `defaults`: 미분류 날짜별 comes on, the rest stays.
+        let mut extra = Map::new();
+        extra.insert(
+            NAV_KEYS[FOLDER_TAB].into(),
+            serde_json::json!({"dates": false, "sort": 2}),
+        );
+        let store = NavStore::read(&mut extra, counts());
+        assert!(store.views[FOLDER_TAB].dates);
+        assert_eq!(store.views[FOLDER_TAB].sort, 2);
+        assert_eq!(store.views[FOLDER_TAB].defaults, DEFAULTS);
+        // Turned off since: it stays off through a round trip.
+        let mut extra = Map::new();
+        extra.insert(
+            NAV_KEYS[FOLDER_TAB].into(),
+            serde_json::json!({"dates": false, "defaults": DEFAULTS}),
+        );
+        let mut store = NavStore::read(&mut extra, counts());
+        assert!(!store.views[FOLDER_TAB].dates);
+        let mut map = Map::new();
+        store.write(&mut map);
+        assert!(!NavStore::read(&mut map, counts()).views[FOLDER_TAB].dates);
+        // Navigation alone is in the full record only.
+        store.views[FOLDER_TAB].dates = true;
+        store.views[FOLDER_TAB].selected = Some(NodeKey::Folder(1));
+        store.touch_recent(FOLDER_TAB, NodeKey::Folder(1));
+        store.views[FOLDER_TAB].fold_smart = false;
+        store.views[PROJECT_TAB].expanded = vec![NodeKey::Project(0)];
+        let (mut full, mut settled) = (Map::new(), Map::new());
+        store.write(&mut full);
+        store.write_settled(&mut settled);
+        assert!(full.contains_key(NAV_KEYS[FOLDER_TAB]));
+        assert!(full.contains_key(NAV_KEYS[PROJECT_TAB]));
+        assert!(settled.is_empty(), "{settled:?}");
+        assert!(store.is_settled_default() && !store.is_default());
+        // A real choice is in both, without the navigation.
+        store.views[FOLDER_TAB].sort = 1;
+        let mut settled = Map::new();
+        store.write_settled(&mut settled);
+        let folder = &settled[NAV_KEYS[FOLDER_TAB]];
+        assert_eq!(folder["sort"], 1);
+        assert!(folder["selected"].is_null());
+        assert_eq!(folder["recent"], serde_json::json!([]));
     }
 }

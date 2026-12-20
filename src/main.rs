@@ -321,7 +321,7 @@ impl App {
             page: 0,
             active: 0,
             sidebar: true,
-            sidebar_width: 236.,
+            sidebar_width: prefs::SIDEBAR_START,
             sidebar_drag: None,
             split: true,
             dark: false,
@@ -883,8 +883,8 @@ impl App {
     fn search_shortcut(&mut self) {
         self.settings = false;
         self.sidebar = true;
-        if self.sidebar_width < 160. {
-            self.sidebar_width = 200.;
+        if self.sidebar_width < prefs::SIDEBAR_LABELS + prefs::SIDEBAR_PADDING {
+            self.sidebar_width = prefs::SIDEBAR_START;
         }
         self.focus_search = true;
     }
@@ -1265,7 +1265,7 @@ impl App {
         button.response.on_hover_text("프로젝트");
     }
     fn sidebar_ui(&mut self, ui: &mut egui::Ui) {
-        if ui.available_width() < 160. {
+        if ui.available_width() < prefs::SIDEBAR_LABELS {
             self.compact_sidebar(ui);
             return;
         }
@@ -1783,6 +1783,66 @@ mod workspace_layout_tests {
 #[cfg(test)]
 mod sidebar_edge_tests {
     use super::*;
+
+    /// The sidebar starts as narrow as its labels allow: every menu label is
+    /// drawn as text (not the icon-only sidebar) and ends inside the padding.
+    #[test]
+    fn the_sidebar_starts_narrow_with_every_label_whole() {
+        let mut app = App::sample(Local::now().date_naive());
+        assert_eq!(app.sidebar_width, prefs::SIDEBAR_START);
+        let ctx = egui::Context::default();
+        if let Ok(bytes) = std::fs::read("C:/Windows/Fonts/malgun.ttf") {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts
+                .font_data
+                .insert("korean".into(), egui::FontData::from_owned(bytes).into());
+            fonts
+                .families
+                .get_mut(&egui::FontFamily::Proportional)
+                .unwrap()
+                .insert(0, "korean".into());
+            ctx.set_fonts(fonts);
+        }
+        let draw = |app: &mut App| {
+            let mut input = egui::RawInput {
+                viewport_id: main_viewport(),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(1200., 900.),
+                )),
+                ..Default::default()
+            };
+            input.viewports.entry(main_viewport()).or_default();
+            ctx.run(input, |ctx| {
+                app.theme(ctx);
+                app.main_ui(ctx);
+            })
+        };
+        draw(&mut app);
+        let output = draw(&mut app);
+        let edge = prefs::SIDEBAR_START - prefs::SIDEBAR_PADDING / 2.;
+        for label in PAGES
+            .iter()
+            .map(|&(_, name, _)| name)
+            .chain(["빠른 메모", "설정"])
+        {
+            let rect = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == label => {
+                        Some(t.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("‘{label}’ is drawn as text"));
+            assert!(
+                rect.right() <= edge + 0.5,
+                "‘{label}’ ends at {} past {edge}",
+                rect.right()
+            );
+        }
+    }
 
     #[test]
     fn workspace_widths_restore_after_a_fresh_context() {

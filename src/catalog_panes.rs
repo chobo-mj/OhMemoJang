@@ -146,6 +146,15 @@ pub(super) struct StatusDialog {
     pub open_memos: usize,
 }
 
+/// A folder deletion waiting for its confirmation (M4.5 R01).
+pub(super) struct DeleteDialog {
+    pub folder: usize,
+    /// The memos go to the bin with the folders (else they become unfiled).
+    pub with_notes: bool,
+    /// The cancel button took the focus (on the first frame).
+    pub focused: bool,
+}
+
 /// The description and representative memo of a group, being edited.
 pub(super) struct NoteDialog {
     pub key: NodeKey,
@@ -343,7 +352,9 @@ impl App {
     }
 
     /// Open or close every group of the view (folders: their saved open
-    /// state; projects: the branches).
+    /// state; projects: the branches). Closing the project view folds
+    /// everything: the unfiled memos, the completed and wiki sections and
+    /// the smart groups' lists as well.
     pub(super) fn revamp_expand_all(&mut self, open: bool) {
         if self.catalog.tab == FOLDER_TAB {
             for folder in self.catalog.folders.iter_mut().filter(|f| !f.deleted) {
@@ -367,9 +378,17 @@ impl App {
                 .collect();
             self.catalog.project_expanded.extend(branches);
         } else {
-            self.catalog
-                .project_expanded
-                .retain(|b| *b == ProjectBranch::Unfiled);
+            self.catalog.project_expanded.clear();
+            let view = &self.catalog.nav.views[PROJECT_TAB];
+            if (view.completed || view.wiki) && !self.catalog.view_read_only() {
+                let nav = self.revamp_nav_mut();
+                nav.completed = false;
+                nav.wiki = false;
+            }
+            let options = &mut self.catalog.revamp.options[PROJECT_TAB];
+            options.reset_bucket(Bucket::Completed);
+            options.reset_bucket(Bucket::Wiki);
+            options.close_smart();
         }
     }
 
@@ -1438,6 +1457,120 @@ impl App {
                 None if open => self.catalog.revamp.note_dialog = Some(dialog),
                 None => {}
             }
+        }
+        self.revamp_delete_dialog(ctx);
+    }
+
+    /// What a folder deletion takes: (folders below, memos of the folder,
+    /// memos of the whole branch), live ones only.
+    fn revamp_delete_counts(&self, f: usize) -> (usize, usize, usize) {
+        let below = Topology::new(&self.catalog.folders).subtree(f);
+        let live = |i: &usize| {
+            self.data
+                .notes
+                .get(*i)
+                .is_some_and(|n| !n.deleted && !n.purged)
+        };
+        let direct = self
+            .catalog
+            .assignments
+            .iter()
+            .filter(|(i, &a)| a == f && live(i))
+            .count();
+        let all = self
+            .catalog
+            .assignments
+            .iter()
+            .filter(|(i, a)| below.contains(a) && live(i))
+            .count();
+        (below.len().saturating_sub(1), direct, all)
+    }
+
+    /// The confirmation of a folder deletion: what goes where, and cancel
+    /// focused so Enter or Esc keep everything (M4.5 R01).
+    fn revamp_delete_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut dialog) = self.catalog.revamp.delete_dialog.take() else {
+            return;
+        };
+        let f = dialog.folder;
+        if self.catalog.folders.get(f).is_none_or(|x| x.deleted) {
+            return;
+        }
+        let name = self.catalog.folders[f].title.clone();
+        let (below, direct, all) = self.revamp_delete_counts(f);
+        let hidden_below = self.revamp_hidden_below(f);
+        let with_notes = dialog.with_notes;
+        let mut open = true;
+        let mut choice = None;
+        ui::dialog(
+            ctx,
+            "catalog_folder_delete",
+            if with_notes {
+                "폴더와 메모 삭제"
+            } else {
+                "폴더 삭제"
+            },
+            [460., 230.],
+            true,
+            &mut open,
+            |ui| {
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                    choice = Some(false);
+                }
+                ui.label(RichText::new(format!("‘{name}’ 폴더를 삭제합니다")).strong());
+                ui.add_space(6.);
+                if with_notes {
+                    ui.label(format!(
+                        "하위 폴더 {below}개도 함께 삭제되고, 메모 {all}개는 휴지통으로 옮겨집니다. 휴지통에서 메모를 복원하면 폴더도 돌아옵니다."
+                    ));
+                    if hidden_below > 0 {
+                        ui::hint(
+                            ui,
+                            format!("숨긴 하위 폴더 {hidden_below}개와 그 메모도 포함됩니다"),
+                        );
+                    }
+                } else {
+                    ui.label(format!(
+                        "메모 {direct}개는 지우지 않고 폴더 분류만 해제되어 미분류로 남습니다. 하위 폴더 {below}개는 한 단계 위로 올라갑니다."
+                    ));
+                    if hidden_below > 0 {
+                        ui::hint(
+                            ui,
+                            format!("숨긴 하위 폴더 {hidden_below}개는 계속 숨겨집니다"),
+                        );
+                    }
+                }
+                ui::hint(ui, "삭제한 뒤 Ctrl+Z(실행 취소)로 되돌릴 수 있습니다");
+                ui.add_space(10.);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let delete = icons::icon_button(
+                        ui,
+                        Icon::Trash,
+                        if with_notes {
+                            "삭제 — 폴더와 메모를 휴지통으로 옮깁니다"
+                        } else {
+                            "삭제 — 폴더만 지우고 메모는 미분류로 남깁니다"
+                        },
+                    );
+                    if delete.clicked() {
+                        choice = Some(true);
+                    }
+                    let cancel =
+                        icons::icon_button(ui, Icon::Close, "취소 — 삭제하지 않고 닫습니다");
+                    if !std::mem::replace(&mut dialog.focused, true) {
+                        cancel.request_focus();
+                    }
+                    if cancel.clicked() {
+                        choice = Some(false);
+                    }
+                });
+            },
+        );
+        match choice {
+            Some(true) => self.revamp_delete_folder(f, with_notes),
+            Some(false) => {}
+            None if open => self.catalog.revamp.delete_dialog = Some(dialog),
+            None => {}
         }
     }
 
@@ -2559,5 +2692,248 @@ pub(super) mod tests {
         );
         assert_eq!(main.expanded, &main_open, "host states are untouched");
         assert!(detached.expanded.is_empty());
+    }
+
+    // ── M4.6: requested changes and the M4.5 P1 fixes ──────────────────
+
+    fn key(key: egui::Key) -> Vec<egui::Event> {
+        vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]
+    }
+
+    fn memo_rows(projection: &Projection) -> Vec<usize> {
+        projection
+            .rows
+            .iter()
+            .filter_map(|r| match *r {
+                Row::Memo(id, ..) => Some(id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn collapse_all_in_the_project_view_folds_the_unfiled_memos_and_the_wiki_too() {
+        let mut app = app();
+        app.catalog.tab = PROJECT_TAB;
+        app.data.notes[5].wiki = true;
+        app.catalog
+            .project_expanded
+            .extend([ProjectBranch::Unfiled, ProjectBranch::Project(0)]);
+        app.catalog.nav.views[PROJECT_TAB].wiki = true;
+        app.catalog.revamp.options[PROJECT_TAB]
+            .toggle(GroupKey::Smart(Smart::Today), &nav::NavPrefs::default());
+        let before = memo_rows(&app.revamp_projection(today()).1);
+        for id in [0, 3, 4, 5] {
+            assert!(before.contains(&id), "memo {id} shown before");
+        }
+        app.revamp_expand_all(false);
+        let after = memo_rows(&app.revamp_projection(today()).1);
+        assert!(after.is_empty(), "nothing open: {after:?}");
+        assert!(app.catalog.project_expanded.is_empty());
+        assert!(!app.catalog.nav.views[PROJECT_TAB].wiki);
+        // 모두 펼치기 opens the groups again (the wiki section stays folded).
+        app.revamp_expand_all(true);
+        let opened = memo_rows(&app.revamp_projection(today()).1);
+        assert!(opened.contains(&0) && opened.contains(&3) && !opened.contains(&5));
+    }
+
+    #[test]
+    fn unfiled_memos_come_by_date_by_default() {
+        let app = app();
+        assert!(app.catalog.nav.views[FOLDER_TAB].dates);
+        assert!(app.catalog.nav.views[PROJECT_TAB].dates);
+        assert!(nav::NavPrefs::default().dates);
+    }
+
+    #[test]
+    fn classifying_the_previewed_memo_previews_the_next_one() {
+        let mut app = app();
+        app.catalog.assignments.remove(&3);
+        app.catalog.assignments.remove(&4);
+        for folder in &mut app.catalog.folders {
+            folder.open = false;
+        }
+        let (_, order, ..) = app.revamp_shown(today());
+        assert_eq!(order, [3, 4, 5], "the unfiled memos");
+        app.catalog.selected = Some(4);
+        app.revamp_shown(today());
+        // Filed into a folder: the next memo takes the preview.
+        app.catalog_batch_action(vec![4], BatchAction::Folder(Some(4)));
+        app.revamp_shown(today());
+        assert_eq!(app.catalog.selected, Some(5));
+        // Completed, and the last one: the memo before it.
+        app.catalog_batch_action(vec![5], BatchAction::Complete(true));
+        app.revamp_shown(today());
+        assert_eq!(app.catalog.selected, Some(3));
+        // Trashed: none left in the list, the preview closes.
+        app.catalog_batch_action(vec![3], BatchAction::Trash);
+        app.revamp_shown(today());
+        assert_eq!(app.catalog.selected, None);
+        // A collapse (nothing about the memo changed) closes it as before.
+        app.catalog_history(false);
+        app.catalog.selected = Some(3);
+        app.revamp_shown(today());
+        app.catalog.revamp.folder_unfiled_open = false;
+        app.revamp_shown(today());
+        assert_eq!(app.catalog.selected, None);
+    }
+
+    #[test]
+    fn trashing_a_folder_memo_from_its_row_menu_can_be_undone() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.catalog.folders[0].open = true;
+        let out = run(&mut app, &ctx, 1200., vec![]);
+        let row = text_at(&out, "메모 0");
+        let secondary = |pressed| egui::Event::PointerButton {
+            pos: row,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        run(
+            &mut app,
+            &ctx,
+            1200.,
+            vec![egui::Event::PointerMoved(row), secondary(true)],
+        );
+        run(&mut app, &ctx, 1200., vec![secondary(false)]);
+        let out = run(&mut app, &ctx, 1200., vec![]);
+        click(
+            &mut app,
+            &ctx,
+            1200.,
+            button(&out, "휴지통으로 이동").center(),
+        );
+        assert!(app.data.notes[0].deleted, "trashed from the row menu");
+        app.catalog_history(false);
+        assert!(!app.data.notes[0].deleted, "Ctrl+Z brings it back");
+    }
+
+    #[test]
+    fn deleting_a_folder_asks_first_and_can_be_undone() {
+        let mut app = app();
+        let memos = memo_state(&app);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let ask = |app: &mut App, with_notes| {
+            app.catalog.revamp.delete_dialog = Some(DeleteDialog {
+                folder: 1,
+                with_notes,
+                focused: false,
+            });
+        };
+        // Enter goes to the focused cancel; Esc cancels too.
+        for cancel in [egui::Key::Enter, egui::Key::Escape] {
+            ask(&mut app, true);
+            run(&mut app, &ctx, 1200., vec![]);
+            let out = run(&mut app, &ctx, 1200., vec![]);
+            assert!(texts(&out)
+                .iter()
+                .any(|(t, _)| t.contains("‘B’ 폴더를 삭제합니다")));
+            run(&mut app, &ctx, 1200., key(cancel));
+            run(&mut app, &ctx, 1200., vec![]);
+            assert!(
+                app.catalog.revamp.delete_dialog.is_none(),
+                "{cancel:?} closes"
+            );
+            assert!(
+                !app.catalog.folders[1].deleted,
+                "{cancel:?} keeps the folder"
+            );
+            assert_eq!(memo_state(&app), memos);
+        }
+        // Confirmed, memos kept: they become unfiled and B1 moves up to A.
+        ask(&mut app, false);
+        run(&mut app, &ctx, 1200., vec![]);
+        let out = run(&mut app, &ctx, 1200., vec![]);
+        click(&mut app, &ctx, 1200., button(&out, "삭제 — ").center());
+        assert!(app.catalog.folders[1].deleted);
+        assert_eq!(app.catalog.assignments.get(&1), None);
+        assert_eq!(app.catalog.folders[2].parent, Some(0));
+        // Undo brings the folder, its child and its memo back; redo again.
+        app.catalog_history(false);
+        assert!(!app.catalog.folders[1].deleted);
+        assert_eq!(app.catalog.folders[2].parent, Some(1));
+        assert_eq!(memo_state(&app), memos);
+        app.catalog_history(true);
+        assert!(app.catalog.folders[1].deleted);
+        app.catalog_history(false);
+        // With the memos: the branch and its memos go to the bin.
+        app.revamp_delete_folder(1, true);
+        assert!(app.catalog.folders[1].deleted && app.catalog.folders[2].deleted);
+        assert!(app.data.notes[1].deleted && app.data.notes[2].deleted);
+        app.catalog_history(false);
+        assert!(!app.catalog.folders[1].deleted && !app.catalog.folders[2].deleted);
+        assert!(!app.data.notes[1].deleted && !app.data.notes[2].deleted);
+        assert_eq!(memo_state(&app), memos);
+        // Its hide mark and style come back with it.
+        app.revamp_hide_folders(&[3]);
+        app.catalog.set_group_style(
+            false,
+            3,
+            style::GroupStyle {
+                color: Some(style::PALETTE[2]),
+                ..Default::default()
+            },
+        );
+        app.revamp_delete_folder(3, false);
+        assert!(!app.catalog.hidden_folders.contains(&3));
+        app.catalog_history(false);
+        assert!(app.catalog.hidden_folders.contains(&3));
+        assert!(app.catalog.styles.folders.contains_key(&3));
+        // A stale undo is refused: the released memo was filed elsewhere.
+        app.catalog_history(true);
+        app.catalog.assignments.insert(3, 4);
+        app.catalog_history(false);
+        assert!(app.catalog.folders[3].deleted, "refused, nothing half done");
+    }
+
+    #[test]
+    fn navigation_alone_waits_for_a_real_write_the_exit_or_a_minute() {
+        let dir = std::env::temp_dir().join(format!("ohmemojang-m46-nav-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut app = app();
+        app.prefs.data_path = dir.display().to_string();
+        app.autosave(0., true);
+        let saved = |dir: &std::path::Path| {
+            crate::storage::read(dir)
+                .unwrap()
+                .unwrap()
+                .catalog_view_v1
+                .and_then(|v| v.get("folder_nav")?.get("selected").cloned())
+                .and_then(|v| serde_json::from_value::<NodeKey>(v).ok())
+        };
+        let navigate = |app: &mut App, f: usize| {
+            app.catalog.nav.views[FOLDER_TAB].selected = Some(NodeKey::Folder(f));
+            app.catalog.nav.touch_recent(FOLDER_TAB, NodeKey::Folder(f));
+            app.saving.request();
+        };
+        navigate(&mut app, 3);
+        app.autosave(10., false);
+        assert_eq!(saved(&dir), None, "navigation alone does not write");
+        // It rides along with a real change.
+        app.data.notes[5].title = "바뀐 제목".into();
+        app.saving.request();
+        app.autosave(20., false);
+        assert_eq!(saved(&dir), Some(NodeKey::Folder(3)));
+        navigate(&mut app, 4);
+        app.autosave(30., false);
+        assert_eq!(saved(&dir), Some(NodeKey::Folder(3)), "not within a minute");
+        app.saving.request();
+        app.autosave(85., false);
+        assert_eq!(saved(&dir), Some(NodeKey::Folder(4)), "a minute later");
+        navigate(&mut app, 0);
+        app.autosave(90., true);
+        assert_eq!(saved(&dir), Some(NodeKey::Folder(0)), "on exit");
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

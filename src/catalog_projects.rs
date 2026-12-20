@@ -641,6 +641,16 @@ impl App {
         } else {
             self.catalog.selected == Some(id)
         };
+        // A memo without a title says so instead of leaving a blank row.
+        #[cfg(feature = "catalog-revamp")]
+        let untitled = note.title.trim().is_empty();
+        #[cfg(feature = "catalog-revamp")]
+        let mut title = RichText::new(if untitled {
+            "제목 없음"
+        } else {
+            &note.title
+        });
+        #[cfg(not(feature = "catalog-revamp"))]
         let mut title = RichText::new(&note.title);
         #[cfg(feature = "catalog-revamp")]
         let height = {
@@ -652,6 +662,9 @@ impl App {
             }
             if let Some(color) = look.memo.color.filter(|_| !done && !selected) {
                 title = title.color(color);
+            }
+            if untitled && !done && !selected {
+                title = title.color(MUTED);
             }
             look.row
         };
@@ -683,6 +696,37 @@ impl App {
                     self.done_at(id, None, done);
                 }
                 let counter_width = if progress.is_some() { 48. } else { 0. };
+                // The whole row answers clicks; the title starts at its left
+                // (a sized label would center a short title).
+                #[cfg(feature = "catalog-revamp")]
+                let r = {
+                    let size = Vec2::new((ui.available_width() - counter_width).max(1.), height);
+                    let (rect, r) = ui.allocate_exact_size(size, Sense::click_and_drag());
+                    let text = title.text().to_owned();
+                    let galley = egui::WidgetText::from(title).into_galley(
+                        ui,
+                        Some(egui::TextWrapMode::Truncate),
+                        rect.width(),
+                        egui::TextStyle::Body,
+                    );
+                    let elided = galley.elided;
+                    if ui.is_rect_visible(rect) {
+                        ui.painter().galley(
+                            egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.),
+                            galley,
+                            ui.visuals().text_color(),
+                        );
+                    }
+                    r.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &text)
+                    });
+                    if elided {
+                        r.on_hover_text(text)
+                    } else {
+                        r
+                    }
+                };
+                #[cfg(not(feature = "catalog-revamp"))]
                 let r = ui.add_sized(
                     [(ui.available_width() - counter_width).max(1.), height],
                     egui::Label::new(title)

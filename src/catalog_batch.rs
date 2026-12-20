@@ -28,6 +28,28 @@ pub(super) enum Edit {
     /// apply.
     #[cfg(feature = "catalog-revamp")]
     NoteColors(Vec<(usize, Color32, Color32)>),
+    /// A confirmed folder deletion (M4.5 R01).
+    #[cfg(feature = "catalog-revamp")]
+    FolderDelete(Box<FolderDeletion>),
+}
+
+/// What a folder deletion changed, to take it back.
+#[cfg(feature = "catalog-revamp")]
+pub(super) struct FolderDeletion {
+    pub root: usize,
+    /// Marked deleted: the folder, or its whole branch when the memos go too.
+    pub folders: Vec<usize>,
+    /// Memos kept: the folder's parent, the children moved up to it and the
+    /// memos whose place in the folder was released.
+    pub parent: Option<usize>,
+    pub lifted: Vec<usize>,
+    pub released: Vec<usize>,
+    /// Memos sent to the bin with the folders.
+    pub trashed: Vec<usize>,
+    /// The folder's own hide mark and style, dropped with it (memos kept).
+    pub hidden: bool,
+    pub style: Option<super::style::GroupStyle>,
+    pub with_notes: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -522,6 +544,26 @@ impl App {
                 return self.revamp_apply_visibility(changes, *structure, forward);
             }
             #[cfg(feature = "catalog-revamp")]
+            Edit::FolderDelete(deletion) => {
+                if !self.revamp_apply_folder_delete(deletion, forward) {
+                    return false;
+                }
+                let name = self.catalog.folders[deletion.root].title.clone();
+                self.toast = match (forward, deletion.with_notes) {
+                    (true, true) => format!(
+                        "‘{name}’ 폴더와 메모 {}개를 휴지통으로 옮겼습니다 · Ctrl+Z로 되돌리기",
+                        deletion.trashed.len()
+                    ),
+                    (true, false) => format!(
+                        "‘{name}’ 폴더를 삭제했습니다 · 메모 {}개는 미분류로 · Ctrl+Z로 되돌리기",
+                        deletion.released.len()
+                    ),
+                    (false, _) => format!("‘{name}’ 폴더 삭제를 되돌렸습니다"),
+                };
+                self.catalog_changed();
+                return true;
+            }
+            #[cfg(feature = "catalog-revamp")]
             Edit::NoteColors(changes) => {
                 if changes.is_empty()
                     || !changes.iter().all(|&(id, old, new)| {
@@ -549,6 +591,171 @@ impl App {
     pub(super) fn catalog_changed(&mut self) {
         crate::lists::CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.saving.request();
+    }
+
+    /// A folder and the live folders below it, as the deletion with memos
+    /// marks them.
+    #[cfg(feature = "catalog-revamp")]
+    fn catalog_folder_branch(&self, f: usize) -> Vec<usize> {
+        let mut branch = vec![f];
+        let mut at = 0;
+        while at < branch.len() {
+            let parent = branch[at];
+            for (c, folder) in self.catalog.folders.iter().enumerate() {
+                if !folder.deleted && folder.parent == Some(parent) && !branch.contains(&c) {
+                    branch.push(c);
+                }
+            }
+            at += 1;
+        }
+        branch
+    }
+
+    /// Delete a folder after its confirmation, undoably: with its memos
+    /// (to the bin, with the folders below) or keeping them (they become
+    /// unfiled, the folders below move up).
+    #[cfg(feature = "catalog-revamp")]
+    pub(super) fn revamp_delete_folder(&mut self, f: usize, with_notes: bool) {
+        let Some(folder) = self.catalog.folders.get(f).filter(|x| !x.deleted) else {
+            return;
+        };
+        let parent = folder.parent;
+        let notes = &self.data.notes;
+        let deletion = if with_notes {
+            let folders = self.catalog_folder_branch(f);
+            let trashed = self
+                .catalog
+                .assignments
+                .iter()
+                .filter(|(_, a)| folders.contains(a))
+                .map(|(&i, _)| i)
+                .filter(|&i| notes.get(i).is_some_and(|n| !n.deleted && !n.purged))
+                .collect();
+            FolderDeletion {
+                root: f,
+                folders,
+                parent,
+                lifted: Vec::new(),
+                released: Vec::new(),
+                trashed,
+                hidden: false,
+                style: None,
+                with_notes,
+            }
+        } else {
+            FolderDeletion {
+                root: f,
+                folders: vec![f],
+                parent,
+                lifted: (0..self.catalog.folders.len())
+                    .filter(|&c| self.catalog.folders[c].parent == Some(f))
+                    .collect(),
+                released: self
+                    .catalog
+                    .assignments
+                    .iter()
+                    .filter(|(_, &a)| a == f)
+                    .map(|(&i, _)| i)
+                    .collect(),
+                trashed: Vec::new(),
+                hidden: self.catalog.hidden_folders.contains(&f),
+                style: self.catalog.styles.folders.get(&f).cloned(),
+                with_notes,
+            }
+        };
+        self.catalog_apply_new(Edit::FolderDelete(Box::new(deletion)));
+    }
+
+    /// Delete (`forward`) or bring back a folder as recorded. Refused when
+    /// the folders, their children or memos changed since.
+    #[cfg(feature = "catalog-revamp")]
+    fn revamp_apply_folder_delete(&mut self, d: &FolderDeletion, forward: bool) -> bool {
+        let folders = &self.catalog.folders;
+        let exists = |f: &usize| folders.get(*f).is_some_and(|x| x.deleted != forward);
+        if !d.folders.iter().all(exists) {
+            return false;
+        }
+        let notes = &self.data.notes;
+        let assignments = &self.catalog.assignments;
+        let ready = if d.with_notes {
+            let mut branch = d.folders.clone();
+            branch.sort_unstable();
+            let mut now = if forward {
+                self.catalog_folder_branch(d.root)
+            } else {
+                branch.clone()
+            };
+            now.sort_unstable();
+            now == branch
+                && d.trashed.iter().all(|&i| {
+                    notes
+                        .get(i)
+                        .is_some_and(|n| !n.purged && n.deleted != forward)
+                })
+        } else if forward {
+            // Exactly the recorded children and memos are in the folder.
+            let sorted = |mut v: Vec<usize>| {
+                v.sort_unstable();
+                v
+            };
+            let children: Vec<usize> = (0..folders.len())
+                .filter(|&c| folders[c].parent == Some(d.root))
+                .collect();
+            let members: Vec<usize> = assignments
+                .iter()
+                .filter(|(_, &a)| a == d.root)
+                .map(|(&i, _)| i)
+                .collect();
+            sorted(children) == sorted(d.lifted.clone())
+                && sorted(members) == sorted(d.released.clone())
+        } else {
+            // The children are still where the deletion put them and the
+            // memos still unfiled.
+            d.lifted
+                .iter()
+                .all(|&c| folders.get(c).is_some_and(|x| x.parent == d.parent))
+                && d.released
+                    .iter()
+                    .all(|&i| notes.get(i).is_some() && !assignments.contains_key(&i))
+        };
+        if !ready {
+            return false;
+        }
+        if forward {
+            // The existing deletions: the branch and its members were just
+            // checked to be the recorded ones.
+            if d.with_notes {
+                self.trash_catalog_folder_with_notes(d.root);
+                self.catalog.folder_revision = self.catalog.folder_revision.wrapping_add(1);
+            } else {
+                self.catalog.remove_folder(d.root);
+            }
+        } else {
+            for &b in &d.folders {
+                self.catalog.folders[b].deleted = false;
+            }
+            if d.with_notes {
+                for &i in &d.trashed {
+                    self.restore_note(i);
+                }
+            } else {
+                for &c in &d.lifted {
+                    self.catalog.folders[c].parent = Some(d.root);
+                }
+                for &i in &d.released {
+                    self.catalog.assignments.insert(i, d.root);
+                }
+                if d.hidden {
+                    self.catalog.hidden_folders.insert(d.root);
+                }
+                if let Some(style) = &d.style {
+                    self.catalog.styles.folders.insert(d.root, style.clone());
+                    self.catalog.styles.revision = self.catalog.styles.revision.wrapping_add(1);
+                }
+            }
+            self.catalog.folder_revision = self.catalog.folder_revision.wrapping_add(1);
+        }
+        true
     }
 }
 

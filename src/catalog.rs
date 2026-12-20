@@ -511,6 +511,33 @@ impl Catalog {
         .ok()
     }
 
+    /// The view record without what navigation alone changes (selection,
+    /// expansion, recent groups, folded sections). Autosave compares this
+    /// one: clicking through groups rides along with the next real write,
+    /// the exit, or a write at most once a minute (M4.5 R04).
+    #[cfg(feature = "catalog-revamp")]
+    pub(crate) fn view_record_settled(&self) -> Option<serde_json::Value> {
+        if let Some(raw) = &self.view_unreadable {
+            return Some(raw.clone());
+        }
+        if self.hidden_folders.is_empty()
+            && self.view_extra.is_empty()
+            && self.styles.is_default()
+            && self.nav.is_settled_default()
+        {
+            return None;
+        }
+        let mut other = self.view_extra.clone();
+        self.styles.write(&mut other);
+        self.nav.write_settled(&mut other);
+        serde_json::to_value(crate::storage::CatalogViewRec {
+            schema: crate::storage::CATALOG_VIEW_SCHEMA,
+            hidden_folders: self.hidden_folders.iter().copied().collect(),
+            other,
+        })
+        .ok()
+    }
+
     /// Read the saved view record after the folders and projects. Marks and
     /// styles beyond the folder or project list are dropped (a new folder
     /// would otherwise inherit one); those of deleted folders stay for the
@@ -1937,7 +1964,8 @@ impl App {
             || self.catalog.revamp.style_dialog.is_some()
             || self.catalog.revamp.color_apply.is_some()
             || self.catalog.revamp.status_dialog.is_some()
-            || self.catalog.revamp.note_dialog.is_some();
+            || self.catalog.revamp.note_dialog.is_some()
+            || self.catalog.revamp.delete_dialog.is_some();
         #[cfg(not(feature = "catalog-revamp"))]
         false
     }
@@ -2454,8 +2482,13 @@ impl App {
 
     fn catalog_folder_header(&mut self, ui: &mut egui::Ui, f: usize, count: usize) -> bool {
         let selected = self.catalog.folder_selected == Some(f);
+        #[cfg(not(feature = "catalog-revamp"))]
         let mut remove = false;
+        #[cfg(not(feature = "catalog-revamp"))]
         let mut remove_all = false;
+        // A deletion asked for (with the memos or not), confirmed in a dialog.
+        #[cfg(feature = "catalog-revamp")]
+        let mut delete_ask: Option<bool> = None;
         #[cfg(feature = "catalog-revamp")]
         let mut hide = false;
         #[cfg(feature = "catalog-revamp")]
@@ -2524,10 +2557,6 @@ impl App {
                     ui.close_menu();
                 }
                 #[cfg(feature = "catalog-revamp")]
-                let hidden_below = self.revamp_hidden_below(f);
-                #[cfg(not(feature = "catalog-revamp"))]
-                let hidden_below = 0;
-                #[cfg(feature = "catalog-revamp")]
                 if menu_cmd(ui, icons::Icon::Palette, "색상 및 스타일").clicked() {
                     style_dialog = true;
                     ui.close_menu();
@@ -2552,29 +2581,33 @@ impl App {
                     hide = true;
                     ui.close_menu();
                 }
-                let keep = menu_cmd(ui, icons::Icon::Trash, "폴더 삭제 · 메모 유지");
-                let keep = if hidden_below > 0 {
-                    keep.on_hover_text(format!(
-                        "숨긴 하위 폴더 {hidden_below}개는 삭제되지 않고 계속 숨겨집니다"
-                    ))
-                } else {
-                    keep
-                };
-                if keep.clicked() {
-                    remove = true;
-                    ui.close_menu();
-                }
-                let all = menu_cmd(ui, icons::Icon::Trash, "폴더 삭제 · 메모 삭제");
-                let all = if hidden_below > 0 {
-                    all.on_hover_text(format!(
-                        "숨긴 하위 폴더 {hidden_below}개와 그 메모도 함께 휴지통으로 옮깁니다"
-                    ))
-                } else {
-                    all
-                };
-                if all.clicked() {
-                    remove_all = true;
-                    ui.close_menu();
+                // Deleting sits in its own submenu, away from 폴더 숨기기, and
+                // asks first (M4.5 R01).
+                #[cfg(feature = "catalog-revamp")]
+                ui.menu_button("폴더 삭제", |ui| {
+                    if menu_cmd(ui, icons::Icon::Unlink, "폴더만 삭제 · 메모는 미분류로").clicked()
+                    {
+                        delete_ask = Some(false);
+                        ui.close_menu();
+                    }
+                    if menu_cmd(ui, icons::Icon::Trash, "폴더와 메모를 휴지통으로").clicked()
+                    {
+                        delete_ask = Some(true);
+                        ui.close_menu();
+                    }
+                });
+                #[cfg(not(feature = "catalog-revamp"))]
+                {
+                    if menu_cmd(ui, icons::Icon::Trash, "폴더 삭제 · 메모 유지").clicked()
+                    {
+                        remove = true;
+                        ui.close_menu();
+                    }
+                    if menu_cmd(ui, icons::Icon::Trash, "폴더 삭제 · 메모 삭제").clicked()
+                    {
+                        remove_all = true;
+                        ui.close_menu();
+                    }
                 }
             });
             r
@@ -2607,13 +2640,23 @@ impl App {
         {
             self.catalog.hover_folder = None;
         }
+        #[cfg(not(feature = "catalog-revamp"))]
         if remove {
             self.catalog.remove_folder(f);
             return false;
         }
+        #[cfg(not(feature = "catalog-revamp"))]
         if remove_all {
             self.trash_catalog_folder_with_notes(f);
             return false;
+        }
+        #[cfg(feature = "catalog-revamp")]
+        if let Some(with_notes) = delete_ask {
+            self.catalog.revamp.delete_dialog = Some(panes::DeleteDialog {
+                folder: f,
+                with_notes,
+                focused: false,
+            });
         }
         #[cfg(feature = "catalog-revamp")]
         if hide {
@@ -2770,6 +2813,14 @@ impl App {
             .map(|d| d.format("%m.%d").to_string())
             .unwrap_or_default();
         let color = n.color;
+        // A memo without a title says so instead of leaving a blank row.
+        #[cfg(feature = "catalog-revamp")]
+        let title = if n.title.trim().is_empty() {
+            "제목 없음".to_owned()
+        } else {
+            n.title.clone()
+        };
+        #[cfg(not(feature = "catalog-revamp"))]
         let title = n.title.clone();
         let day = n.date;
         let mut done = n.done_on(day);
@@ -2867,6 +2918,11 @@ impl App {
                     ui.close_menu();
                 }
                 if menu_cmd(ui, icons::Icon::Trash, "휴지통으로 이동").clicked() {
+                    // Through the batch path: undoable like the project rows
+                    // and the toolbar (M4.5 R02).
+                    #[cfg(feature = "catalog-revamp")]
+                    self.catalog_batch_action(vec![i], BatchAction::Trash);
+                    #[cfg(not(feature = "catalog-revamp"))]
                     self.trash_note(i);
                     ui.close_menu();
                 }

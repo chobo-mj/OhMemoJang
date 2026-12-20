@@ -76,6 +76,17 @@ impl CatalogPanes {
     }
 }
 
+/// The sidebar shows its labels from this inner width; narrower, it shows
+/// icons only.
+pub const SIDEBAR_LABELS: f32 = 160.;
+/// The sidebar's left and right padding together.
+pub const SIDEBAR_PADDING: f32 = 24.;
+/// The width the sidebar starts with: the narrowest that keeps the labels
+/// (2pt spare against rounding to pixels).
+pub const SIDEBAR_START: f32 = SIDEBAR_LABELS + SIDEBAR_PADDING + 2.;
+// The start width shows the labels, not the icon-only sidebar.
+const _: () = assert!(SIDEBAR_START - SIDEBAR_PADDING >= SIDEBAR_LABELS);
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
     pub sidebar_width: f32,
@@ -123,7 +134,7 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
-            sidebar_width: 236.,
+            sidebar_width: SIDEBAR_START,
             main_widths: MainWidths::default(),
             drop_schedule_choice: false,
             close_completed_sticker: true,
@@ -157,7 +168,7 @@ impl Prefs {
     pub fn to_text(&self) -> String {
         let hidden: Vec<String> = self.hidden_pages.iter().map(|p| p.to_string()).collect();
         format!(
-            "sidebar_width={}\ndrop_schedule_choice={}\nclose_completed_sticker={}\nrearrange_completed_stickers={}\nstart_page={}\nhidden_pages={}\ncal_theme={}\ncal_font={}\ncal_hide_done={}\ncal_strike={}\ncal_weeks={}\ndata_path={}\nfirst_run_done={}\ntray_hint_done={}\ncal_side_work={}\ncal_side_page={}\npaste_table_text={}\nstand_input={}\nstand_new_memo={}\nstand_range={}\nstand_drop={}\nstand_band={}\nstand_move={}\nsticker_reopen_position={}\nkeep_stickers_on_desktop={}\nmain_widths={}\n",
+            "sidebar_width={}\nsidebar_v2=true\ndrop_schedule_choice={}\nclose_completed_sticker={}\nrearrange_completed_stickers={}\nstart_page={}\nhidden_pages={}\ncal_theme={}\ncal_font={}\ncal_hide_done={}\ncal_strike={}\ncal_weeks={}\ndata_path={}\nfirst_run_done={}\ntray_hint_done={}\ncal_side_work={}\ncal_side_page={}\npaste_table_text={}\nstand_input={}\nstand_new_memo={}\nstand_range={}\nstand_drop={}\nstand_band={}\nstand_move={}\nsticker_reopen_position={}\nkeep_stickers_on_desktop={}\nmain_widths={}\n",
             self.sidebar_width,
             self.drop_schedule_choice,
             self.close_completed_sticker,
@@ -186,9 +197,12 @@ impl Prefs {
             serde_json::to_string(&self.main_widths).unwrap_or_default(),
         )
     }
-    /// Unknown keys and bad values fall back to the defaults.
+    /// Unknown keys and bad values fall back to the defaults. A sidebar
+    /// width saved before `sidebar_v2` (when the sidebar started at 236pt)
+    /// starts at most at `SIDEBAR_START`; a narrower one is kept.
     pub fn from_text(text: &str) -> Self {
         let mut p = Self::default();
+        let mut sidebar_v2 = false;
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
@@ -198,6 +212,7 @@ impl Prefs {
                 "sidebar_width" => {
                     p.sidebar_width = value.parse().unwrap_or(p.sidebar_width).clamp(64., 360.)
                 }
+                "sidebar_v2" => sidebar_v2 = value == "true",
                 "main_widths" => {
                     if let Ok(widths) = serde_json::from_str(value) {
                         p.main_widths = widths;
@@ -237,6 +252,9 @@ impl Prefs {
                 }
                 _ => {}
             }
+        }
+        if !sidebar_v2 {
+            p.sidebar_width = p.sidebar_width.min(SIDEBAR_START);
         }
         p
     }
@@ -293,5 +311,27 @@ mod tests {
         assert_eq!(q.start_page, 0);
         assert_eq!(q.hidden_pages, BTreeSet::from([3]));
         assert_eq!(q.cal_font, 18.);
+    }
+
+    #[test]
+    fn the_sidebar_starts_as_narrow_as_its_labels_allow() {
+        assert_eq!(Prefs::default().sidebar_width, SIDEBAR_START);
+        // Saved by an older version (it started at 236pt): narrowed once.
+        assert_eq!(
+            Prefs::from_text("sidebar_width=236").sidebar_width,
+            SIDEBAR_START
+        );
+        assert_eq!(
+            Prefs::from_text("sidebar_width=213").sidebar_width,
+            SIDEBAR_START
+        );
+        // An icon-only sidebar stays as it was.
+        assert_eq!(Prefs::from_text("sidebar_width=100").sidebar_width, 100.);
+        // Widened since: kept.
+        let wide = Prefs {
+            sidebar_width: 300.,
+            ..Prefs::default()
+        };
+        assert_eq!(Prefs::from_text(&wide.to_text()).sidebar_width, 300.);
     }
 }

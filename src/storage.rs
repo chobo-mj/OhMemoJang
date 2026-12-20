@@ -1317,7 +1317,12 @@ impl App {
         if self.saving.dir.as_deref() != Some(dir.as_path()) {
             self.switch_data_dir(&dir);
         }
-        let meta = self.meta(&dir);
+        #[cfg_attr(not(feature = "catalog-revamp"), allow(unused_mut))]
+        let mut meta = self.meta(&dir);
+        #[cfg(feature = "catalog-revamp")]
+        let (meta_hash, view_hash) = self.settled_hashes(&mut meta);
+        #[cfg(not(feature = "catalog-revamp"))]
+        let meta_hash = fingerprint(&meta);
         // Only memos handed out for changing since the last save are looked
         // at (all of them after a failed write or a new folder), and
         // only a fingerprint of each memo is kept, not a second copy.
@@ -1341,8 +1346,15 @@ impl App {
             }
             hashes[i] = h;
         }
-        let meta_hash = fingerprint(&meta);
         let meta_changed = self.saving.meta != Some(meta_hash);
+        // Navigation alone (selection, expansion, recent groups) is written
+        // with the next real change, on exit, or at most once a minute.
+        #[cfg(feature = "catalog-revamp")]
+        let meta_changed = meta_changed
+            || (self.saving.view != Some(view_hash)
+                && (force
+                    || !changed.is_empty()
+                    || now - self.saving.view_at >= NAVIGATION_SAVE_EVERY));
         let shrank = self.saving.notes.len() > hashes.len();
         if changed.is_empty() && !meta_changed && !shrank {
             return;
@@ -1358,6 +1370,11 @@ impl App {
             Ok(()) => {
                 self.saving.notes = hashes;
                 self.saving.meta = Some(meta_hash);
+                #[cfg(feature = "catalog-revamp")]
+                if meta_changed {
+                    self.saving.view = Some(view_hash);
+                    self.saving.view_at = now;
+                }
                 self.saving.error.clear();
             }
             Err(e) => {
@@ -1375,16 +1392,39 @@ impl App {
     /// autosave then writes only what differs.
     fn mark_saved(&mut self, dir: &Path) {
         self.switch_data_dir(dir);
-        let meta = self.meta(dir);
+        #[cfg_attr(not(feature = "catalog-revamp"), allow(unused_mut))]
+        let mut meta = self.meta(dir);
         self.saving.notes = self
             .data
             .notes
             .iter()
             .map(|n| fingerprint(&note_rec(n)))
             .collect();
-        self.saving.meta = Some(fingerprint(&meta));
+        #[cfg(feature = "catalog-revamp")]
+        {
+            let (settled, view) = self.settled_hashes(&mut meta);
+            self.saving.meta = Some(settled);
+            self.saving.view = Some(view);
+        }
+        #[cfg(not(feature = "catalog-revamp"))]
+        {
+            self.saving.meta = Some(fingerprint(&meta));
+        }
         self.saving.full = false;
         self.data.notes.take_touched();
+    }
+    /// Fingerprints of the rest without the navigation state, and of the
+    /// catalog view record with it. `meta` keeps the full record.
+    #[cfg(feature = "catalog-revamp")]
+    fn settled_hashes(&self, meta: &mut Saved) -> (u64, u64) {
+        let full = std::mem::replace(
+            &mut meta.catalog_view_v1,
+            self.catalog.view_record_settled(),
+        );
+        let settled = fingerprint(meta);
+        let view = fingerprint(&full);
+        meta.catalog_view_v1 = full;
+        (settled, view)
     }
     /// Start saving into `dir`. Pictures of the previous data folder are
     /// copied in the background and stay readable meanwhile; everything is
@@ -1910,7 +1950,17 @@ pub struct Saving {
     pub error: String,
     dir: Option<PathBuf>,
     db: Option<rusqlite::Connection>,
+    /// Fingerprint of the catalog view record with its navigation state as
+    /// last written, and when (`autosave`'s clock).
+    #[cfg(feature = "catalog-revamp")]
+    view: Option<u64>,
+    #[cfg(feature = "catalog-revamp")]
+    view_at: f64,
 }
+
+/// Navigation alone is written at most this often (seconds).
+#[cfg(feature = "catalog-revamp")]
+const NAVIGATION_SAVE_EVERY: f64 = 60.;
 
 impl Saving {
     pub fn request(&mut self) {
@@ -1924,6 +1974,10 @@ impl Saving {
     pub fn rewrite(&mut self) {
         self.notes.clear();
         self.meta = None;
+        #[cfg(feature = "catalog-revamp")]
+        {
+            self.view = None;
+        }
         self.full = true;
         self.checked = f64::MIN;
         self.pending = true;

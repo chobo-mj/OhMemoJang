@@ -75,6 +75,11 @@ impl Options {
             .retain(|key| !matches!(key, GroupKey::Status(_, b) if *b == bucket));
     }
 
+    /// 모두 접기: the memo lists opened under smart groups close too.
+    pub(super) fn close_smart(&mut self) {
+        self.open_smart.clear();
+    }
+
     fn key(&self) -> u64 {
         // HashSets hold typed keys but iterate in no set order: sort their
         // fingerprints so an unchanged set has a stable cache key.
@@ -986,6 +991,13 @@ pub(super) struct ViewState {
     /// While the project or folder view is being drawn (its preview then
     /// shows icon actions; the agenda's preview keeps text).
     pub(super) drawing: bool,
+    /// The previewed memo with its membership key (`revamp_membership_key`)
+    /// and the projection it was last seen in: a memo classified, completed
+    /// or trashed out of the list hands the preview to the next one.
+    preview_key: Option<(usize, u64)>,
+    last_projection: Option<Rc<Projection>>,
+    /// The folder deletion waiting for its confirmation.
+    pub(super) delete_dialog: Option<super::panes::DeleteDialog>,
     #[cfg(test)]
     pub(super) hidden_button: Option<egui::Rect>,
 }
@@ -1030,10 +1042,25 @@ impl Default for ViewState {
             color_apply: None,
             settings_view: FOLDER_TAB,
             drawing: false,
+            preview_key: None,
+            last_projection: None,
+            delete_dialog: None,
             #[cfg(test)]
             hidden_button: None,
         }
     }
+}
+
+/// The first memo after `id` in `before` that `now` still lists, else the
+/// nearest one before it.
+fn next_kept(before: &[usize], id: usize, now: &[usize]) -> Option<usize> {
+    let at = before.iter().position(|&x| x == id)?;
+    let shown: HashSet<usize> = now.iter().copied().collect();
+    before[at + 1..]
+        .iter()
+        .chain(before[..at].iter().rev())
+        .copied()
+        .find(|x| shown.contains(x))
 }
 
 impl App {
@@ -1297,17 +1324,58 @@ impl App {
         (index, projection)
     }
 
-    pub(super) fn revamp_retain_visible(&mut self, projection: &Projection) {
-        if self
+    /// What a memo belongs to and its state: tells a memo classified,
+    /// completed or trashed out of a list from one a collapse, a hide or a
+    /// filter took out.
+    fn revamp_membership_key(&self, id: usize) -> u64 {
+        let Some(note) = self.data.notes.get(id) else {
+            return 0;
+        };
+        let place = self.project_note_location(id);
+        crate::lists::key((
+            self.catalog.assignments.get(&id).copied(),
+            (place.project, place.folder),
+            (note.done, note.deleted, note.purged),
+            index::bucket(note),
+        ))
+    }
+
+    pub(super) fn revamp_retain_visible(&mut self, projection: &Rc<Projection>) {
+        if let Some(id) = self
             .catalog
             .selected
-            .is_some_and(|id| !projection.order.contains(&id))
+            .filter(|id| !projection.order.contains(id))
         {
-            self.catalog.selected = None;
+            // Classified, completed or trashed away: the next memo of the
+            // list before takes the preview (M4.5 R03). A collapse, a hide
+            // or a filter closes it as before.
+            let moved = self
+                .catalog
+                .revamp
+                .preview_key
+                .is_some_and(|(seen, key)| seen == id && key != self.revamp_membership_key(id));
+            let next = self
+                .catalog
+                .revamp
+                .last_projection
+                .as_ref()
+                .filter(|_| moved)
+                .and_then(|before| next_kept(&before.order, id, &projection.order));
             self.catalog.selected_day = None;
             self.catalog.find_selection = None;
-            self.catalog.revamp.peek = false;
+            if let Some(next) = next {
+                self.catalog.selected = Some(next);
+                self.catalog.revamp.scroll_to = Some(ScrollTo::Memo(next));
+            } else {
+                self.catalog.selected = None;
+                self.catalog.revamp.peek = false;
+            }
         }
+        self.catalog.revamp.preview_key = self
+            .catalog
+            .selected
+            .map(|id| (id, self.revamp_membership_key(id)));
+        self.catalog.revamp.last_projection = Some(projection.clone());
         if self.catalog.selection_order != projection.order {
             self.catalog.selection.retain_visible(&projection.order);
             if let Some((FolderDrag::Notes(ids), _)) = &self.catalog.dragging {
