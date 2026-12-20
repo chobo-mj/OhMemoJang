@@ -23,7 +23,62 @@ fn busy_app(count: usize) -> App {
     a
 }
 
-fn frames(label: &str, a: &mut App, n: usize, mut show: impl FnMut(&mut App, &mut egui::Ui)) {
+fn frames(label: &str, a: &mut App, n: usize, show: impl FnMut(&mut App, &mut egui::Ui)) {
+    frames_with(label, a, n, |_, _| Vec::new(), show);
+}
+
+/// Private bytes and working set of this process (MiB); the frames of a
+/// scenario never allocate for this.
+#[cfg(all(windows, feature = "catalog-revamp"))]
+fn memory_mib() -> (f64, f64) {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Counters {
+        cb: u32,
+        page_faults: u32,
+        peak_working_set: usize,
+        working_set: usize,
+        quota_peak_paged: usize,
+        quota_paged: usize,
+        quota_peak_nonpaged: usize,
+        quota_nonpaged: usize,
+        private: usize,
+        peak_private: usize,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn K32GetProcessMemoryInfo(process: isize, counters: *mut Counters, cb: u32) -> i32;
+    }
+    let mut c = Counters {
+        cb: std::mem::size_of::<Counters>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: a plain query of this process into a struct of the size given.
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) } != 0;
+    let mib = |b: usize| b as f64 / (1024. * 1024.);
+    if ok {
+        (mib(c.private), mib(c.working_set))
+    } else {
+        (0., 0.)
+    }
+}
+
+#[cfg(all(not(windows), feature = "catalog-revamp"))]
+fn memory_mib() -> (f64, f64) {
+    (0., 0.)
+}
+
+/// `frames` with extra input per measured frame (`events(app, frame)`),
+/// after the pointer moves of `frames`. Prints the index and projection
+/// builds of the measured frames and the process memory after them.
+fn frames_with(
+    label: &str,
+    a: &mut App,
+    n: usize,
+    mut events: impl FnMut(&mut App, usize) -> Vec<egui::Event>,
+    mut show: impl FnMut(&mut App, &mut egui::Ui),
+) {
     let ctx = egui::Context::default();
     if let Ok(bytes) = std::fs::read("C:/Windows/Fonts/malgun.ttf") {
         let mut fonts = egui::FontDefinitions::default();
@@ -38,8 +93,8 @@ fn frames(label: &str, a: &mut App, n: usize, mut show: impl FnMut(&mut App, &mu
         ctx.set_fonts(fonts);
     }
     crate::ui::apply(&ctx, false, false, egui::FontFamily::Proportional, 14.);
-    let mut run = |a: &mut App, moved: bool| {
-        let events = if moved {
+    let mut run = |a: &mut App, moved: bool, extra: Vec<egui::Event>| {
+        let mut events = if moved {
             vec![egui::Event::PointerMoved(egui::pos2(
                 300. + (a.data.notes.len() % 7) as f32,
                 300.,
@@ -47,6 +102,7 @@ fn frames(label: &str, a: &mut App, n: usize, mut show: impl FnMut(&mut App, &mu
         } else {
             vec![]
         };
+        events.extend(extra);
         let out = ctx.run(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -74,14 +130,17 @@ fn frames(label: &str, a: &mut App, n: usize, mut show: impl FnMut(&mut App, &mu
         )
     };
     for _ in 0..3 {
-        run(a, false);
+        run(a, false, Vec::new());
     }
+    #[cfg(feature = "catalog-revamp")]
+    let builds = a.bench_counters();
     let mut samples = Vec::with_capacity(n);
     let mut tess = std::time::Duration::ZERO;
     let mut prims = 0;
     for i in 0..n {
+        let extra = events(a, i);
         let start = Instant::now();
-        let (t, p) = run(a, i % 2 == 0);
+        let (t, p) = run(a, i % 2 == 0, extra);
         samples.push(start.elapsed().as_secs_f64() * 1000.);
         tess += t;
         prims = p;
@@ -93,6 +152,172 @@ fn frames(label: &str, a: &mut App, n: usize, mut show: impl FnMut(&mut App, &mu
         samples[n / 2],
         tess.as_secs_f64() * 1000. / n as f64
     );
+    #[cfg(feature = "catalog-revamp")]
+    {
+        let now = a.bench_counters();
+        let (private, working) = memory_mib();
+        println!(
+            "  builds over {n} frames: index {}, projection {} · memory private {private:.0} MiB, working set {working:.0} MiB",
+            now.0 - builds.0,
+            now.1 - builds.1
+        );
+    }
+}
+
+/// 20,000 memos, 1,000 folders (open, 20-deep chains), 200 projects (open):
+/// the expanded benchmark fixture.
+fn expanded_app() -> App {
+    let today = NaiveDate::from_ymd_opt(2026, 11, 17).unwrap();
+    let mut app = App::sample(today);
+    app.page = 4;
+    app.data.projects = (0..200).map(|id| format!("프로젝트 {id}")).collect();
+    app.expand_benchmark_projects();
+    app.catalog.folders = (0..1000)
+        .map(|id| crate::catalog::Folder {
+            title: format!("폴더 {id}"),
+            parent: (id % 20 != 0).then(|| id - 1),
+            open: true,
+            deleted: false,
+        })
+        .collect();
+    app.catalog.assignments = (0..10_000).map(|id| (id, id % 1000)).collect();
+    app.data.notes = (0..20_000)
+        .map(|id| {
+            let mut note = Note::new(&format!("메모 {id}"), Some(today), id);
+            note.created =
+                today.and_hms_opt(9, 0, 0).unwrap() - chrono::Duration::minutes(id as i64);
+            note.project = (id % 3 != 0).then_some(id % 200);
+            note.wiki = id % 7 == 0;
+            note.wiki_tab = note.wiki.then_some(0);
+            note.done = id % 5 == 0;
+            note.completed = note.done.then_some(note.created);
+            note
+        })
+        .collect::<Vec<_>>()
+        .into();
+    app
+}
+
+/// M5-0: the M4 baseline M5 is compared against — idle, an expanded list,
+/// scrolling, changing the selection, editing one memo, moving one memo,
+/// search and filter, many memo windows open; both views, 1,500 and 20,000
+/// memos. Each line also gives the index and projection builds of the
+/// measured frames and the process memory.
+#[cfg(feature = "catalog-revamp")]
+#[test]
+#[ignore]
+fn m5_baseline_frame_costs() {
+    use crate::catalog::{FOLDER_TAB, PROJECT_TAB};
+    let (start_private, _) = memory_mib();
+    println!("process memory before the fixtures: private {start_private:.0} MiB");
+    for count in [1500, 20_000] {
+        for (tab, name) in [(FOLDER_TAB, "folders"), (PROJECT_TAB, "projects")] {
+            let mut a = busy_app(count);
+            a.page = 4;
+            a.catalog.tab = tab;
+            frames_with(
+                &format!("m5-0 {name} {count} idle"),
+                &mut a,
+                40,
+                |_, _| Vec::new(),
+                |a, ui| a.catalog_ui(ui),
+            );
+        }
+    }
+    let wheel = |_: &mut App, _: usize| {
+        vec![
+            egui::Event::PointerMoved(egui::pos2(200., 400.)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0., -48.),
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    for (tab, name) in [(FOLDER_TAB, "folders"), (PROJECT_TAB, "projects")] {
+        let mut app = expanded_app();
+        app.catalog.tab = tab;
+        let label = |what: &str| format!("m5-0 expanded {name} 20000 {what}");
+        frames_with(
+            &label("idle"),
+            &mut app,
+            40,
+            |_, _| Vec::new(),
+            |a, ui| a.catalog_ui(ui),
+        );
+        frames_with(&label("scroll"), &mut app, 40, wheel, |a, ui| {
+            a.catalog_ui(ui)
+        });
+        // The preview follows a selection changed every frame.
+        frames_with(
+            &label("selection change"),
+            &mut app,
+            40,
+            |a, i| {
+                a.catalog.selected = Some(if i % 2 == 0 { 1 } else { 2 });
+                Vec::new()
+            },
+            |a, ui| a.catalog_ui(ui),
+        );
+        // One memo's title edited every frame with its preview open.
+        app.catalog.selected = Some(1);
+        frames_with(
+            &label("edit one memo"),
+            &mut app,
+            40,
+            |a, i| {
+                a.data.notes[1].title = format!("메모 1 수정 {i}");
+                Vec::new()
+            },
+            |a, ui| a.catalog_ui(ui),
+        );
+        app.catalog.selected = None;
+        // One memo moved between two places every frame.
+        frames_with(
+            &label("classification change"),
+            &mut app,
+            40,
+            move |a, i| {
+                if tab == FOLDER_TAB {
+                    a.catalog.assign_notes(&[1], Some(i % 2));
+                } else {
+                    a.data.notes[1].project = Some(i % 2);
+                }
+                Vec::new()
+            },
+            |a, ui| a.catalog_ui(ui),
+        );
+        app.bench_view(0, false, "메모 1");
+        frames_with(
+            &label("search"),
+            &mut app,
+            40,
+            |_, _| Vec::new(),
+            |a, ui| a.catalog_ui(ui),
+        );
+        app.bench_view(0, false, "");
+        frames_with(
+            &label("중요 filter changed every frame"),
+            &mut app,
+            40,
+            |a, i| {
+                a.bench_starred(i % 2 == 0);
+                Vec::new()
+            },
+            |a, ui| a.catalog_ui(ui),
+        );
+        app.bench_starred(false);
+        for id in 0..30 {
+            app.studio.open(id * 7, None);
+        }
+        frames_with(
+            &label("30 memo windows open"),
+            &mut app,
+            40,
+            |_, _| Vec::new(),
+            |a, ui| a.catalog_ui(ui),
+        );
+    }
 }
 
 #[test]
@@ -128,34 +353,7 @@ fn catalog_large_frame_costs() {
 #[test]
 #[ignore]
 fn expanded_catalog_frame_costs() {
-    let today = NaiveDate::from_ymd_opt(2026, 11, 17).unwrap();
-    let mut app = App::sample(today);
-    app.page = 4;
-    app.data.projects = (0..200).map(|id| format!("프로젝트 {id}")).collect();
-    app.expand_benchmark_projects();
-    app.catalog.folders = (0..1000)
-        .map(|id| crate::catalog::Folder {
-            title: format!("폴더 {id}"),
-            parent: (id % 20 != 0).then(|| id - 1),
-            open: true,
-            deleted: false,
-        })
-        .collect();
-    app.catalog.assignments = (0..10_000).map(|id| (id, id % 1000)).collect();
-    app.data.notes = (0..20_000)
-        .map(|id| {
-            let mut note = Note::new(&format!("메모 {id}"), Some(today), id);
-            note.created =
-                today.and_hms_opt(9, 0, 0).unwrap() - chrono::Duration::minutes(id as i64);
-            note.project = (id % 3 != 0).then_some(id % 200);
-            note.wiki = id % 7 == 0;
-            note.wiki_tab = note.wiki.then_some(0);
-            note.done = id % 5 == 0;
-            note.completed = note.done.then_some(note.created);
-            note
-        })
-        .collect::<Vec<_>>()
-        .into();
+    let mut app = expanded_app();
 
     for (tab, name) in [
         (crate::catalog::FOLDER_TAB, "folders"),

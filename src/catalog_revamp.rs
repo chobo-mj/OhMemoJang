@@ -611,14 +611,15 @@ impl<'a> Builder<'a> {
             if self.nav.sort == 1 {
                 ages[..4].reverse();
             }
+            // One pass: each memo into its creation-date group, in list order
+            // (the inbox can hold most memos; 미분류 날짜별 is the default).
+            let mut groups: [Vec<usize>; 5] = Default::default();
+            for &id in &ids {
+                let age = Age::of(self.app.data.notes[id].created.date(), self.today);
+                groups[age as usize].push(id);
+            }
             for age in ages {
-                let group: Vec<_> = ids
-                    .iter()
-                    .copied()
-                    .filter(|&id| {
-                        Age::of(self.app.data.notes[id].created.date(), self.today) == age
-                    })
-                    .collect();
+                let group = std::mem::take(&mut groups[age as usize]);
                 self.subgroup(list, GroupKey::Date(node, age), &group, depth);
             }
         } else {
@@ -1000,6 +1001,9 @@ pub(super) struct ViewState {
     pub(super) delete_dialog: Option<super::panes::DeleteDialog>,
     #[cfg(test)]
     pub(super) hidden_button: Option<egui::Rect>,
+    /// Projections built so far (benchmarks).
+    #[cfg(test)]
+    pub(super) projection_builds: u64,
 }
 
 impl ViewState {
@@ -1047,6 +1051,8 @@ impl Default for ViewState {
             delete_dialog: None,
             #[cfg(test)]
             hidden_button: None,
+            #[cfg(test)]
+            projection_builds: 0,
         }
     }
 }
@@ -1315,6 +1321,10 @@ impl App {
                     today,
                 ));
                 state.projection = Some((key, projection.clone()));
+                #[cfg(test)]
+                {
+                    state.projection_builds += 1;
+                }
                 projection
             };
         self.catalog.revamp = state;

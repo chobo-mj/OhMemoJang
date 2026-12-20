@@ -1621,6 +1621,22 @@ impl App {
         self.catalog.nav.views[tab].fold_smart = !open;
     }
 
+    /// Benchmarks: (index builds, projection builds) so far.
+    #[cfg(test)]
+    pub(crate) fn bench_counters(&self) -> (u64, u64) {
+        (
+            self.catalog.revamp.index_epoch(),
+            self.catalog.revamp.projection_builds,
+        )
+    }
+
+    /// Benchmarks: the 중요 filter of the current view.
+    #[cfg(test)]
+    pub(crate) fn bench_starred(&mut self, on: bool) {
+        let tab = self.revamp_tab();
+        self.catalog.nav.views[tab].starred = on;
+    }
+
     /// Benchmarks: every project status in use.
     #[cfg(test)]
     pub(crate) fn bench_statuses(&mut self) {
