@@ -3,6 +3,10 @@ name = "ohmemojang"
 version = "2.5.0"
 edition = "2021"
 
+[features]
+# Opt-in development build; keep the shipping catalog unchanged.
+catalog-revamp = []
+
 [dependencies]
 eframe = "=0.31.1"
 log = "0.4"

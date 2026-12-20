@@ -450,6 +450,14 @@ fn action(ui: &mut egui::Ui, kind: Action, tooltip: &str, selected: bool) -> egu
 }
 
 impl App {
+    #[cfg(test)]
+    pub(crate) fn expand_benchmark_projects(&mut self) {
+        self.catalog.project_expanded = (0..self.data.projects.len())
+            .map(ProjectBranch::Project)
+            .chain([ProjectBranch::Unfiled])
+            .collect();
+    }
+
     pub fn catalog_ui(&mut self, ui: &mut egui::Ui) {
         self.catalog.selection_ui = true;
         self.catalog.drag_sources.clear();
@@ -476,10 +484,16 @@ impl App {
             self.board(ui);
             return;
         }
-        if self.catalog.tab == FOLDER_TAB {
-            self.catalog_folders(ui);
-        } else if self.catalog.tab == PROJECT_TAB {
-            self.catalog_projects(ui);
+        if matches!(self.catalog.tab, FOLDER_TAB | PROJECT_TAB) {
+            // M0: isolate experimental widget IDs, but use the same model and
+            // legacy renderers until each replacement is ready.
+            if cfg!(feature = "catalog-revamp") {
+                ui.push_id(("catalog_revamp", self.catalog.tab), |ui| {
+                    self.catalog_tree_ui(ui)
+                });
+            } else {
+                self.catalog_tree_ui(ui);
+            }
         } else {
             self.catalog_controls(ui);
             let mut cache = std::mem::take(&mut self.lists);
@@ -512,6 +526,14 @@ impl App {
         self.catalog_drag_input(ui.ctx());
         self.catalog_completion_dialog(ui.ctx());
         self.catalog_replace_window(ui.ctx());
+    }
+
+    fn catalog_tree_ui(&mut self, ui: &mut egui::Ui) {
+        if self.catalog.tab == FOLDER_TAB {
+            self.catalog_folders(ui);
+        } else {
+            self.catalog_projects(ui);
+        }
     }
 
     pub fn detail_workspace(&mut self, ui: &mut egui::Ui, mode: usize) {
@@ -3470,6 +3492,52 @@ fn find_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browsing_restored_catalog_trees_preserves_saved_data() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 17).unwrap();
+        let mut source = App::sample(today);
+        let folder = source.catalog.create_folder();
+        source.catalog.assign_notes(&[0, 1], Some(folder));
+        source.catalog.project_folders.push(ProjectFolder {
+            project: 0,
+            parent: None,
+            title: "기록".into(),
+        });
+        source.catalog.project_assignments.insert(0, 0);
+        source.data.notes[1].locked = true;
+        source.data.notes[1].close_locked = true;
+        source.trash_note(2);
+        let dir = std::env::temp_dir();
+        let json = serde_json::to_vec(&source.snapshot(&dir)).unwrap();
+        let saved = serde_json::from_slice(&json).unwrap();
+        let mut app = App::sample(today);
+        app.restore(&saved);
+        let before = app.snapshot(&dir);
+        assert!(before.notes == saved.notes);
+        assert_eq!(before.catalog_assignments, saved.catalog_assignments);
+        assert_eq!(
+            before.project_folder_assignments,
+            saved.project_folder_assignments
+        );
+
+        let ctx = egui::Context::default();
+        app.catalog
+            .project_expanded
+            .insert(ProjectBranch::Project(0));
+        app.catalog
+            .project_expanded
+            .insert(ProjectBranch::Folder(0));
+        for tab in [PROJECT_TAB, FOLDER_TAB, PROJECT_TAB] {
+            app.catalog.tab = tab;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.catalog_ui(ui));
+            });
+            assert!(app.catalog.selection_order.contains(&1));
+            assert!(app.snapshot(&dir) == before, "tab {tab} changed saved data");
+        }
+    }
+
     fn render_table_layout(a: &mut App, ctx: &egui::Context, width: f32) -> egui::FullOutput {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(width, 760.));
         ctx.run(

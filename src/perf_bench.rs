@@ -123,6 +123,58 @@ fn catalog_large_frame_costs() {
     }
 }
 
+/// Complement the unchanged, mostly unfiled/collapsed baseline. Build the
+/// fixture outside the timer and measure browsing with and without an editor.
+#[test]
+#[ignore]
+fn expanded_catalog_frame_costs() {
+    let today = NaiveDate::from_ymd_opt(2026, 11, 17).unwrap();
+    let mut app = App::sample(today);
+    app.page = 4;
+    app.data.projects = (0..200).map(|id| format!("프로젝트 {id}")).collect();
+    app.expand_benchmark_projects();
+    app.catalog.folders = (0..1000)
+        .map(|id| crate::catalog::Folder {
+            title: format!("폴더 {id}"),
+            parent: (id % 20 != 0).then(|| id - 1),
+            open: true,
+            deleted: false,
+        })
+        .collect();
+    app.catalog.assignments = (0..10_000).map(|id| (id, id % 1000)).collect();
+    app.data.notes = (0..20_000)
+        .map(|id| {
+            let mut note = Note::new(&format!("메모 {id}"), Some(today), id);
+            note.created =
+                today.and_hms_opt(9, 0, 0).unwrap() - chrono::Duration::minutes(id as i64);
+            note.project = (id % 3 != 0).then_some(id % 200);
+            note.wiki = id % 7 == 0;
+            note.wiki_tab = note.wiki.then_some(0);
+            note.done = id % 5 == 0;
+            note.completed = note.done.then_some(note.created);
+            note
+        })
+        .collect::<Vec<_>>()
+        .into();
+
+    for (tab, name) in [
+        (crate::catalog::FOLDER_TAB, "folders"),
+        (crate::catalog::PROJECT_TAB, "projects"),
+    ] {
+        app.catalog.tab = tab;
+        for selected in [None, Some(1)] {
+            app.catalog.selected = selected;
+            let label = format!("expanded {name} 20000 preview={}", selected.is_some());
+            let revision = app.data.notes.revision();
+            frames(&label, &mut app, 40, |a, ui| a.catalog_ui(ui));
+            println!(
+                "  notes revision delta (incl. warmup): {}",
+                app.data.notes.revision() - revision
+            );
+        }
+    }
+}
+
 #[test]
 #[ignore]
 fn page_frame_costs() {
