@@ -1539,6 +1539,7 @@ impl App {
         self.catalog.column_widths = widths.memo_columns;
         self.extra.wiki_left_width = widths.wiki_tree;
         self.extra.wiki_detail_width = widths.wiki_detail;
+        self.catalog.panes = widths.catalog.sanitized();
     }
 
     /// Save changed settings, and leave a page whose menu was hidden.
@@ -1549,6 +1550,7 @@ impl App {
         widths.memo_columns = self.catalog.column_widths;
         widths.wiki_tree = self.extra.wiki_left_width;
         widths.wiki_detail = self.extra.wiki_detail_width;
+        widths.catalog = self.catalog.panes;
         self.prefs.cal_theme = self.cal.theme;
         if self.prefs.hidden_pages.contains(&self.page) || !PAGES.iter().any(|p| p.0 == self.page) {
             self.page = 0;

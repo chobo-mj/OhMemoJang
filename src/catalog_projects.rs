@@ -29,6 +29,36 @@ impl ProjectLocation {
     }
 }
 
+/// What a project branch row counts.
+#[cfg(feature = "catalog-revamp")]
+pub(super) type BranchCount = super::revamp::Stats;
+#[cfg(not(feature = "catalog-revamp"))]
+pub(super) type BranchCount = (usize, usize);
+
+/// The count of a project row: done/total, and with detailed statistics
+/// the completion rate and overdue memos. An empty project shows "—".
+#[cfg(feature = "catalog-revamp")]
+pub(super) fn project_count_text(
+    count: &super::revamp::Stats,
+    progress: bool,
+    details: bool,
+) -> Option<String> {
+    if !progress {
+        return None;
+    }
+    if count.total == 0 {
+        return Some("—".into());
+    }
+    let mut text = format!("{}/{}", count.done, count.total);
+    if details {
+        text.push_str(&format!(" · {}%", count.done * 100 / count.total));
+        if count.overdue > 0 {
+            text.push_str(&format!(" · 기한 초과 {}", count.overdue));
+        }
+    }
+    Some(text)
+}
+
 #[cfg(any(not(feature = "catalog-revamp"), test))]
 #[cfg_attr(feature = "catalog-revamp", allow(dead_code))]
 #[derive(Clone, Copy)]
@@ -261,6 +291,7 @@ impl App {
         });
     }
 
+    #[cfg(not(feature = "catalog-revamp"))]
     pub(super) fn catalog_project_panes(
         &mut self,
         ui: &mut egui::Ui,
@@ -351,8 +382,10 @@ impl App {
         ui: &mut egui::Ui,
         branch: ProjectBranch,
         depth: usize,
-        (done, total): (usize, usize),
+        count: BranchCount,
     ) {
+        #[cfg(not(feature = "catalog-revamp"))]
+        let (done, total) = count;
         let Some(location) = self.project_branch_location(branch) else {
             return;
         };
@@ -366,36 +399,89 @@ impl App {
                 }
                 let open = self.catalog.project_expanded.contains(&branch);
                 #[cfg(feature = "catalog-revamp")]
-                let (response, _) = {
+                let (response, toggled) = {
                     let look = self.catalog.revamp.look.clone();
-                    let (name, count, own) = match branch {
+                    let details = self.catalog.nav.views[PROJECT_TAB].details;
+                    let (name, text, own) = match branch {
                         ProjectBranch::Project(id) => (
                             self.data.projects[id].as_str(),
-                            look.view.progress.then(|| format!("{done}/{total}")),
+                            project_count_text(&count, look.view.progress, details),
                             self.catalog.styles.projects.get(&id),
                         ),
                         ProjectBranch::Unfiled => (
                             "미분류 메모",
-                            look.view.counts.then(|| total.to_string()),
+                            (look.view.counts && count.count > 0).then(|| count.count.to_string()),
                             None,
                         ),
                         ProjectBranch::Folder(id) => (
                             self.catalog.project_folders[id].title.as_str(),
-                            look.view.counts.then(|| total.to_string()),
+                            (look.view.counts && count.count > 0).then(|| {
+                                if details && count.subtree != count.count {
+                                    format!("{} · 하위 {}", count.count, count.subtree)
+                                } else {
+                                    count.count.to_string()
+                                }
+                            }),
                             None,
                         ),
                     };
                     let group = look.group_for(self.revamp_branch_color(branch), own);
-                    self.revamp_group_row(
+                    let selected = self.catalog.project_branch == Some(branch)
+                        && self.catalog.revamp.smart[PROJECT_TAB].is_none();
+                    let out = self.revamp_group_row(
                         ui,
                         ui.id().with("branch"),
-                        self.catalog.project_branch == Some(branch),
+                        selected,
                         Some(open),
                         crate::icons::Icon::Folder,
                         name,
-                        count,
+                        text,
                         &group,
-                    )
+                    );
+                    if details && count.total > 0 {
+                        // Progress: a thin bar along the row's bottom edge.
+                        let rect = out.0.rect;
+                        let bar = egui::Rect::from_min_size(
+                            egui::pos2(rect.left() + 26., rect.bottom() - 3.),
+                            Vec2::new((rect.width() - 36.).max(0.), 2.),
+                        );
+                        let tone = ui::t(ui);
+                        ui.painter().rect_filled(bar, 1., tone.line);
+                        let done = bar.width() * count.done as f32 / count.total as f32;
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(bar.min, Vec2::new(done, bar.height())),
+                            1.,
+                            ui::accent(ui),
+                        );
+                    }
+                    if let ProjectBranch::Project(id) = branch {
+                        let status = self.catalog.nav.status(id);
+                        let note = self
+                            .catalog
+                            .nav
+                            .group_note(super::nav::NodeKey::Project(id))
+                            .map(|n| n.text.clone())
+                            .filter(|t| !t.trim().is_empty());
+                        let mut tip = format!(
+                            "{} · 상태 {} · 완료 {}/{}{}",
+                            self.data.projects[id],
+                            status.title(),
+                            count.done,
+                            count.total,
+                            if count.overdue > 0 {
+                                format!(" · 기한 초과 {}", count.overdue)
+                            } else {
+                                String::new()
+                            }
+                        );
+                        if let Some(note) = note {
+                            tip.push('\n');
+                            tip.push_str(&note);
+                        }
+                        (out.0.on_hover_text(tip), out.1)
+                    } else {
+                        out
+                    }
                 };
                 #[cfg(not(feature = "catalog-revamp"))]
                 let title = match branch {
@@ -420,17 +506,51 @@ impl App {
                         self.rename_project_folder(id);
                     }
                 } else if response.clicked() {
-                    self.catalog.project_branch = Some(branch);
-                    if open {
-                        self.catalog.project_expanded.remove(&branch);
-                    } else {
-                        self.catalog.project_expanded.insert(branch);
+                    // The chevron opens and closes; the name selects (and
+                    // opens a closed branch in the tree with memos).
+                    #[cfg(feature = "catalog-revamp")]
+                    {
+                        if toggled {
+                            if open {
+                                self.catalog.project_expanded.remove(&branch);
+                            } else {
+                                self.catalog.project_expanded.insert(branch);
+                            }
+                        } else {
+                            self.catalog.project_branch = Some(branch);
+                            self.catalog.revamp.smart[PROJECT_TAB] = None;
+                            if !open && !self.catalog.revamp.three[PROJECT_TAB] {
+                                self.catalog.project_expanded.insert(branch);
+                            }
+                        }
+                    }
+                    #[cfg(not(feature = "catalog-revamp"))]
+                    {
+                        self.catalog.project_branch = Some(branch);
+                        if open {
+                            self.catalog.project_expanded.remove(&branch);
+                        } else {
+                            self.catalog.project_expanded.insert(branch);
+                        }
                     }
                 }
+                #[cfg(feature = "catalog-revamp")]
+                self.revamp_branch_hover(ui, &response, branch, open);
                 if location.project.is_some() {
                     #[cfg(feature = "catalog-revamp")]
                     let mut style = false;
+                    #[cfg(feature = "catalog-revamp")]
+                    let mut group_act = None;
                     response.context_menu(|ui| {
+                        #[cfg(feature = "catalog-revamp")]
+                        {
+                            if let Some(act) =
+                                self.revamp_group_menu(ui, super::index::Location::Project(branch))
+                            {
+                                group_act = Some(act);
+                            }
+                            ui.separator();
+                        }
                         if menu_cmd(ui, crate::icons::Icon::FolderPlus, "새 하위 폴더").clicked()
                         {
                             self.create_project_folder(location);
@@ -455,6 +575,14 @@ impl App {
                     if style {
                         self.catalog.project_branch = Some(branch);
                         self.revamp_open_style_dialog();
+                    }
+                    #[cfg(feature = "catalog-revamp")]
+                    if let Some(act) = group_act {
+                        self.revamp_group_act(
+                            ui.ctx(),
+                            super::index::Location::Project(branch),
+                            act,
+                        );
                     }
                 }
                 self.catalog_batch_drop(ui, response.rect, DropTarget::Project(location));
@@ -595,11 +723,54 @@ impl App {
                             ),
                         );
                     }
+                    #[cfg(feature = "catalog-revamp")]
+                    let mut pin = None;
                     r.context_menu(|ui| {
                         if menu_cmd(ui, crate::icons::Icon::Detach, "독립 편집창 열기").clicked()
                         {
                             self.open_note(id);
                             ui.close_menu();
+                        }
+                        #[cfg(feature = "catalog-revamp")]
+                        {
+                            let loc = self.project_note_location(id);
+                            let branch = loc
+                                .folder
+                                .map_or(loc.project.map(ProjectBranch::Project), |f| {
+                                    Some(ProjectBranch::Folder(f))
+                                });
+                            if let Some(branch) =
+                                branch.filter(|_| self.valid_project_location(loc))
+                            {
+                                let key = super::nav::NodeKey::of_branch(branch);
+                                let pinned =
+                                    self.catalog.nav.group_note(key).and_then(|n| n.pinned)
+                                        == Some(id);
+                                if crate::icons::menu_item(
+                                    ui,
+                                    crate::icons::Icon::Pin,
+                                    if pinned {
+                                        "대표 메모 해제"
+                                    } else {
+                                        "대표 메모로 지정"
+                                    },
+                                    Some(pinned),
+                                )
+                                .clicked()
+                                {
+                                    pin = Some(super::index::Location::Project(branch));
+                                    ui.close_menu();
+                                }
+                                if menu_cmd(ui, crate::icons::Icon::Unlink, "프로젝트 분류 해제")
+                                    .on_hover_text(
+                                        "프로젝트에서만 빼고 미분류로 옮깁니다 (실행 취소 가능)",
+                                    )
+                                    .clicked()
+                                {
+                                    self.catalog_batch_action(vec![id], BatchAction::Project(None));
+                                    ui.close_menu();
+                                }
+                            }
                         }
                         if menu_cmd(ui, crate::icons::Icon::Trash, "휴지통으로 이동").clicked()
                         {
@@ -607,9 +778,50 @@ impl App {
                             ui.close_menu();
                         }
                     });
+                    #[cfg(feature = "catalog-revamp")]
+                    if let Some(node) = pin {
+                        self.revamp_toggle_pin(node, id);
+                    }
                 }
             });
         });
+    }
+
+    /// Memos dragged over a closed project branch for half a second open it.
+    #[cfg(feature = "catalog-revamp")]
+    fn revamp_branch_hover(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        branch: ProjectBranch,
+        open: bool,
+    ) {
+        let over = matches!(&self.catalog.dragging, Some((FolderDrag::Notes(_), origin))
+            if ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| origin.distance(pos) >= 4.
+                && response.rect.intersect(ui.clip_rect()).contains(pos))));
+        if over && !open {
+            let now = ui.input(|i| i.time);
+            match self.catalog.revamp.hover_branch {
+                Some((hovered, since)) if hovered == branch && now - since >= 0.5 => {
+                    self.catalog.project_expanded.insert(branch);
+                    self.catalog.revamp.hover_branch = None;
+                    ui.ctx().request_repaint();
+                }
+                Some((hovered, _)) if hovered == branch => {}
+                _ => {
+                    self.catalog.revamp.hover_branch = Some((branch, now));
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(500));
+                }
+            }
+        } else if self
+            .catalog
+            .revamp
+            .hover_branch
+            .is_some_and(|(hovered, _)| hovered == branch)
+        {
+            self.catalog.revamp.hover_branch = None;
+        }
     }
 }
 

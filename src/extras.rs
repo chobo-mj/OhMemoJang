@@ -951,7 +951,7 @@ impl App {
             })
     }
 
-    fn rename_project(&mut self, source: usize, name: &str) {
+    pub(crate) fn rename_project(&mut self, source: usize, name: &str) {
         if self.data.projects[source] == name {
             return;
         }
@@ -968,6 +968,9 @@ impl App {
             }
             self.extra.deleted_projects.insert(source);
             self.extra.hidden_projects.remove(&source);
+            // The development views' data of the source follows it.
+            #[cfg(feature = "catalog-revamp")]
+            self.catalog_project_merged(source, target);
             let filter = (!self.extra.hidden_projects.contains(&target)).then_some(target);
             if self.project_filter == Some(source) {
                 self.project_filter = filter;

@@ -152,16 +152,22 @@ pub(super) enum Tool {
     Manual,
     Manage,
     Style,
+    Favorite,
+    ExpandAll,
+    CollapseAll,
     Completed,
     Wiki,
     Sort,
-    Dates,
+    Filter,
+    View,
+    Presets,
     Select,
     Count,
     MoveFolder,
     Project,
     Done,
     Colors,
+    Unlink,
     Trash,
     Targets,
     Undo,
@@ -174,8 +180,8 @@ enum Kind {
     Button,
     Toggle(bool),
     Menu,
-    /// A setting with a text description (stays a checkbox).
-    Check(bool),
+    /// A menu that shows an on state (filters in use).
+    MenuOn(bool),
     /// Text only: the selected count.
     Info,
 }
@@ -215,37 +221,68 @@ impl Spec {
         self
     }
     fn width(&self, ui: &egui::Ui) -> f32 {
-        let text = |text: &str| {
-            ui.painter()
-                .layout_no_wrap(
-                    text.into(),
-                    egui::TextStyle::Body.resolve(ui.style()),
-                    Color32::WHITE,
-                )
-                .size()
-                .x
-        };
         match self.kind {
-            Kind::Check(_) => {
-                text(&self.name)
-                    + ui.spacing().icon_width
-                    + ui.spacing().icon_spacing
-                    + ui.spacing().button_padding.x * 2.
+            Kind::Info => {
+                ui.painter()
+                    .layout_no_wrap(
+                        self.name.clone(),
+                        egui::TextStyle::Body.resolve(ui.style()),
+                        Color32::WHITE,
+                    )
+                    .size()
+                    .x
             }
-            Kind::Info => text(&self.name),
             _ => 28.,
         }
     }
 }
 
+/// A change of what the view remembers, asked from a toolbar menu.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum NavAct {
+    Sort(u8),
+    GroupSort(u8),
+    Status(u8),
+    Period(u8),
+    Kind(u8),
+    Schedule(u8),
+    Starred,
+    ClearFilters,
+    Layout(u8),
+    Details,
+    Empty,
+    Smart,
+    Dates,
+    SearchScope(u8),
+    Builtin(usize),
+    Preset(usize),
+    SavePreset,
+    DeletePreset(usize),
+}
+
 /// What a toolbar click asks for; carried out after drawing.
 pub(super) enum Act {
     Tool(Tool),
-    Oldest(bool),
+    Nav(NavAct),
     Batch(BatchAction),
 }
 
+/// Text the toolbar edits while it is drawn (taken out of the view state).
+#[derive(Default)]
+pub(super) struct Edits {
+    pub query: String,
+    pub preset_name: String,
+}
+
 pub(super) const TOOL_SPACING: f32 = 4.;
+
+fn on_off(on: bool) -> &'static str {
+    if on {
+        "켜짐"
+    } else {
+        "꺼짐"
+    }
+}
 
 impl App {
     /// The resolved look of a project (`PROJECT_TAB`) or folder view.
@@ -362,12 +399,20 @@ impl App {
             self.revamp_folder_color(f),
             self.catalog.styles.folders.get(&f),
         );
-        let count_text = (look.view.counts && count > 0).then(|| count.to_string());
+        let details = self.catalog.nav.views[FOLDER_TAB].details;
+        let below = self.catalog.revamp.row_subtree.unwrap_or(count);
+        let count_text = (look.view.counts && (count > 0 || (details && below > 0))).then(|| {
+            if details && below != count {
+                format!("{count} · 하위 {below}")
+            } else {
+                count.to_string()
+            }
+        });
         let chevron = style::paint_group(
             ui,
             rect,
             &GroupRow {
-                selected,
+                selected: selected && self.catalog.revamp.smart[FOLDER_TAB].is_none(),
                 hovered: r.hovered(),
                 open: Some(self.catalog.folders[f].open),
                 icon: Icon::Folder,
@@ -377,6 +422,15 @@ impl App {
             },
             &group,
         );
+        if let Some(text) = self
+            .catalog
+            .nav
+            .group_note(super::nav::NodeKey::Folder(f))
+            .map(|n| n.text.clone())
+            .filter(|t| !t.trim().is_empty())
+        {
+            r.clone().on_hover_text(text);
+        }
         let mut hide = false;
         if show_hide {
             let tone = ui::t(ui);
@@ -458,15 +512,79 @@ impl App {
             .filter(|&location| self.valid_project_location(location))
     }
 
+    /// The group a toolbar command works on: the selected real group.
+    fn revamp_selected_key(&self) -> Option<super::nav::NodeKey> {
+        let tab = self.catalog.tab.min(1);
+        if self.catalog.revamp.smart[tab].is_some() {
+            return None;
+        }
+        if tab == FOLDER_TAB {
+            self.catalog
+                .folder_selected
+                .filter(|&f| self.catalog.folders.get(f).is_some_and(|f| !f.deleted))
+                .map(super::nav::NodeKey::Folder)
+        } else {
+            self.revamp_project_target()
+                .and_then(|l| match (l.project, l.folder) {
+                    (Some(p), None) => Some(super::nav::NodeKey::Project(p)),
+                    (Some(_), Some(f)) => Some(super::nav::NodeKey::ProjectFolder(f)),
+                    _ => None,
+                })
+        }
+    }
+
+    /// What the filters keep, for the filter button's name.
+    fn revamp_filter_summary(&self, nav: &super::nav::NavPrefs) -> String {
+        use super::nav::*;
+        let mut parts = Vec::new();
+        if nav.status != 0 {
+            parts.push(STATUS_FILTERS[nav.status as usize]);
+        }
+        if nav.period != 0 {
+            parts.push(PERIODS[nav.period as usize]);
+        }
+        if nav.kind != 0 {
+            parts.push(KINDS[nav.kind as usize]);
+        }
+        if nav.schedule != 0 {
+            parts.push(SCHEDULES[nav.schedule as usize]);
+        }
+        if nav.starred {
+            parts.push("중요만");
+        }
+        parts.join(" · ")
+    }
+
     /// The toolbar entries of the current view, in order.
     pub(super) fn revamp_tools(&self) -> Vec<Spec> {
-        let folder_view = self.catalog.tab == FOLDER_TAB;
-        let options = self.catalog.revamp.options_of(self.catalog.tab);
+        use super::nav::{GROUP_SORTS, LAYOUTS, SORTS};
+        let tab = self.catalog.tab.min(1);
+        let folder_view = tab == FOLDER_TAB;
+        let nav = self.catalog.nav.views[tab].sanitized();
         let selecting = self.catalog.selection.active;
         let n = self.catalog.selection.items.len();
         let any = n > 0;
-        let on_off = |on: bool| if on { "켜짐" } else { "꺼짐" };
         let mut tools = Vec::new();
+        tools.push(Spec::new(
+            Tool::NewMemo,
+            Icon::StickyPlus,
+            "새 메모",
+            if folder_view {
+                match self
+                    .catalog
+                    .folder_selected
+                    .and_then(|f| self.catalog.folders.get(f))
+                    .filter(|_| self.catalog.revamp.smart[FOLDER_TAB].is_none())
+                {
+                    Some(f) => format!("새 메모 — ‘{}’ 폴더에 만듭니다", f.title),
+                    None => "새 메모 — 미분류로 만듭니다".into(),
+                }
+            } else if self.catalog.revamp.smart[PROJECT_TAB].is_some() {
+                "새 메모 — 미분류로 만듭니다".into()
+            } else {
+                "새 메모 — 선택한 프로젝트 위치에 만듭니다".into()
+            },
+        ));
         if folder_view {
             let parent = self
                 .catalog
@@ -507,12 +625,6 @@ impl App {
                 .kind(Kind::Toggle(self.catalog.folder_manual)),
             );
         } else {
-            tools.push(Spec::new(
-                Tool::NewMemo,
-                Icon::StickyPlus,
-                "새 메모",
-                "새 메모 — 선택한 프로젝트 위치에 만듭니다",
-            ));
             tools.push(
                 Spec::new(
                     Tool::NewFolder,
@@ -568,52 +680,112 @@ impl App {
                 .enabled(target.is_some(), why),
             );
         }
+        let key = self.revamp_selected_key();
+        let favorite = key.is_some_and(|k| self.catalog.nav.is_favorite(tab, k));
+        tools.push(
+            Spec::new(
+                Tool::Favorite,
+                Icon::Star,
+                "즐겨찾기",
+                match key {
+                    Some(k) => format!(
+                        "즐겨찾기 — ‘{}’ {}",
+                        self.revamp_key_name(k),
+                        if favorite { "해제" } else { "추가" }
+                    ),
+                    None => "즐겨찾기".into(),
+                },
+            )
+            .kind(Kind::Toggle(favorite))
+            .enabled(key.is_some(), "그룹을 먼저 선택하세요"),
+        );
+        tools.push(Spec::new(
+            Tool::ExpandAll,
+            Icon::ExpandAll,
+            "모두 펼치기",
+            "모두 펼치기 — 이 보기의 모든 그룹",
+        ));
+        tools.push(Spec::new(
+            Tool::CollapseAll,
+            Icon::CollapseAll,
+            "모두 접기",
+            "모두 접기 — 이 보기의 모든 그룹",
+        ));
         tools.push(
             Spec::new(
                 Tool::Completed,
                 Icon::Check,
                 "완료 그룹 펼치기",
-                format!("완료 그룹 전체 펼치기/접기 — {}", on_off(options.completed)),
+                format!("완료 그룹 전체 펼치기/접기 — {}", on_off(nav.completed)),
             )
-            .kind(Kind::Toggle(options.completed)),
+            .kind(Kind::Toggle(nav.completed)),
         );
         tools.push(
             Spec::new(
                 Tool::Wiki,
                 Icon::Book,
                 "위키 그룹 펼치기",
-                format!("위키 그룹 전체 펼치기/접기 — {}", on_off(options.wiki)),
+                format!("위키 그룹 전체 펼치기/접기 — {}", on_off(nav.wiki)),
             )
-            .kind(Kind::Toggle(options.wiki)),
+            .kind(Kind::Toggle(nav.wiki)),
+        );
+        let manual = folder_view && self.catalog.folder_manual;
+        tools.push(
+            Spec::new(Tool::Sort, Icon::Sort, "정렬", {
+                let memos = if manual {
+                    "수동 순서"
+                } else {
+                    SORTS[nav.sort as usize]
+                };
+                if nav.group_sort == 0 {
+                    format!("정렬 — {memos}")
+                } else {
+                    format!(
+                        "정렬 — {memos} · 그룹 {}",
+                        GROUP_SORTS[nav.group_sort as usize]
+                    )
+                }
+            })
+            .kind(Kind::Menu),
+        );
+        let summary = self.revamp_filter_summary(&nav);
+        tools.push(
+            Spec::new(
+                Tool::Filter,
+                Icon::Filter,
+                "필터",
+                if summary.is_empty() {
+                    "필터 — 꺼짐".to_string()
+                } else {
+                    format!("필터 — 켜짐 ({summary})")
+                },
+            )
+            .kind(Kind::MenuOn(!summary.is_empty())),
         );
         tools.push(
             Spec::new(
-                Tool::Sort,
-                Icon::Sort,
-                "정렬",
+                Tool::View,
+                Icon::SplitView,
+                "보기 모드",
                 format!(
-                    "정렬 — {}",
-                    if options.oldest {
-                        "오래된순"
-                    } else {
-                        "최근순"
-                    }
+                    "보기 모드 — {} · 세부 통계 {}",
+                    LAYOUTS[nav.layout as usize]
+                        .split(" — ")
+                        .next()
+                        .unwrap_or_default(),
+                    on_off(nav.details)
                 ),
             )
-            .kind(Kind::Menu)
-            .enabled(
-                !folder_view || !self.catalog.folder_manual,
-                "수동 정렬 중에는 끌어 놓은 순서를 따릅니다",
-            ),
+            .kind(Kind::Menu),
         );
         tools.push(
             Spec::new(
-                Tool::Dates,
-                Icon::Calendar,
-                "미분류 날짜별",
-                "미분류 메모를 날짜별로 묶기",
+                Tool::Presets,
+                Icon::Preset,
+                "보기 프리셋",
+                "보기 프리셋 — 필터·정렬 묶음을 적용하거나 저장합니다",
             )
-            .kind(Kind::Check(options.dates)),
+            .kind(Kind::Menu),
         );
         tools.push(
             Spec::new(
@@ -679,6 +851,19 @@ impl App {
             }
             tools.push(
                 Spec::new(
+                    Tool::Unlink,
+                    Icon::Unlink,
+                    "분류 해제",
+                    if folder_view {
+                        format!("분류 해제 — 선택한 메모 {n}개의 폴더 분류만 풉니다")
+                    } else {
+                        format!("분류 해제 — 선택한 메모 {n}개를 프로젝트에서만 뺍니다")
+                    },
+                )
+                .enabled(any, none),
+            );
+            tools.push(
+                Spec::new(
                     Tool::Trash,
                     Icon::Trash,
                     "휴지통으로 이동",
@@ -736,64 +921,155 @@ impl App {
             .count()
     }
 
-    /// The toolbar of the project and folder views: every action is an icon
-    /// with a tooltip; what does not fit goes into More, and the view
-    /// settings stay pinned at the right end.
+    /// The toolbar of the project and folder views, one row: every action
+    /// is an icon with a tooltip; what does not fit goes into More. The
+    /// view settings, the hidden folders (folder view) and the search stay
+    /// at the right end.
     pub(super) fn revamp_toolbar(&mut self, ui: &mut egui::Ui) {
-        let tools = self.revamp_tools();
-        let widths: Vec<f32> = tools.iter().map(|spec| spec.width(ui)).collect();
-        let shown = Self::revamp_tools_fit(&widths, ui.available_width());
+        let tab = self.catalog.tab.min(1);
+        let folder_view = tab == FOLDER_TAB;
+        let mut edits = Edits {
+            query: std::mem::take(&mut self.catalog.revamp.query[tab]),
+            preset_name: std::mem::take(&mut self.catalog.revamp.preset_name),
+        };
+        let total = ui.available_width();
+        let hidden_count = if folder_view {
+            self.catalog
+                .revamp
+                .cached_hidden_count()
+                .unwrap_or_else(|| self.catalog_hidden_mask().iter().filter(|&&h| h).count())
+        } else {
+            0
+        };
+        let field = total >= 560.;
+        let search_w = if field {
+            (total * 0.2).clamp(140., 240.)
+                + if edits.query.is_empty() {
+                    0.
+                } else {
+                    22. + TOOL_SPACING
+                }
+        } else {
+            28.
+        };
+        let eye_w = if folder_view {
+            28. + TOOL_SPACING + if hidden_count > 0 { 20. } else { 0. }
+        } else {
+            0.
+        };
         let mut act = None;
-        let mut dates = self.catalog.revamp.options_of(self.catalog.tab).dates;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = TOOL_SPACING;
-            for spec in &tools[..shown] {
-                if let Some(a) = self.revamp_tool_inline(ui, spec, &mut dates) {
-                    act = Some(a);
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icons::icon_button(
-                    ui,
-                    Icon::Settings,
-                    "보기 설정 — 이 보기의 글꼴·밀도·색 표시",
-                )
-                .clicked()
+        if !field && self.catalog.revamp.search_open {
+            // A narrow window: the search takes the row while it is open.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = TOOL_SPACING;
+                if icons::icon_button(ui, Icon::Close, "검색 닫기 — 검색어를 지웁니다").clicked()
                 {
-                    act = Some(Act::Tool(Tool::Settings));
+                    edits.query.clear();
+                    self.catalog.revamp.search_open = false;
                 }
-                if shown < tools.len() {
-                    let rest = &tools[shown..];
-                    let (_, inner) = icons::icon_menu_button(
-                        ui,
-                        Icon::More,
-                        &format!("추가 작업 — {}개", rest.len()),
-                        true,
-                        "",
-                        |ui| {
-                            let mut picked = None;
-                            for spec in rest {
-                                if let Some(a) = self.revamp_tool_overflow(ui, spec, &mut dates) {
-                                    picked = Some(a);
-                                }
-                            }
-                            if picked.is_some() {
-                                ui.close_menu();
-                            }
-                            picked
-                        },
-                    );
-                    if let Some(Some(a)) = inner {
+                let w = ui.available_width();
+                self.revamp_search_field(ui, &mut edits, w);
+            });
+        } else {
+            let tools = self.revamp_tools();
+            let widths: Vec<f32> = tools.iter().map(|spec| spec.width(ui)).collect();
+            let shown = Self::revamp_tools_fit(&widths, total - eye_w - search_w - TOOL_SPACING);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = TOOL_SPACING;
+                for spec in &tools[..shown] {
+                    if let Some(a) = self.revamp_tool_inline(ui, spec, &mut edits) {
                         act = Some(a);
                     }
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icons::icon_button(
+                        ui,
+                        Icon::Settings,
+                        "보기 설정 — 이 보기의 글꼴·밀도·색 표시",
+                    )
+                    .clicked()
+                    {
+                        act = Some(Act::Tool(Tool::Settings));
+                    }
+                    if folder_view {
+                        if hidden_count > 0 {
+                            ui.label(
+                                RichText::new(hidden_count.to_string())
+                                    .size(12.)
+                                    .color(ui::t(ui).muted),
+                            );
+                        }
+                        let tooltip = if self.catalog.view_read_only() {
+                            "숨긴 폴더 관리 — 저장된 설정을 읽을 수 없어 보기만 가능합니다"
+                                .to_string()
+                        } else {
+                            format!("숨긴 폴더 관리 — {hidden_count}개 숨김")
+                        };
+                        let r = icons::icon_button(ui, Icon::Eye, &tooltip);
+                        #[cfg(test)]
+                        {
+                            self.catalog.revamp.hidden_button = Some(r.rect);
+                        }
+                        if r.clicked() {
+                            self.revamp_open_hidden_dialog(hidden_count);
+                        }
+                    }
+                    if field {
+                        if !edits.query.is_empty()
+                            && icons::small_icon(ui, Icon::Close, "검색 지우기").clicked()
+                        {
+                            edits.query.clear();
+                        }
+                        let w = (total * 0.2).clamp(140., 240.);
+                        self.revamp_search_field(ui, &mut edits, w);
+                    } else if icons::toggle_icon(
+                        ui,
+                        Icon::Search,
+                        if edits.query.is_empty() {
+                            "검색 — 그룹 이름과 메모 제목"
+                        } else {
+                            "검색 — 켜짐"
+                        },
+                        !edits.query.is_empty(),
+                    )
+                    .clicked()
+                    {
+                        self.catalog.revamp.search_open = true;
+                    }
+                    if shown < tools.len() {
+                        let rest = &tools[shown..];
+                        let (_, inner) = icons::icon_menu_button(
+                            ui,
+                            Icon::More,
+                            &format!("추가 작업 — {}개", rest.len()),
+                            true,
+                            "",
+                            |ui| {
+                                let mut picked = None;
+                                for spec in rest {
+                                    if let Some(a) = self.revamp_tool_overflow(ui, spec, &mut edits)
+                                    {
+                                        picked = Some(a);
+                                    }
+                                }
+                                if picked.is_some() {
+                                    ui.close_menu();
+                                }
+                                picked
+                            },
+                        );
+                        if let Some(Some(a)) = inner {
+                            act = Some(a);
+                        }
+                    }
+                });
             });
-        });
-        let options = self.catalog.revamp.options_of_mut(self.catalog.tab);
-        if options.dates != dates {
-            options.dates = dates;
+        }
+        if edits.query != self.catalog.revamp.query[tab] {
             self.catalog.dragging = None;
         }
+        self.catalog.revamp.query[tab] = std::mem::take(&mut edits.query);
+        self.catalog.revamp.preset_name = std::mem::take(&mut edits.preset_name);
         if matches!(act, Some(Act::Tool(Tool::Select))) {
             // Space, arrows and Shift then work on the list right away.
             ui.ctx()
@@ -804,14 +1080,28 @@ impl App {
         }
     }
 
-    fn revamp_tool_inline(&self, ui: &mut egui::Ui, spec: &Spec, dates: &mut bool) -> Option<Act> {
+    fn revamp_search_field(&self, ui: &mut egui::Ui, edits: &mut Edits, width: f32) {
+        let hint = if self.catalog.tab == FOLDER_TAB {
+            "폴더·메모 제목 검색"
+        } else {
+            "프로젝트·메모 제목 검색"
+        };
+        let r = ui::search_field(
+            ui,
+            &mut edits.query,
+            ("catalog_view_search", self.catalog.tab),
+            hint,
+            width,
+        );
+        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            edits.query.clear();
+        }
+    }
+
+    fn revamp_tool_inline(&self, ui: &mut egui::Ui, spec: &Spec, edits: &mut Edits) -> Option<Act> {
         match spec.kind {
             Kind::Info => {
                 ui.label(&spec.name);
-                None
-            }
-            Kind::Check(_) => {
-                ui.checkbox(dates, &spec.name).on_hover_text(&spec.tip);
                 None
             }
             Kind::Menu => {
@@ -822,13 +1112,23 @@ impl App {
                     spec.enabled,
                     spec.why,
                     |ui| {
-                        let picked = self.revamp_tool_menu(ui, spec.tool);
+                        let picked = self.revamp_tool_menu(ui, spec.tool, edits);
                         if picked.is_some() {
                             ui.close_menu();
                         }
                         picked
                     },
                 );
+                inner.flatten()
+            }
+            Kind::MenuOn(on) => {
+                let (_, inner) = icons::icon_menu_toggle(ui, spec.icon, &spec.tip, on, |ui| {
+                    let picked = self.revamp_tool_menu(ui, spec.tool, edits);
+                    if picked.is_some() {
+                        ui.close_menu();
+                    }
+                    picked
+                });
                 inner.flatten()
             }
             Kind::Button | Kind::Toggle(_) => {
@@ -852,27 +1152,17 @@ impl App {
         &self,
         ui: &mut egui::Ui,
         spec: &Spec,
-        dates: &mut bool,
+        edits: &mut Edits,
     ) -> Option<Act> {
         match spec.kind {
             Kind::Info => {
                 ui.label(&spec.name);
                 None
             }
-            Kind::Check(on) => {
-                if icons::menu_item(ui, spec.icon, &spec.name, Some(on))
-                    .on_hover_text(&spec.tip)
-                    .clicked()
-                {
-                    *dates = !on;
-                    ui.close_menu();
-                }
-                None
-            }
-            Kind::Menu => {
+            Kind::Menu | Kind::MenuOn(_) => {
                 ui.add_enabled_ui(spec.enabled, |ui| {
                     ui.menu_button(&spec.name, |ui| {
-                        let picked = self.revamp_tool_menu(ui, spec.tool);
+                        let picked = self.revamp_tool_menu(ui, spec.tool, edits);
                         if picked.is_some() {
                             ui.close_menu();
                         }
@@ -903,28 +1193,213 @@ impl App {
         }
     }
 
+    /// A choice of a menu: icon, name, and whether it is the current one.
+    fn revamp_choice(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> bool {
+        icons::menu_item(ui, icon, name, Some(on)).clicked()
+    }
+
     /// The commands of a toolbar menu: icon and name each.
-    fn revamp_tool_menu(&self, ui: &mut egui::Ui, tool: Tool) -> Option<Act> {
+    fn revamp_tool_menu(&self, ui: &mut egui::Ui, tool: Tool, edits: &mut Edits) -> Option<Act> {
+        use super::nav::*;
+        let tab = self.catalog.tab.min(1);
+        let nav = self.catalog.nav.views[tab].sanitized();
         let mut act = None;
         match tool {
             Tool::Sort => {
-                let oldest = self.catalog.revamp.options_of(self.catalog.tab).oldest;
-                if icons::menu_item(ui, Icon::ChevronDown, "최근순", Some(!oldest)).clicked() {
-                    act = Some(Act::Oldest(false));
+                let manual = tab == FOLDER_TAB && self.catalog.folder_manual;
+                ui.label(RichText::new("메모").small().color(ui::t(ui).muted));
+                ui.add_enabled_ui(!manual, |ui| {
+                    for (k, name) in SORTS.iter().enumerate() {
+                        let icon = [
+                            Icon::ChevronDown,
+                            Icon::ChevronUp,
+                            Icon::Edit,
+                            Icon::Calendar,
+                        ][k];
+                        if Self::revamp_choice(ui, icon, name, nav.sort as usize == k) {
+                            act = Some(Act::Nav(NavAct::Sort(k as u8)));
+                        }
+                    }
+                })
+                .response
+                .on_disabled_hover_text("수동 정렬 중에는 끌어 놓은 순서를 따릅니다");
+                ui.separator();
+                ui.label(RichText::new("그룹").small().color(ui::t(ui).muted));
+                for (k, name) in GROUP_SORTS.iter().enumerate() {
+                    if k == 3 && tab == FOLDER_TAB {
+                        continue;
+                    }
+                    let icon = [Icon::Folder, Icon::Edit, Icon::Notes, Icon::CircleCheck][k];
+                    if Self::revamp_choice(ui, icon, name, nav.group_sort as usize == k) {
+                        act = Some(Act::Nav(NavAct::GroupSort(k as u8)));
+                    }
                 }
-                if icons::menu_item(ui, Icon::ChevronUp, "오래된순", Some(oldest)).clicked() {
-                    act = Some(Act::Oldest(true));
+            }
+            Tool::Filter => {
+                let menu = |ui: &mut egui::Ui,
+                            title: &str,
+                            names: &[&str],
+                            current: u8,
+                            make: fn(u8) -> NavAct|
+                 -> Option<Act> {
+                    let mut out = None;
+                    ui.menu_button(format!("{title} · {}", names[current as usize]), |ui| {
+                        for (k, name) in names.iter().enumerate() {
+                            if Self::revamp_choice(ui, Icon::Filter, name, current as usize == k) {
+                                out = Some(Act::Nav(make(k as u8)));
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                    out
+                };
+                act = act
+                    .or(menu(
+                        ui,
+                        "상태",
+                        &STATUS_FILTERS,
+                        nav.status,
+                        NavAct::Status,
+                    ))
+                    .or(menu(ui, "만든 날", &PERIODS, nav.period, NavAct::Period))
+                    .or(menu(ui, "유형", &KINDS, nav.kind, NavAct::Kind))
+                    .or(menu(ui, "일정", &SCHEDULES, nav.schedule, NavAct::Schedule))
+                    .or(menu(
+                        ui,
+                        "검색 범위",
+                        &SEARCH_SCOPES,
+                        nav.search_scope,
+                        NavAct::SearchScope,
+                    ));
+                if icons::menu_item(ui, Icon::Star, "중요 메모만", Some(nav.starred)).clicked()
+                {
+                    act = Some(Act::Nav(NavAct::Starred));
                 }
+                ui.separator();
+                if ui
+                    .add_enabled_ui(nav.filtering(), |ui| {
+                        icons::menu_item(ui, Icon::Close, "필터 모두 해제", None)
+                    })
+                    .inner
+                    .clicked()
+                {
+                    act = Some(Act::Nav(NavAct::ClearFilters));
+                }
+            }
+            Tool::View => {
+                for (k, name) in LAYOUTS.iter().enumerate() {
+                    let icon = [Icon::SplitView, Icon::Grid, Icon::Sidebar][k];
+                    if Self::revamp_choice(ui, icon, name, nav.layout as usize == k) {
+                        act = Some(Act::Nav(NavAct::Layout(k as u8)));
+                    }
+                }
+                ui.separator();
+                for (icon, name, on, what) in [
+                    (
+                        Icon::CircleCheck,
+                        "세부 통계 표시",
+                        nav.details,
+                        NavAct::Details,
+                    ),
+                    (Icon::Folder, "빈 폴더 표시", nav.show_empty, NavAct::Empty),
+                    (Icon::Filter, "스마트 그룹 표시", nav.smart, NavAct::Smart),
+                    (Icon::Calendar, "미분류 날짜별", nav.dates, NavAct::Dates),
+                ] {
+                    if icons::menu_item(ui, icon, name, Some(on)).clicked() {
+                        act = Some(Act::Nav(what));
+                    }
+                }
+            }
+            Tool::Presets => {
+                for (k, (name, what)) in BUILTIN.iter().enumerate() {
+                    if icons::menu_item(ui, Icon::Preset, name, None)
+                        .on_hover_text(*what)
+                        .clicked()
+                    {
+                        act = Some(Act::Nav(NavAct::Builtin(k)));
+                    }
+                }
+                let mine: Vec<(usize, &Preset)> = self
+                    .catalog
+                    .nav
+                    .presets
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.view == tab)
+                    .collect();
+                if !mine.is_empty() {
+                    ui.separator();
+                    for &(at, preset) in &mine {
+                        if icons::menu_item(ui, Icon::Star, &preset.name, None).clicked() {
+                            act = Some(Act::Nav(NavAct::Preset(at)));
+                        }
+                    }
+                    ui.menu_button("프리셋 삭제", |ui| {
+                        for &(at, preset) in &mine {
+                            if icons::menu_item(ui, Icon::Trash, &preset.name, None).clicked() {
+                                act = Some(Act::Nav(NavAct::DeletePreset(at)));
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut edits.preset_name)
+                            .char_limit(40)
+                            .desired_width(150.)
+                            .hint_text("새 프리셋 이름"),
+                    );
+                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let named = !edits.preset_name.trim().is_empty();
+                    let save = ui
+                        .add_enabled_ui(named, |ui| {
+                            icons::icon_button(
+                                ui,
+                                Icon::Check,
+                                "저장 — 지금의 필터·정렬·밀도를 이 이름으로 저장합니다",
+                            )
+                        })
+                        .inner
+                        .clicked();
+                    if named && (save || enter) {
+                        act = Some(Act::Nav(NavAct::SavePreset));
+                    }
+                });
             }
             Tool::MoveFolder => {
                 if icons::menu_item(ui, Icon::Unlink, "폴더 분류 해제", None).clicked() {
                     act = Some(Act::Batch(BatchAction::Folder(None)));
                 }
+                let targets = self.catalog_folder_targets();
+                let recent: Vec<usize> = self
+                    .catalog
+                    .nav
+                    .targets
+                    .iter()
+                    .filter_map(|k| match k {
+                        NodeKey::Folder(f) if targets.contains(f) => Some(*f),
+                        _ => None,
+                    })
+                    .take(5)
+                    .collect();
+                if !recent.is_empty() {
+                    ui.label(RichText::new("최근").small().color(ui::t(ui).muted));
+                    for id in recent {
+                        if icons::menu_item(ui, Icon::History, &self.catalog_folder_path(id), None)
+                            .clicked()
+                        {
+                            act = Some(Act::Batch(BatchAction::Folder(Some(id))));
+                        }
+                    }
+                    ui.separator();
+                }
                 egui::ScrollArea::vertical()
                     .id_salt("revamp_move_folder")
                     .max_height(320.)
                     .show(ui, |ui| {
-                        for id in self.catalog_folder_targets() {
+                        for id in targets {
                             if icons::menu_item(
                                 ui,
                                 Icon::Folder,
@@ -941,6 +1416,28 @@ impl App {
             Tool::Project => {
                 if icons::menu_item(ui, Icon::Unlink, "미분류로 이동", None).clicked() {
                     act = Some(Act::Batch(BatchAction::Project(None)));
+                }
+                let recent: Vec<usize> = self
+                    .catalog
+                    .nav
+                    .targets
+                    .iter()
+                    .filter_map(|k| match k {
+                        NodeKey::Project(p) if self.catalog_valid_project(Some(*p)) => Some(*p),
+                        _ => None,
+                    })
+                    .take(5)
+                    .collect();
+                if !recent.is_empty() {
+                    ui.label(RichText::new("최근").small().color(ui::t(ui).muted));
+                    for id in recent {
+                        if icons::menu_item(ui, Icon::History, &self.data.projects[id], None)
+                            .clicked()
+                        {
+                            act = Some(Act::Batch(BatchAction::Project(Some(id))));
+                        }
+                    }
+                    ui.separator();
                 }
                 egui::ScrollArea::vertical()
                     .id_salt("revamp_assign_project")
@@ -971,22 +1468,117 @@ impl App {
     /// Carry out a toolbar command with the existing functions.
     pub(super) fn revamp_act(&mut self, act: Act) {
         match act {
-            Act::Oldest(oldest) => {
-                let options = self.catalog.revamp.options_of_mut(self.catalog.tab);
-                if options.oldest != oldest {
-                    options.oldest = oldest;
-                    self.catalog.dragging = None;
-                }
-            }
+            Act::Nav(change) => self.revamp_nav_act(change),
             Act::Batch(action) => self.catalog_batch_action(self.catalog_batch_ids(), action),
             Act::Tool(tool) => self.revamp_tool(tool),
         }
     }
 
+    pub(super) fn revamp_nav_act(&mut self, change: NavAct) {
+        use super::nav::*;
+        let tab = self.catalog.tab.min(1);
+        match change {
+            NavAct::Builtin(k) => {
+                apply_builtin(k, self.revamp_nav_mut());
+                self.toast = format!("보기 프리셋 ‘{}’ 적용", BUILTIN[k.min(4)].0);
+            }
+            NavAct::Preset(at) => {
+                let Some(preset) = self
+                    .catalog
+                    .nav
+                    .presets
+                    .get(at)
+                    .filter(|p| p.view == tab)
+                    .cloned()
+                else {
+                    return;
+                };
+                preset.apply(self.revamp_nav_mut());
+                if let Some(density) = preset
+                    .density
+                    .filter(|&d| (d as usize) < style::PRESETS.len())
+                {
+                    let mut view = self.catalog.styles.views[tab].clone();
+                    view.apply_preset(density as usize);
+                    self.catalog.set_view_style(tab, view);
+                }
+                self.toast = format!("보기 프리셋 ‘{}’ 적용", preset.name);
+            }
+            NavAct::SavePreset => {
+                let name = self.catalog.revamp.preset_name.trim().to_string();
+                if name.is_empty() {
+                    return;
+                }
+                if self.catalog.view_read_only() {
+                    self.toast =
+                        "저장된 보기 설정을 이 버전이 읽을 수 없어 저장할 수 없습니다".into();
+                    return;
+                }
+                let preset = self.catalog.styles.views[tab].preset;
+                let density = (preset < style::CUSTOM).then_some(preset);
+                let snapshot =
+                    Preset::capture(name.clone(), tab, &self.catalog.nav.views[tab], density);
+                if self.catalog.nav.add_preset(snapshot) {
+                    self.catalog.revamp.preset_name.clear();
+                    self.toast = format!("보기 프리셋 ‘{name}’을(를) 저장했습니다");
+                } else {
+                    self.toast = format!("프리셋은 {PRESET_LIMIT}개까지 저장할 수 있습니다");
+                }
+            }
+            NavAct::DeletePreset(at) => {
+                let name = self
+                    .catalog
+                    .nav
+                    .presets
+                    .get(at)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
+                self.catalog.nav.remove_preset(at);
+                self.toast = format!("보기 프리셋 ‘{name}’을(를) 지웠습니다");
+            }
+            other => {
+                let nav = self.revamp_nav_mut();
+                match other {
+                    NavAct::Sort(k) => nav.sort = k,
+                    NavAct::GroupSort(k) => nav.group_sort = k,
+                    NavAct::Status(k) => nav.status = k,
+                    NavAct::Period(k) => nav.period = k,
+                    NavAct::Kind(k) => nav.kind = k,
+                    NavAct::Schedule(k) => nav.schedule = k,
+                    NavAct::SearchScope(k) => nav.search_scope = k,
+                    NavAct::Starred => nav.starred = !nav.starred,
+                    NavAct::ClearFilters => {
+                        nav.status = 0;
+                        nav.period = 0;
+                        nav.kind = 0;
+                        nav.schedule = 0;
+                        nav.starred = false;
+                    }
+                    NavAct::Layout(k) => nav.layout = k,
+                    NavAct::Details => nav.details = !nav.details,
+                    NavAct::Empty => nav.show_empty = !nav.show_empty,
+                    NavAct::Smart => nav.smart = !nav.smart,
+                    NavAct::Dates => nav.dates = !nav.dates,
+                    _ => {}
+                }
+                if matches!(other, NavAct::Layout(_)) {
+                    self.catalog.revamp.peek = false;
+                }
+            }
+        }
+        self.catalog.dragging = None;
+        self.saving.request();
+    }
+
     pub(super) fn revamp_tool(&mut self, tool: Tool) {
+        let tab = self.catalog.tab.min(1);
         match tool {
             Tool::NewMemo => {
-                self.revamp_new_project_memo();
+                if tab == FOLDER_TAB {
+                    self.revamp_new_folder_memo();
+                } else {
+                    self.revamp_new_project_memo();
+                }
             }
             Tool::NewFolder => {
                 if self.catalog.tab == FOLDER_TAB {
@@ -1002,20 +1594,33 @@ impl App {
                     self.catalog.folder_selected = None;
                     self.catalog.selection.clear();
                 }
+                self.catalog.revamp.smart[FOLDER_TAB] = None;
             }
             Tool::Manual => self.catalog.folder_manual = !self.catalog.folder_manual,
             Tool::Manage => self.extra.project_manager = true,
             Tool::Style => self.revamp_open_style_dialog(),
-            Tool::Completed => self
-                .catalog
-                .revamp
-                .options_of_mut(self.catalog.tab)
-                .toggle_all(super::index::Bucket::Completed),
-            Tool::Wiki => self
-                .catalog
-                .revamp
-                .options_of_mut(self.catalog.tab)
-                .toggle_all(super::index::Bucket::Wiki),
+            Tool::Favorite => {
+                if let Some(key) = self.revamp_selected_key() {
+                    self.revamp_toggle_favorite(key);
+                }
+            }
+            Tool::ExpandAll => self.revamp_expand_all(true),
+            Tool::CollapseAll => self.revamp_expand_all(false),
+            Tool::Completed | Tool::Wiki => {
+                let bucket = if tool == Tool::Completed {
+                    super::index::Bucket::Completed
+                } else {
+                    super::index::Bucket::Wiki
+                };
+                let nav = self.revamp_nav_mut();
+                if tool == Tool::Completed {
+                    nav.completed = !nav.completed;
+                } else {
+                    nav.wiki = !nav.wiki;
+                }
+                self.catalog.revamp.options[tab].reset_bucket(bucket);
+                self.catalog.dragging = None;
+            }
             Tool::Select => {
                 if self.catalog.selection.active {
                     self.catalog.selection.clear();
@@ -1024,6 +1629,14 @@ impl App {
                 }
             }
             Tool::Colors => self.revamp_open_color_apply(self.catalog_batch_ids()),
+            Tool::Unlink => {
+                let action = if tab == FOLDER_TAB {
+                    BatchAction::Folder(None)
+                } else {
+                    BatchAction::Project(None)
+                };
+                self.catalog_batch_action(self.catalog_batch_ids(), action);
+            }
             Tool::Trash => self.catalog_batch_action(self.catalog_batch_ids(), BatchAction::Trash),
             Tool::Targets => self.catalog.folder_drop_list = !self.catalog.folder_drop_list,
             Tool::Undo => self.catalog_history(false),
@@ -1034,7 +1647,9 @@ impl App {
                 self.desktop.settings_tab = super::appearance::SETTINGS_TAB;
             }
             Tool::Sort
-            | Tool::Dates
+            | Tool::Filter
+            | Tool::View
+            | Tool::Presets
             | Tool::Count
             | Tool::MoveFolder
             | Tool::Project
@@ -1046,7 +1661,12 @@ impl App {
     /// project with a color gives the new memo that color when the view's
     /// option is on. Existing memos keep theirs.
     pub(super) fn revamp_new_project_memo(&mut self) -> usize {
-        let target = self.revamp_project_target();
+        // A smart group never forces a place on a new memo: unfiled.
+        let target = if self.catalog.revamp.smart[PROJECT_TAB].is_some() {
+            None
+        } else {
+            self.revamp_project_target()
+        };
         let id = self.add_note(None);
         let location = target.unwrap_or(ProjectLocation::root(None));
         self.place_project_note(id, location);
@@ -1166,16 +1786,46 @@ mod tests {
     /// view puts its own text over the view's buttons).
     fn icon_only_where(out: &egui::FullOutput, keep: impl Fn(&Node) -> bool) -> HashMap<u64, Node> {
         let buttons = nodes(out, Role::Button);
-        let shown = texts(out);
+        // Shapes in paint order, each text with its index: a text painted
+        // before an opaque frame that covers the button (a dialog drawn over
+        // the view) is hidden behind it and is not the button's.
+        let all = super::super::appearance::tests::shapes(out);
+        let shown: Vec<(usize, String, egui::Rect)> = all
+            .iter()
+            .enumerate()
+            .filter_map(|(at, s)| match s {
+                egui::Shape::Text(t) => Some((
+                    at,
+                    t.galley
+                        .rows
+                        .iter()
+                        .flat_map(|row| row.glyphs.iter().map(|g| g.chr))
+                        .collect(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                )),
+                _ => None,
+            })
+            .collect();
         for node in buttons
             .values()
             .filter(|n| !TABS.contains(&n.label.as_str()) && keep(n))
         {
             let inner = node.rect.shrink(1.);
-            if let Some((text, _)) = shown
+            // A frame much larger than the button and mostly opaque (a
+            // dialog window; not a shadow, a hover wash or the button's own
+            // fill) hides whatever was painted before it.
+            let front = all
                 .iter()
-                .find(|(t, r)| !t.trim().is_empty() && inner.contains(r.center()))
-            {
+                .rposition(|s| {
+                    matches!(s, egui::Shape::Rect(r)
+                        if r.fill.a() >= 0x60
+                            && r.rect.contains_rect(node.rect)
+                            && r.rect.area() > node.rect.area() * 4.)
+                })
+                .unwrap_or(0);
+            if let Some((_, text, _)) = shown.iter().find(|(at, t, r)| {
+                *at > front && !t.trim().is_empty() && inner.contains(r.center())
+            }) {
                 panic!("button ‘{}’ shows text ‘{text}’", node.label);
             }
             if node.rect.width() > 0. {
@@ -1561,7 +2211,10 @@ mod tests {
         let mut app = app();
         app.catalog.selection.active = true;
         app.catalog.selection.items.insert(0);
-        for width in [300., 420., 640.] {
+        // M4 added navigation tools (favorite, expand, filter, view mode,
+        // presets, unfile): a wide window shows them all, narrow ones keep
+        // settings, hidden folders and More.
+        for width in [300., 420., 1200.] {
             let out = settle(&mut app, &ctx, width);
             let buttons = icon_only(&out);
             let settings = by_label(&buttons, "보기 설정 — ");

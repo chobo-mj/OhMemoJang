@@ -15,6 +15,8 @@ pub struct MainWidths {
     pub memo_columns: [f32; crate::catalog::COLUMN_COUNT],
     pub wiki_tree: f32,
     pub wiki_detail: f32,
+    /// Panes of the development project and folder views.
+    pub catalog: CatalogPanes,
 }
 
 impl Default for MainWidths {
@@ -28,6 +30,48 @@ impl Default for MainWidths {
             memo_columns: [0.; crate::catalog::COLUMN_COUNT],
             wiki_tree: 0.,
             wiki_detail: 0.,
+            catalog: CatalogPanes::default(),
+        }
+    }
+}
+
+/// Pane sizes of the development project and folder views on this PC, by
+/// view (`[project, folder]`). `0.` is the default; every value is checked
+/// again when drawn (`sanitized`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct CatalogPanes {
+    /// Two panes: the tree's width.
+    pub tree: [f32; 2],
+    /// Three panes: the group tree's and the memo list's widths.
+    pub groups: [f32; 2],
+    pub list: [f32; 2],
+    /// Folder view, two panes: the folder tree's share of the height above
+    /// the unfiled memos (0–1).
+    pub folder_share: f32,
+}
+
+impl CatalogPanes {
+    /// Finite sizes in range; anything else is the default.
+    pub fn sanitized(self) -> Self {
+        let width = |w: f32| {
+            if w.is_finite() && (0. ..=4000.).contains(&w) {
+                w
+            } else {
+                0.
+            }
+        };
+        Self {
+            tree: self.tree.map(width),
+            groups: self.groups.map(width),
+            list: self.list.map(width),
+            folder_share: if self.folder_share.is_finite()
+                && (0. ..=1.).contains(&self.folder_share)
+            {
+                self.folder_share
+            } else {
+                0.
+            },
         }
     }
 }

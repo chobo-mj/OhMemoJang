@@ -157,14 +157,20 @@ impl App {
                 self.toast = "숨긴 폴더로는 옮길 수 없습니다".into();
                 return;
             }
-            Action::Folder(target) if self.catalog_valid_folder(target) => Edit::Folder(
-                ids.into_iter()
-                    .filter_map(|id| {
-                        let old = self.catalog.assignments.get(&id).copied();
-                        (old != target).then_some((id, old, target))
-                    })
-                    .collect(),
-            ),
+            Action::Folder(target) if self.catalog_valid_folder(target) => {
+                #[cfg(feature = "catalog-revamp")]
+                if let Some(f) = target {
+                    self.catalog.nav.note_target(super::nav::NodeKey::Folder(f));
+                }
+                Edit::Folder(
+                    ids.into_iter()
+                        .filter_map(|id| {
+                            let old = self.catalog.assignments.get(&id).copied();
+                            (old != target).then_some((id, old, target))
+                        })
+                        .collect(),
+                )
+            }
             Action::Project(target) => {
                 self.catalog_move_to_project(&ids, ProjectLocation::root(target));
                 return;
@@ -296,6 +302,12 @@ impl App {
             || !ids.iter().all(|&id| self.catalog_actionable(id))
         {
             return;
+        }
+        #[cfg(feature = "catalog-revamp")]
+        if let (Some(p), None) = (target.project, target.folder) {
+            self.catalog
+                .nav
+                .note_target(super::nav::NodeKey::Project(p));
         }
         let changes = ids
             .iter()

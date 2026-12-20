@@ -24,6 +24,12 @@ mod hidden;
 #[path = "catalog_index.rs"]
 mod index;
 #[cfg(feature = "catalog-revamp")]
+#[path = "catalog_nav.rs"]
+mod nav;
+#[cfg(feature = "catalog-revamp")]
+#[path = "catalog_panes.rs"]
+mod panes;
+#[cfg(feature = "catalog-revamp")]
 #[path = "catalog_render.rs"]
 mod render;
 #[cfg(feature = "catalog-revamp")]
@@ -120,6 +126,9 @@ pub struct Catalog {
     #[cfg_attr(feature = "catalog-revamp", allow(dead_code))]
     project_show_completed: bool,
     pub project_preview_width: f32,
+    /// Pane sizes of the development project and folder views (per PC,
+    /// kept in `prefs.main_widths.catalog`).
+    pub panes: crate::prefs::CatalogPanes,
     pub project_folders: Vec<ProjectFolder>,
     pub project_assignments: BTreeMap<usize, usize>,
     /// General folders hidden in the folder view: explicit marks by folder
@@ -131,6 +140,11 @@ pub struct Catalog {
     /// the same record in every build; only the development view draws
     /// with them. Never changes memos (`Note.color` included).
     pub styles: style::Styles,
+    /// What the development views remember between runs (layout, sorting,
+    /// filters, selection, favorites, project statuses...), in the same
+    /// record. The shipping build keeps these sections as they are.
+    #[cfg(feature = "catalog-revamp")]
+    nav: nav::NavStore,
     /// Fields of the saved view record this version does not know, and
     /// style sections it could not read (written back as they are).
     view_extra: serde_json::Map<String, serde_json::Value>,
@@ -474,12 +488,21 @@ impl Catalog {
         if let Some(raw) = &self.view_unreadable {
             return Some(raw.clone());
         }
-        if self.hidden_folders.is_empty() && self.view_extra.is_empty() && self.styles.is_default()
+        #[cfg(feature = "catalog-revamp")]
+        let nav_default = self.nav.is_default();
+        #[cfg(not(feature = "catalog-revamp"))]
+        let nav_default = true;
+        if self.hidden_folders.is_empty()
+            && self.view_extra.is_empty()
+            && self.styles.is_default()
+            && nav_default
         {
             return None;
         }
         let mut other = self.view_extra.clone();
         self.styles.write(&mut other);
+        #[cfg(feature = "catalog-revamp")]
+        self.nav.write(&mut other);
         serde_json::to_value(crate::storage::CatalogViewRec {
             schema: crate::storage::CATALOG_VIEW_SCHEMA,
             hidden_folders: self.hidden_folders.iter().copied().collect(),
@@ -503,6 +526,12 @@ impl Catalog {
             revision,
             ..Default::default()
         };
+        #[cfg(feature = "catalog-revamp")]
+        {
+            let nav_revision = self.nav.revision.wrapping_add(1);
+            self.nav = nav::NavStore::default();
+            self.nav.revision = nav_revision;
+        }
         let Some(raw) = raw else {
             return;
         };
@@ -517,6 +546,19 @@ impl Catalog {
                 self.view_extra = rec.other;
                 self.styles = style::Styles::read(&mut self.view_extra, count, projects);
                 self.styles.revision = revision;
+                #[cfg(feature = "catalog-revamp")]
+                {
+                    let nav_revision = self.nav.revision;
+                    self.nav = nav::NavStore::read(
+                        &mut self.view_extra,
+                        nav::Counts {
+                            folders: count,
+                            projects,
+                            project_folders: self.project_folders.len(),
+                        },
+                    );
+                    self.nav.revision = nav_revision;
+                }
             }
             _ => self.view_unreadable = Some(raw.clone()),
         }
@@ -1893,7 +1935,9 @@ impl App {
         #[cfg(feature = "catalog-revamp")]
         return self.revamp_hidden_dialog_open()
             || self.catalog.revamp.style_dialog.is_some()
-            || self.catalog.revamp.color_apply.is_some();
+            || self.catalog.revamp.color_apply.is_some()
+            || self.catalog.revamp.status_dialog.is_some()
+            || self.catalog.revamp.note_dialog.is_some();
         #[cfg(not(feature = "catalog-revamp"))]
         false
     }
@@ -2416,6 +2460,8 @@ impl App {
         let mut hide = false;
         #[cfg(feature = "catalog-revamp")]
         let mut style_dialog = false;
+        #[cfg(feature = "catalog-revamp")]
+        let mut group_act = None;
         let inner = if self.catalog.rename == Some(f) {
             ui.horizontal(|ui| {
                 let r = ui.add(
@@ -2457,6 +2503,11 @@ impl App {
                         self.catalog.selection.clear();
                     }
                     self.catalog.folder_selected = Some(f);
+                    // A selected group replaces a selected smart group.
+                    #[cfg(feature = "catalog-revamp")]
+                    {
+                        self.catalog.revamp.smart[FOLDER_TAB] = None;
+                    }
                 }
             }
             if r.double_clicked() {
@@ -2480,6 +2531,14 @@ impl App {
                 if menu_cmd(ui, icons::Icon::Palette, "색상 및 스타일").clicked() {
                     style_dialog = true;
                     ui.close_menu();
+                }
+                #[cfg(feature = "catalog-revamp")]
+                {
+                    if let Some(act) = self.revamp_group_menu(ui, index::Location::Folder(Some(f)))
+                    {
+                        group_act = Some(act);
+                    }
+                    ui.separator();
                 }
                 #[cfg(feature = "catalog-revamp")]
                 if ui
@@ -2565,6 +2624,10 @@ impl App {
         if style_dialog {
             self.catalog.folder_selected = Some(f);
             self.revamp_open_style_dialog();
+        }
+        #[cfg(feature = "catalog-revamp")]
+        if let Some(act) = group_act {
+            self.revamp_group_act(ui.ctx(), index::Location::Folder(Some(f)), act);
         }
         self.catalog.folders[f].open
     }
@@ -2756,11 +2819,47 @@ impl App {
             );
         }
         if !self.catalog_selecting() {
+            #[cfg(feature = "catalog-revamp")]
+            let mut pin = None;
             r.context_menu(|ui| {
                 if menu_cmd(ui, icons::Icon::Detach, "독립 편집창 열기").clicked() {
                     self.open_note(i);
                     ui.close_menu();
                 }
+                #[cfg(feature = "catalog-revamp")]
+                if let Some(f) = self.catalog.assignments.get(&i).copied() {
+                    let node = index::Location::Folder(Some(f));
+                    let pinned = self
+                        .catalog
+                        .nav
+                        .group_note(nav::NodeKey::Folder(f))
+                        .and_then(|n| n.pinned)
+                        == Some(i);
+                    if icons::menu_item(
+                        ui,
+                        icons::Icon::Pin,
+                        if pinned {
+                            "대표 메모 해제"
+                        } else {
+                            "대표 메모로 지정"
+                        },
+                        Some(pinned),
+                    )
+                    .clicked()
+                    {
+                        pin = Some(node);
+                        ui.close_menu();
+                    }
+                }
+                // Through the batch path: undoable like every other move.
+                #[cfg(feature = "catalog-revamp")]
+                if self.catalog.assignments.contains_key(&i)
+                    && menu_cmd(ui, icons::Icon::Unlink, "폴더 분류 해제").clicked()
+                {
+                    self.catalog_batch_action(vec![i], BatchAction::Folder(None));
+                    ui.close_menu();
+                }
+                #[cfg(not(feature = "catalog-revamp"))]
                 if self.catalog.assignments.contains_key(&i)
                     && menu_cmd(ui, icons::Icon::Unlink, "폴더 분류 해제").clicked()
                 {
@@ -2772,6 +2871,10 @@ impl App {
                     ui.close_menu();
                 }
             });
+            #[cfg(feature = "catalog-revamp")]
+            if let Some(node) = pin {
+                self.revamp_toggle_pin(node, i);
+            }
         }
     }
 

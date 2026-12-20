@@ -569,47 +569,6 @@ impl App {
         !blocked
     }
 
-    /// The folder list heading with the hidden-folder button. The button
-    /// stays even when every folder is hidden.
-    pub(super) fn revamp_folder_heading(
-        &mut self,
-        ui: &mut egui::Ui,
-        shown: usize,
-        hidden_count: usize,
-    ) {
-        ui.horizontal(|ui| {
-            ui::section_header(ui, Icon::Folder, "폴더", Some(shown));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if hidden_count > 0 {
-                    ui.label(
-                        RichText::new(hidden_count.to_string())
-                            .size(12.)
-                            .color(ui::t(ui).muted),
-                    );
-                }
-                let tooltip = if self.catalog.view_read_only() {
-                    "숨긴 폴더 관리 — 저장된 설정을 읽을 수 없어 보기만 가능합니다".to_string()
-                } else {
-                    format!("숨긴 폴더 관리 — {hidden_count}개 숨김")
-                };
-                let r = icons::icon_button(ui, Icon::Eye, &tooltip);
-                #[cfg(test)]
-                {
-                    self.catalog.revamp.hidden_button = Some(r.rect);
-                }
-                if r.clicked() {
-                    self.revamp_open_hidden_dialog(hidden_count);
-                }
-            });
-        });
-        if shown == 0 && hidden_count > 0 {
-            ui::hint(
-                ui,
-                "모든 폴더가 숨겨져 있습니다 · 눈 아이콘에서 다시 표시할 수 있습니다",
-            );
-        }
-    }
-
     /// The hidden-folder dialog, drawn while it is open in the folder view.
     pub(super) fn revamp_hidden_dialog(&mut self, ctx: &egui::Context, index: &Index) {
         let Some(mut dialog) = self.catalog.revamp.hidden_dialog.take() else {

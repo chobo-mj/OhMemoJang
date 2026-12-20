@@ -93,7 +93,10 @@ impl Members {
     }
 }
 
-/// Only fields affecting classification or creation-date ordering.
+/// Only fields affecting classification or creation-date ordering. What
+/// smart groups, filters and schedule order read besides is checked by the
+/// view only while it uses them (`schedule_fingerprint`), so this check,
+/// run every frame while the preview's editor is open, stays small.
 #[derive(Clone, Copy, Eq, PartialEq)]
 struct NoteFields {
     bucket: Option<Bucket>,
@@ -109,6 +112,25 @@ impl From<&Note> for NoteFields {
             created: note.created,
         }
     }
+}
+
+/// A fingerprint of what smart groups, filters and schedule order read of
+/// every memo: importance and the schedule.
+pub(super) fn schedule_fingerprint(notes: &crate::model::Notes) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for n in notes.iter() {
+        (
+            n.starred,
+            n.date,
+            n.time,
+            n.deadline,
+            n.duration,
+            n.recurring || !n.repeat.is_none(),
+        )
+            .hash(&mut h);
+    }
+    h.finish()
 }
 
 #[derive(Default)]

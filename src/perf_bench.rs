@@ -201,6 +201,65 @@ fn expanded_catalog_frame_costs() {
                 a.catalog_ui(ui)
             },
         );
+        // M4: three panes with the smart groups open, the search, and the
+        // project view's statuses with detailed statistics.
+        app.catalog.hidden_folders.clear();
+        app.catalog.folder_selected = Some(0);
+        app.bench_view(1, false, "");
+        frames(
+            "expanded folders 20000 three panes",
+            &mut app,
+            40,
+            |a, ui| a.catalog_ui(ui),
+        );
+        app.bench_view(0, false, "");
+        app.bench_smart(true);
+        frames(
+            "expanded folders 20000 smart groups open",
+            &mut app,
+            40,
+            |a, ui| a.catalog_ui(ui),
+        );
+        let mut hide = false;
+        frames(
+            "expanded folders 20000 smart groups open, hide/reveal every frame",
+            &mut app,
+            40,
+            |a, ui| {
+                hide = !hide;
+                if hide {
+                    a.catalog.hidden_folders.insert(20);
+                } else {
+                    a.catalog.hidden_folders.remove(&20);
+                }
+                a.catalog_ui(ui)
+            },
+        );
+        app.bench_smart(false);
+        app.bench_view(0, false, "메모 1");
+        frames("expanded folders 20000 search", &mut app, 40, |a, ui| {
+            a.catalog_ui(ui)
+        });
+        let mut typing = false;
+        frames(
+            "expanded folders 20000 search changed every frame",
+            &mut app,
+            40,
+            |a, ui| {
+                typing = !typing;
+                a.bench_view(0, false, if typing { "메모 12" } else { "메모 1" });
+                a.catalog_ui(ui)
+            },
+        );
+        app.catalog.tab = crate::catalog::PROJECT_TAB;
+        app.bench_view(0, true, "");
+        app.bench_statuses();
+        frames(
+            "expanded projects 20000 statuses + details",
+            &mut app,
+            40,
+            |a, ui| a.catalog_ui(ui),
+        );
     }
 }
 

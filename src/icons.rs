@@ -78,6 +78,15 @@ pub enum Icon {
     CircleCheck,
     /// An empty circle: mark not done.
     Circle,
+    /// Copy (a path): two sheets.
+    #[cfg_attr(not(feature = "catalog-revamp"), allow(dead_code))]
+    Copy,
+    /// A project status: a flag.
+    #[cfg_attr(not(feature = "catalog-revamp"), allow(dead_code))]
+    Flag,
+    /// View presets: stacked layers.
+    #[cfg_attr(not(feature = "catalog-revamp"), allow(dead_code))]
+    Preset,
 }
 
 /// An icon-only control with a consistent hit area, keyboard focus and a spoken label.
@@ -810,5 +819,60 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             path(&[(8., 12.3), (10.9, 15.), (16., 9.3)]);
         }
         Icon::Circle => ring((12., 12.), 8.5),
+        Icon::Copy => {
+            // The back sheet shows only where the front one leaves it.
+            path(&[(15.5, 8.), (15.5, 4.5), (4.5, 4.5), (4.5, 15.5), (8., 15.5)]);
+            rounded((8.5, 8.5), (19.5, 19.5), 2.);
+        }
+        Icon::Flag => {
+            line((6., 3.5), (6., 20.5));
+            closed(&[(6., 4.5), (18.5, 4.5), (15.5, 8.75), (18.5, 13.), (6., 13.)]);
+        }
+        Icon::Preset => {
+            closed(&[(12., 4.), (20., 8.5), (12., 13.), (4., 8.5)]);
+            path(&[(4., 12.5), (12., 17.), (20., 12.5)]);
+            path(&[(4., 16.), (12., 20.5), (20., 16.)]);
+        }
     }
+}
+
+/// An icon-only button that opens a menu and shows an on state (a filter
+/// in use, say): filled like `toggle_icon` and told as selected.
+#[cfg_attr(not(feature = "catalog-revamp"), allow(dead_code))]
+pub fn icon_menu_toggle<R>(
+    ui: &mut Ui,
+    icon: Icon,
+    tooltip: &str,
+    on: bool,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> (Response, Option<R>) {
+    let button = egui::Button::new("")
+        .frame(false)
+        .min_size(Vec2::splat(28.));
+    let inner = egui::menu::menu_custom_button(ui, button, add);
+    let response = inner.response;
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, enabled, on, tooltip));
+    let rect = response.rect;
+    if on {
+        ui.painter()
+            .rect_filled(rect, 6.0, ui.visuals().selection.bg_fill);
+    } else if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(rect, 6.0, hover_fill(ui));
+    }
+    focus_ring(ui, &response, rect, 5.0);
+    let color = if on {
+        crate::ui::accent(ui)
+    } else {
+        ui.visuals()
+            .text_color()
+            .gamma_multiply(if response.hovered() { 1. } else { 0.78 })
+    };
+    paint_icon(ui.painter(), rect.shrink(5.6), icon, color);
+    (
+        response
+            .on_hover_cursor(pointer(true))
+            .on_hover_text(tooltip),
+        inner.inner,
+    )
 }
