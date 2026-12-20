@@ -1205,8 +1205,10 @@ impl App {
         self.catalog.manual_order = s.catalog_manual_order.iter().cloned().collect();
         self.catalog.project_folders = s.project_folders.clone();
         self.catalog.project_assignments = s.project_folder_assignments.iter().copied().collect();
-        // After the folders: marks are checked against them.
-        self.catalog.load_view_record(s.catalog_view_v1.as_ref());
+        // After the folders and projects: marks and styles are checked
+        // against them.
+        self.catalog
+            .load_view_record(s.catalog_view_v1.as_ref(), self.data.projects.len());
         self.catalog.selected = None;
         self.extra.hidden_projects = s.hidden_projects.iter().copied().collect();
         self.extra.deleted_projects = s.deleted_projects.iter().copied().collect();

@@ -84,7 +84,7 @@ impl App {
         }
     }
 
-    fn create_project_folder(&mut self, target: ProjectLocation) {
+    pub(super) fn create_project_folder(&mut self, target: ProjectLocation) {
         if !self.valid_project_location(target) {
             return;
         }
@@ -176,6 +176,7 @@ impl App {
         rows
     }
 
+    #[cfg(not(feature = "catalog-revamp"))]
     pub(super) fn catalog_project_controls(&mut self, ui: &mut egui::Ui, legacy: bool) {
         let target = self
             .catalog
@@ -357,32 +358,54 @@ impl App {
         };
         ui.push_id(branch, |ui| {
             ui.horizontal(|ui| {
-                ui.add_space((depth as f32 * 16.).min(ui.available_width() * 0.5));
+                ui.add_space(self.project_indent(ui, depth));
                 if let ProjectBranch::Folder(id) = branch {
                     if self.project_tree_rename_input(ui, id) {
                         return;
                     }
                 }
+                let open = self.catalog.project_expanded.contains(&branch);
+                #[cfg(feature = "catalog-revamp")]
+                let (response, _) = {
+                    let look = self.catalog.revamp.look.clone();
+                    let (name, count, own) = match branch {
+                        ProjectBranch::Project(id) => (
+                            self.data.projects[id].as_str(),
+                            look.view.progress.then(|| format!("{done}/{total}")),
+                            self.catalog.styles.projects.get(&id),
+                        ),
+                        ProjectBranch::Unfiled => (
+                            "미분류 메모",
+                            look.view.counts.then(|| total.to_string()),
+                            None,
+                        ),
+                        ProjectBranch::Folder(id) => (
+                            self.catalog.project_folders[id].title.as_str(),
+                            look.view.counts.then(|| total.to_string()),
+                            None,
+                        ),
+                    };
+                    let group = look.group_for(self.revamp_branch_color(branch), own);
+                    self.revamp_group_row(
+                        ui,
+                        ui.id().with("branch"),
+                        self.catalog.project_branch == Some(branch),
+                        Some(open),
+                        crate::icons::Icon::Folder,
+                        name,
+                        count,
+                        &group,
+                    )
+                };
+                #[cfg(not(feature = "catalog-revamp"))]
                 let title = match branch {
                     ProjectBranch::Project(id) => {
                         format!("{}  {done}/{total}", self.data.projects[id])
                     }
-                    ProjectBranch::Unfiled => {
-                        if cfg!(feature = "catalog-revamp") {
-                            format!("미분류 메모  {total}")
-                        } else {
-                            format!("미분류 메모  {done}/{total}")
-                        }
-                    }
-                    ProjectBranch::Folder(id) => {
-                        if cfg!(feature = "catalog-revamp") {
-                            format!("{}  {total}", self.catalog.project_folders[id].title)
-                        } else {
-                            self.catalog.project_folders[id].title.clone()
-                        }
-                    }
+                    ProjectBranch::Unfiled => format!("미분류 메모  {done}/{total}"),
+                    ProjectBranch::Folder(id) => self.catalog.project_folders[id].title.clone(),
                 };
-                let open = self.catalog.project_expanded.contains(&branch);
+                #[cfg(not(feature = "catalog-revamp"))]
                 let (response, _) = ui::tree_row(
                     ui,
                     ui.id().with("branch"),
@@ -405,25 +428,52 @@ impl App {
                     }
                 }
                 if location.project.is_some() {
+                    #[cfg(feature = "catalog-revamp")]
+                    let mut style = false;
                     response.context_menu(|ui| {
-                        if ui.button("새 하위 폴더").clicked() {
+                        if menu_cmd(ui, crate::icons::Icon::FolderPlus, "새 하위 폴더").clicked()
+                        {
                             self.create_project_folder(location);
                             ui.close_menu();
                         }
                         if let ProjectBranch::Folder(id) = branch {
-                            if ui.button("이름 바꾸기").clicked() {
+                            if menu_cmd(ui, crate::icons::Icon::Edit, "이름 바꾸기").clicked()
+                            {
                                 self.rename_project_folder(id);
                                 ui.close_menu();
                             }
                         }
+                        #[cfg(feature = "catalog-revamp")]
+                        if matches!(branch, ProjectBranch::Project(_))
+                            && menu_cmd(ui, crate::icons::Icon::Palette, "색상 및 스타일").clicked()
+                        {
+                            style = true;
+                            ui.close_menu();
+                        }
                     });
+                    #[cfg(feature = "catalog-revamp")]
+                    if style {
+                        self.catalog.project_branch = Some(branch);
+                        self.revamp_open_style_dialog();
+                    }
                 }
                 self.catalog_batch_drop(ui, response.rect, DropTarget::Project(location));
             });
         });
     }
 
+    fn project_indent(&self, ui: &egui::Ui, depth: usize) -> f32 {
+        #[cfg(feature = "catalog-revamp")]
+        return self.revamp_indent(ui, depth);
+        #[cfg(not(feature = "catalog-revamp"))]
+        (depth as f32 * 16.).min(ui.available_width() * 0.5)
+    }
+
     fn project_tree_rename_input(&mut self, ui: &mut egui::Ui, id: usize) -> bool {
+        #[cfg(feature = "catalog-revamp")]
+        let height = self.catalog.revamp.look.row;
+        #[cfg(not(feature = "catalog-revamp"))]
+        let height = 30.;
         let Some((_, name, request_focus)) = self
             .catalog
             .project_folder_rename
@@ -433,7 +483,7 @@ impl App {
             return false;
         };
         let response = ui.add_sized(
-            [ui.available_width(), 30.],
+            [ui.available_width(), height],
             egui::TextEdit::singleline(name).hint_text("폴더 이름"),
         );
         let just_opened = std::mem::take(request_focus);
@@ -464,6 +514,21 @@ impl App {
             self.catalog.selected == Some(id)
         };
         let mut title = RichText::new(&note.title);
+        #[cfg(feature = "catalog-revamp")]
+        let height = {
+            let look = &self.catalog.revamp.look;
+            title = title.font(look.memo.title.clone());
+            if look.memo.faux_bold {
+                // No bold face of this font: the strong text color instead.
+                title = title.strong();
+            }
+            if let Some(color) = look.memo.color.filter(|_| !done && !selected) {
+                title = title.color(color);
+            }
+            look.row
+        };
+        #[cfg(not(feature = "catalog-revamp"))]
+        let height = 30.;
         if done {
             title = title.strikethrough().color(MUTED);
         } else if selected {
@@ -472,7 +537,7 @@ impl App {
         let progress = project_check_progress(note);
         ui.push_id(("project_memo", id), |ui| {
             ui.horizontal(|ui| {
-                ui.add_space((depth as f32 * 16.).min(ui.available_width() * 0.5));
+                ui.add_space(self.project_indent(ui, depth));
                 if self
                     .catalog
                     .selection
@@ -491,7 +556,7 @@ impl App {
                 }
                 let counter_width = if progress.is_some() { 48. } else { 0. };
                 let r = ui.add_sized(
-                    [(ui.available_width() - counter_width).max(1.), 30.],
+                    [(ui.available_width() - counter_width).max(1.), height],
                     egui::Label::new(title)
                         .truncate()
                         .sense(Sense::click_and_drag()),
@@ -531,11 +596,13 @@ impl App {
                         );
                     }
                     r.context_menu(|ui| {
-                        if ui.button("독립 편집창 열기").clicked() {
+                        if menu_cmd(ui, crate::icons::Icon::Detach, "독립 편집창 열기").clicked()
+                        {
                             self.open_note(id);
                             ui.close_menu();
                         }
-                        if ui.button("휴지통으로 이동").clicked() {
+                        if menu_cmd(ui, crate::icons::Icon::Trash, "휴지통으로 이동").clicked()
+                        {
                             self.catalog_batch_action(vec![id], BatchAction::Trash);
                             ui.close_menu();
                         }

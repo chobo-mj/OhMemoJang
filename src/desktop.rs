@@ -1106,7 +1106,8 @@ impl App {
     }
     pub fn ppt_settings(&mut self, ui: &mut egui::Ui) {
         use crate::icons::Icon;
-        let tabs = [
+        #[allow(unused_mut)]
+        let mut tabs = vec![
             ("일반", Icon::Settings),
             ("메인창", Icon::Home),
             ("메모창", Icon::Sticky),
@@ -1114,8 +1115,11 @@ impl App {
             ("알람", Icon::Alarm),
             ("단축키", Icon::Grid),
             ("백업 / 복원", Icon::Folder),
-            ("정보", Icon::Help),
         ];
+        // The development project and folder views' fonts and density.
+        #[cfg(feature = "catalog-revamp")]
+        tabs.push(("보기 설정", Icon::Palette));
+        tabs.push(("정보", Icon::Help));
         let previous = self.desktop.settings_tab;
         crate::ui::workspace_tabs(ui, &mut self.desktop.settings_tab, &tabs);
         if previous != self.desktop.settings_tab {
@@ -1667,6 +1671,8 @@ impl App {
                 }
             }
             5 => self.shortcut_settings(ui),
+            #[cfg(feature = "catalog-revamp")]
+            crate::catalog::VIEW_SETTINGS_TAB => self.catalog_view_settings(ui),
             6 => {
                 section(ui, "데이터 위치");
                 ui.horizontal(|ui| {

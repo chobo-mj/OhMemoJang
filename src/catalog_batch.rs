@@ -24,6 +24,10 @@ pub(super) enum Edit {
     /// for (folder count, `visibility::structure_key`).
     #[cfg(feature = "catalog-revamp")]
     FolderVisibility(Vec<super::visibility::Change>, (usize, u64)),
+    /// (memo ID, color before, color after) of an explicit project color
+    /// apply.
+    #[cfg(feature = "catalog-revamp")]
+    NoteColors(Vec<(usize, Color32, Color32)>),
 }
 
 #[derive(Clone, Copy)]
@@ -213,6 +217,10 @@ impl App {
         let mut open = true;
         let mut choice = None;
         let mut cancel = false;
+        // The development project and folder views: the range is a choice,
+        // confirmed and cancelled with icons. All memos keeps its buttons.
+        let icons = cfg!(feature = "catalog-revamp") && self.catalog.tab <= FOLDER_TAB;
+        let range = egui::Id::new("catalog_batch_completion_range");
         ui::dialog(
             ctx,
             "catalog_batch_completion",
@@ -224,6 +232,33 @@ impl App {
                 ui.label(format!(
                     "메모 {count}개 중 기간 일정의 완료 범위를 선택하세요."
                 ));
+                if icons {
+                    if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                        cancel = true;
+                    }
+                    let mut future = ui.data(|d| d.get_temp::<bool>(range)).unwrap_or(false);
+                    ui.radio_value(&mut future, false, "기준 회차만");
+                    ui.radio_value(&mut future, true, "기준 회차 이후 모두");
+                    ui.data_mut(|d| d.insert_temp(range, future));
+                    let verb = if value { "완료" } else { "미완료" };
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icons::icon_button(
+                            ui,
+                            icons::Icon::Check,
+                            &format!("적용 — 메모 {count}개를 고른 범위로 {verb} 처리합니다"),
+                        )
+                        .clicked()
+                        {
+                            choice = Some(future);
+                        }
+                        if icons::icon_button(ui, icons::Icon::Close, "취소 — 바꾸지 않고 닫습니다")
+                            .clicked()
+                        {
+                            cancel = true;
+                        }
+                    });
+                    return;
+                }
                 ui.horizontal(|ui| {
                     if ui.button("기준 회차만").clicked() {
                         choice = Some(false);
@@ -244,9 +279,12 @@ impl App {
         } else if cancel || !open {
             self.catalog.batch_completion = None;
         }
+        if self.catalog.batch_completion.is_none() {
+            ctx.data_mut(|d| d.remove::<bool>(range));
+        }
     }
 
-    fn catalog_actionable(&self, id: usize) -> bool {
+    pub(super) fn catalog_actionable(&self, id: usize) -> bool {
         self.data
             .notes
             .get(id)
@@ -470,6 +508,21 @@ impl App {
             #[cfg(feature = "catalog-revamp")]
             Edit::FolderVisibility(changes, structure) => {
                 return self.revamp_apply_visibility(changes, *structure, forward);
+            }
+            #[cfg(feature = "catalog-revamp")]
+            Edit::NoteColors(changes) => {
+                if changes.is_empty()
+                    || !changes.iter().all(|&(id, old, new)| {
+                        self.catalog_actionable(id)
+                            && self.data.notes[id].color == endpoints(forward, old, new).0
+                    })
+                {
+                    return false;
+                }
+                for &(id, old, new) in changes {
+                    self.data.notes[id].color = endpoints(forward, old, new).1;
+                }
+                (changes.len(), "메모 색 변경")
             }
         };
         self.toast = if count == 0 {

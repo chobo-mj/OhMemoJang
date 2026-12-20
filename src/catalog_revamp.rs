@@ -9,12 +9,12 @@ enum GroupKey {
 }
 
 #[derive(Default)]
-struct Options {
+pub(super) struct Options {
     // Date groups are optional; the default is a recent-first active inbox.
-    dates: bool,
-    oldest: bool,
-    completed: bool,
-    wiki: bool,
+    pub(super) dates: bool,
+    pub(super) oldest: bool,
+    pub(super) completed: bool,
+    pub(super) wiki: bool,
     open_status: HashSet<GroupKey>,
     closed_status: HashSet<GroupKey>,
     closed_dates: HashSet<GroupKey>,
@@ -57,7 +57,7 @@ impl Options {
         }
     }
 
-    fn toggle_all(&mut self, bucket: Bucket) {
+    pub(super) fn toggle_all(&mut self, bucket: Bucket) {
         let value = match bucket {
             Bucket::Completed => &mut self.completed,
             Bucket::Wiki => &mut self.wiki,
@@ -223,8 +223,34 @@ pub(super) struct ViewState {
     projection: Option<(u64, Rc<Projection>)>,
     /// The hidden-folder dialog while it is open (folder view only).
     pub(super) hidden_dialog: Option<super::hidden::Dialog>,
+    /// This frame's fonts, density and color display of the current view.
+    pub(super) look: Rc<super::render::Look>,
+    /// Inherited folder colors by folder ID, keyed by index epoch and style
+    /// revision.
+    pub(super) folder_colors: Option<(u64, Rc<Vec<Option<super::style::Rgb>>>)>,
+    pub(super) style_dialog: Option<super::appearance::StyleDialog>,
+    pub(super) color_apply: Option<super::appearance::ColorApply>,
+    /// The view the settings page edits (`PROJECT_TAB` or `FOLDER_TAB`).
+    pub(super) settings_view: usize,
+    /// While the project or folder view is being drawn (its preview then
+    /// shows icon actions; the agenda's preview keeps text).
+    pub(super) drawing: bool,
     #[cfg(test)]
     pub(super) hidden_button: Option<egui::Rect>,
+}
+
+impl ViewState {
+    pub(super) fn options_of(&self, tab: usize) -> &Options {
+        &self.options[tab.min(1)]
+    }
+
+    pub(super) fn options_of_mut(&mut self, tab: usize) -> &mut Options {
+        &mut self.options[tab.min(1)]
+    }
+
+    pub(super) fn index_epoch(&self) -> u64 {
+        self.index.epoch
+    }
 }
 
 impl Default for ViewState {
@@ -236,6 +262,12 @@ impl Default for ViewState {
             project_initialized: false,
             projection: None,
             hidden_dialog: None,
+            look: Rc::default(),
+            folder_colors: None,
+            style_dialog: None,
+            color_apply: None,
+            settings_view: FOLDER_TAB,
+            drawing: false,
             #[cfg(test)]
             hidden_button: None,
         }
@@ -383,9 +415,16 @@ impl App {
     }
 
     pub(super) fn catalog_revamp_ui(&mut self, ui: &mut egui::Ui) {
+        self.catalog.revamp.drawing = true;
+        self.catalog_revamp_view(ui);
+        self.catalog.revamp.drawing = false;
+    }
+
+    fn catalog_revamp_view(&mut self, ui: &mut egui::Ui) {
         // Results from the all-memos search belong to its own view.
         self.catalog.results_open = false;
         let folder_view = self.catalog.tab == FOLDER_TAB;
+        self.catalog.revamp.look = Rc::new(self.revamp_resolve_look(ui, self.catalog.tab));
         if folder_view {
             if self.catalog.folder_selected.is_some_and(|id| {
                 self.catalog
@@ -396,7 +435,6 @@ impl App {
                 self.catalog.folder_selected = None;
                 self.catalog.rename = None;
             }
-            self.catalog_folder_controls(ui);
         } else {
             // The dialog belongs to the folder view.
             self.catalog.revamp.hidden_dialog = None;
@@ -411,42 +449,20 @@ impl App {
                 self.catalog.project_branch = None;
                 self.catalog.project_folder_rename = None;
             }
-            self.catalog_project_controls(ui, false);
         }
-        let options = &mut self.catalog.revamp.options[self.catalog.tab];
+        let options = self.catalog.revamp.options_of(self.catalog.tab);
         let old_options = (
             options.dates,
             options.oldest,
             options.completed,
             options.wiki,
         );
-        ui.horizontal_wrapped(|ui| {
-            if icons::toggle_icon(
-                ui,
-                icons::Icon::Check,
-                "완료 그룹 전체 펼치기/접기",
-                options.completed,
-            )
-            .clicked()
-            {
-                options.toggle_all(Bucket::Completed);
-            }
-            if icons::toggle_icon(
-                ui,
-                icons::Icon::Book,
-                "위키 그룹 전체 펼치기/접기",
-                options.wiki,
-            )
-            .clicked()
-            {
-                options.toggle_all(Bucket::Wiki);
-            }
-            ui.checkbox(&mut options.dates, "미분류 날짜별");
-            ui.add_enabled_ui(!folder_view || !self.catalog.folder_manual, |ui| {
-                ui.selectable_value(&mut options.oldest, false, "최근순");
-                ui.selectable_value(&mut options.oldest, true, "오래된순");
-            });
-        });
+        let previous_folder = self.catalog.folder_selected;
+        self.revamp_toolbar(ui);
+        if previous_folder != self.catalog.folder_selected {
+            self.catalog.selection.clear();
+        }
+        let options = self.catalog.revamp.options_of(self.catalog.tab);
         if old_options
             != (
                 options.dates,
@@ -469,7 +485,8 @@ impl App {
             }
         }
         self.revamp_retain_visible(&projection);
-        self.catalog_selection_bar(ui, projection.order.clone());
+        self.revamp_refresh_folder_colors(&index);
+        self.catalog_selection_bar_with(ui, projection.order.clone(), false);
         let preview_fields = self.catalog.selected.and_then(|id| {
             self.data
                 .notes
@@ -517,6 +534,7 @@ impl App {
         if folder_view {
             self.revamp_hidden_dialog(ui.ctx(), &index);
         }
+        self.revamp_style_dialogs(ui.ctx());
         // Refresh after input, including mutations made by the preview or a
         // row context menu, before the shared drag handler consumes a release.
         let preview_changed = preview_fields.is_some_and(|(id, project, bucket)| {
@@ -539,26 +557,46 @@ impl App {
     }
 
     fn revamp_tree(&mut self, ui: &mut egui::Ui, height: f32, id: &str, rows: &[Row]) {
-        let folder_view = self.catalog.tab == FOLDER_TAB;
-        let row_height = if folder_view {
-            self.catalog_folder_row_height().max(30.)
-        } else {
-            30.
-        };
-        egui::ScrollArea::vertical()
-            .id_salt(("catalog_revamp_tree", id))
-            .max_height(height.max(0.))
-            .auto_shrink([false, false])
-            .show_rows(ui, row_height, rows.len(), |ui, range| {
-                self.catalog_drag_scroll(ui);
-                for row in &rows[range] {
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(ui.available_width(), row_height),
-                        egui::Layout::top_down(egui::Align::LEFT),
-                        |ui| self.revamp_row(ui, *row, row_height),
-                    );
-                }
-            });
+        let look = self.catalog.revamp.look.clone();
+        let row_height = look.row;
+        ui.scope(|ui| {
+            // show_rows steps by row height plus item spacing: the gap.
+            ui.spacing_mut().item_spacing.y = look.gap;
+            egui::ScrollArea::vertical()
+                .id_salt(("catalog_revamp_tree", id))
+                .max_height(height.max(0.))
+                .auto_shrink([false, false])
+                .show_rows(ui, row_height, rows.len(), |ui, range| {
+                    self.catalog_drag_scroll(ui);
+                    let first = range.start;
+                    for (at, row) in rows[range].iter().enumerate() {
+                        let response = ui.allocate_ui_with_layout(
+                            Vec2::new(ui.available_width(), row_height),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                ui.set_height(row_height);
+                                self.revamp_row(ui, *row, row_height)
+                            },
+                        );
+                        if look.view.dividers
+                            && first + at > 0
+                            && matches!(row, Row::Branch(_, 0, _))
+                        {
+                            let y = response.response.rect.top() - look.gap / 2.;
+                            ui.painter().hline(
+                                response.response.rect.x_range(),
+                                y,
+                                Stroke::new(1.0_f32, ui::t(ui).line),
+                            );
+                        }
+                    }
+                });
+        });
+    }
+
+    /// Depth indentation, never more than half the row.
+    pub(super) fn revamp_indent(&self, ui: &egui::Ui, depth: usize) -> f32 {
+        (depth as f32 * self.catalog.revamp.look.indent).min(ui.available_width() * 0.5)
     }
 
     fn revamp_row(&mut self, ui: &mut egui::Ui, row: Row, height: f32) {
@@ -573,21 +611,23 @@ impl App {
                 if !self.catalog.folders[id].deleted {
                     ui.push_id(("folder", id), |ui| {
                         ui.horizontal(|ui| {
-                            ui.add_space((depth as f32 * 16.).min(ui.available_width() * 0.5));
+                            ui.add_space(self.revamp_indent(ui, depth));
                             self.catalog_folder_header(ui, id, count);
                         });
                     });
                 }
             }
             Row::Branch(Location::Folder(None), _, (_, count)) => {
-                let (r, _) = ui::tree_row(
+                let look = self.catalog.revamp.look.clone();
+                let (r, _) = self.revamp_group_row(
                     ui,
                     ui.id().with("unfiled"),
                     false,
                     Some(self.catalog.revamp.folder_unfiled_open),
                     icons::Icon::Notes,
                     "미분류 메모",
-                    count,
+                    (look.view.counts && count > 0).then(|| count.to_string()),
+                    &look.group,
                 );
                 if r.clicked() {
                     self.catalog.revamp.folder_unfiled_open =
@@ -617,34 +657,39 @@ impl App {
                     GroupKey::Date(_, age) => (age.title(), icons::Icon::Calendar),
                     _ => return,
                 };
-                let options = &mut self.catalog.revamp.options[self.catalog.tab];
-                ui.horizontal(|ui| {
-                    ui.add_space((depth as f32 * 16.).min(ui.available_width() * 0.5));
-                    let (r, _) = ui::tree_row(
-                        ui,
-                        ui.id().with(key),
-                        false,
-                        Some(options.open(key)),
-                        icon,
-                        title,
-                        count,
-                    );
-                    if r.clicked() {
-                        options.toggle(key);
-                    }
-                });
+                let look = self.catalog.revamp.look.clone();
+                let open = self.catalog.revamp.options[self.catalog.tab].open(key);
+                let clicked = ui
+                    .horizontal(|ui| {
+                        ui.add_space(self.revamp_indent(ui, depth));
+                        let (r, _) = self.revamp_group_row(
+                            ui,
+                            ui.id().with(key),
+                            false,
+                            Some(open),
+                            icon,
+                            title,
+                            (look.view.counts && count > 0).then(|| count.to_string()),
+                            &look.group,
+                        );
+                        r.clicked()
+                    })
+                    .inner;
+                if clicked {
+                    self.catalog.revamp.options[self.catalog.tab].toggle(key);
+                }
             }
             Row::Memo(id, depth) => {
                 ui.push_id(("memo", id), |ui| {
                     ui.horizontal(|ui| {
-                        ui.add_space((depth as f32 * 16.).min(ui.available_width() * 0.5));
+                        ui.add_space(self.revamp_indent(ui, depth));
                         self.catalog_folder_note(ui, id);
                     });
                 });
             }
             Row::Empty(depth) => {
                 ui.horizontal(|ui| {
-                    ui.add_space((depth as f32 * 16.).min(ui.available_width() * 0.5));
+                    ui.add_space(self.revamp_indent(ui, depth));
                     ui.label("분류할 메모가 없습니다");
                 });
             }

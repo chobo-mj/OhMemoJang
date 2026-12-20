@@ -15,14 +15,22 @@ mod projects;
 use projects::ProjectBranch;
 pub(crate) use projects::ProjectFolder;
 #[cfg(feature = "catalog-revamp")]
+#[path = "catalog_appearance.rs"]
+mod appearance;
+#[cfg(feature = "catalog-revamp")]
 #[path = "catalog_hidden.rs"]
 mod hidden;
 #[cfg(feature = "catalog-revamp")]
 #[path = "catalog_index.rs"]
 mod index;
 #[cfg(feature = "catalog-revamp")]
+#[path = "catalog_render.rs"]
+mod render;
+#[cfg(feature = "catalog-revamp")]
 #[path = "catalog_revamp.rs"]
 mod revamp;
+#[path = "catalog_style.rs"]
+pub(crate) mod style;
 #[cfg(feature = "catalog-revamp")]
 #[path = "catalog_visibility.rs"]
 mod visibility;
@@ -31,11 +39,26 @@ pub(crate) const PROJECT_TAB: usize = 0;
 pub(crate) const FOLDER_TAB: usize = 1;
 pub(crate) const ALL_MEMOS_TAB: usize = 2;
 const BOARD_TAB: usize = 3;
+/// The settings page tab of the development views' 보기 설정.
+#[cfg(feature = "catalog-revamp")]
+pub(crate) const VIEW_SETTINGS_TAB: usize = appearance::SETTINGS_TAB;
 
 type FindHit = (usize, Option<(usize, Range<usize>)>);
 
 fn catalog_list_focus() -> egui::Id {
     egui::Id::new("catalog_memo_list")
+}
+
+/// A context menu command: icon and name in the development project and
+/// folder views, the name alone in the shipping view.
+fn menu_cmd(ui: &mut egui::Ui, icon: icons::Icon, label: &str) -> egui::Response {
+    #[cfg(feature = "catalog-revamp")]
+    return icons::menu_item(ui, icon, label, None);
+    #[cfg(not(feature = "catalog-revamp"))]
+    {
+        let _ = icon;
+        ui.button(label)
+    }
 }
 
 /// One memo in the "모두 찾기" results: its title and the first body line
@@ -94,6 +117,7 @@ pub struct Catalog {
     project_branch: Option<ProjectBranch>,
     project_expanded: HashSet<ProjectBranch>,
     project_folder_rename: Option<(usize, String, bool)>,
+    #[cfg_attr(feature = "catalog-revamp", allow(dead_code))]
     project_show_completed: bool,
     pub project_preview_width: f32,
     pub project_folders: Vec<ProjectFolder>,
@@ -103,7 +127,12 @@ pub struct Catalog {
     /// only the development view reads it. Never changes folders, their
     /// assignments or memos.
     pub hidden_folders: BTreeSet<usize>,
-    /// Fields of the saved view record this version does not know.
+    /// Colors, fonts and density of the project and folder views, saved in
+    /// the same record in every build; only the development view draws
+    /// with them. Never changes memos (`Note.color` included).
+    pub styles: style::Styles,
+    /// Fields of the saved view record this version does not know, and
+    /// style sections it could not read (written back as they are).
     view_extra: serde_json::Map<String, serde_json::Value>,
     /// A saved view record this version cannot read: written back as it is,
     /// and folder hiding stays read-only meanwhile.
@@ -430,37 +459,50 @@ impl Catalog {
         if self.folder_selected == Some(f) {
             self.folder_selected = None;
         }
-        // Not restorable from the bin: its own hide mark goes. Children keep
-        // theirs and stay hidden under the new parent.
+        // Not restorable from the bin: its own hide mark and style go.
+        // Children keep theirs and stay hidden under the new parent.
         self.hidden_folders.remove(&f);
+        if self.styles.folders.remove(&f).is_some() {
+            self.styles.revision = self.styles.revision.wrapping_add(1);
+        }
     }
 
     /// The saved view record (`Saved::catalog_view_v1`). `None` when there
-    /// is nothing to keep, so saves of users who never hid a folder stay as
-    /// before.
+    /// is nothing to keep, so saves of users who never hid a folder or
+    /// styled a view stay as before.
     pub fn view_record(&self) -> Option<serde_json::Value> {
         if let Some(raw) = &self.view_unreadable {
             return Some(raw.clone());
         }
-        if self.hidden_folders.is_empty() && self.view_extra.is_empty() {
+        if self.hidden_folders.is_empty() && self.view_extra.is_empty() && self.styles.is_default()
+        {
             return None;
         }
+        let mut other = self.view_extra.clone();
+        self.styles.write(&mut other);
         serde_json::to_value(crate::storage::CatalogViewRec {
             schema: crate::storage::CATALOG_VIEW_SCHEMA,
             hidden_folders: self.hidden_folders.iter().copied().collect(),
-            other: self.view_extra.clone(),
+            other,
         })
         .ok()
     }
 
-    /// Read the saved view record after the folders. Marks beyond the folder
-    /// list are dropped (a new folder would otherwise inherit one); marks of
-    /// deleted folders stay for the recycle bin. A record of a newer schema
-    /// or one that does not parse is kept untouched and read-only.
-    pub fn load_view_record(&mut self, raw: Option<&serde_json::Value>) {
+    /// Read the saved view record after the folders and projects. Marks and
+    /// styles beyond the folder or project list are dropped (a new folder
+    /// would otherwise inherit one); those of deleted folders stay for the
+    /// recycle bin. A record of a newer schema or one that does not parse is
+    /// kept untouched and read-only; a style section that does not parse is
+    /// kept untouched while its defaults are used.
+    pub fn load_view_record(&mut self, raw: Option<&serde_json::Value>, projects: usize) {
+        let revision = self.styles.revision.wrapping_add(1);
         self.hidden_folders.clear();
         self.view_extra.clear();
         self.view_unreadable = None;
+        self.styles = style::Styles {
+            revision,
+            ..Default::default()
+        };
         let Some(raw) = raw else {
             return;
         };
@@ -473,11 +515,73 @@ impl Catalog {
                     .filter(|&id| id < count)
                     .collect();
                 self.view_extra = rec.other;
+                self.styles = style::Styles::read(&mut self.view_extra, count, projects);
+                self.styles.revision = revision;
             }
             _ => self.view_unreadable = Some(raw.clone()),
         }
     }
 
+    /// Change one view's fonts and density. Refused while an unreadable
+    /// record is kept.
+    #[cfg(feature = "catalog-revamp")]
+    pub(crate) fn set_view_style(&mut self, tab: usize, view: style::ViewStyle) -> bool {
+        if self.view_read_only() || tab > 1 || self.styles.views[tab] == view {
+            return false;
+        }
+        self.styles.views[tab] = view;
+        self.view_extra.remove(style::VIEW_KEYS[tab]);
+        self.styles.revision = self.styles.revision.wrapping_add(1);
+        true
+    }
+
+    /// Set (or, with a default style, clear) one folder's or project's own
+    /// look. Returns the previous one.
+    #[cfg(feature = "catalog-revamp")]
+    pub(crate) fn set_group_style(
+        &mut self,
+        project: bool,
+        id: usize,
+        value: style::GroupStyle,
+    ) -> style::GroupStyle {
+        let (map, key) = if project {
+            (&mut self.styles.projects, style::PROJECT_STYLES)
+        } else {
+            (&mut self.styles.folders, style::FOLDER_STYLES)
+        };
+        let old = if value.is_default() {
+            map.remove(&id)
+        } else {
+            map.insert(id, value)
+        };
+        self.view_extra.remove(key);
+        self.styles.revision = self.styles.revision.wrapping_add(1);
+        old.unwrap_or_default()
+    }
+}
+
+/// The public project color store. A host with its own project colors
+/// implements the same traits over that store instead.
+impl style::ProjectColors for Catalog {
+    fn project_color(&self, id: usize) -> Option<style::Rgb> {
+        self.styles.project_colors.get(&id).copied()
+    }
+}
+
+#[cfg(feature = "catalog-revamp")]
+impl style::ProjectColorCommands for Catalog {
+    fn set_project_color(&mut self, id: usize, color: Option<style::Rgb>) -> Option<style::Rgb> {
+        let old = match color {
+            Some(c) => self.styles.project_colors.insert(id, c),
+            None => self.styles.project_colors.remove(&id),
+        };
+        self.view_extra.remove(style::PROJECT_COLORS);
+        self.styles.revision = self.styles.revision.wrapping_add(1);
+        old
+    }
+}
+
+impl Catalog {
     /// Folder hiding cannot change while an unreadable record is kept.
     #[cfg(feature = "catalog-revamp")]
     pub fn view_read_only(&self) -> bool {
@@ -1787,12 +1891,21 @@ impl App {
     /// A catalog dialog that takes keys and drags away from the lists.
     fn catalog_modal_open(&self) -> bool {
         #[cfg(feature = "catalog-revamp")]
-        return self.revamp_hidden_dialog_open();
+        return self.revamp_hidden_dialog_open()
+            || self.catalog.revamp.style_dialog.is_some()
+            || self.catalog.revamp.color_apply.is_some();
         #[cfg(not(feature = "catalog-revamp"))]
         false
     }
 
     fn catalog_selection_bar(&mut self, ui: &mut egui::Ui, order: Vec<usize>) {
+        self.catalog_selection_bar_with(ui, order, true);
+    }
+
+    /// Selection keys, the list focus, the drop list and the drag count.
+    /// `buttons`: also the text buttons of the shipping view (the
+    /// development project and folder views have them in their toolbar).
+    fn catalog_selection_bar_with(&mut self, ui: &mut egui::Ui, order: Vec<usize>, buttons: bool) {
         if self.catalog.selection_order != order {
             self.catalog.selection_order = order;
             self.catalog
@@ -1823,48 +1936,57 @@ impl App {
                 self.catalog_history(redo);
             }
         }
-        ui.horizontal(|ui| {
+        if !buttons {
             let rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::ZERO);
             ui.interact(rect, focus, Sense::focusable_noninteractive());
-            if self.catalog.selection.toolbar(ui) {
-                ui.ctx().memory_mut(|m| m.request_focus(focus));
-            }
-            if self.catalog.selection.active {
-                let action = ui
-                    .add_enabled_ui(!self.catalog.selection.items.is_empty(), |ui| {
-                        ui.menu_button("선택 작업", |ui| self.catalog_batch_menu(ui))
-                            .inner
-                            .flatten()
-                    })
-                    .inner;
-                if let Some(action) = action {
-                    self.catalog_batch_action(self.catalog_batch_ids(), action);
-                }
-                if self.catalog.tab != FOLDER_TAB {
-                    ui.toggle_value(&mut self.catalog.folder_drop_list, "폴더 이동 대상");
-                }
-            } else {
+            if !self.catalog.selection.active || self.catalog.tab == FOLDER_TAB {
                 self.catalog.folder_drop_list = false;
             }
-            if ui
-                .add_enabled(
-                    !self.catalog.undo.is_empty(),
-                    egui::Button::new("실행 취소"),
-                )
-                .clicked()
-            {
-                self.catalog_history(false);
-            }
-            if ui
-                .add_enabled(
-                    !self.catalog.redo.is_empty(),
-                    egui::Button::new("다시 실행"),
-                )
-                .clicked()
-            {
-                self.catalog_history(true);
-            }
-        });
+        }
+        if buttons {
+            ui.horizontal(|ui| {
+                let rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::ZERO);
+                ui.interact(rect, focus, Sense::focusable_noninteractive());
+                if self.catalog.selection.toolbar(ui) {
+                    ui.ctx().memory_mut(|m| m.request_focus(focus));
+                }
+                if self.catalog.selection.active {
+                    let action = ui
+                        .add_enabled_ui(!self.catalog.selection.items.is_empty(), |ui| {
+                            ui.menu_button("선택 작업", |ui| self.catalog_batch_menu(ui))
+                                .inner
+                                .flatten()
+                        })
+                        .inner;
+                    if let Some(action) = action {
+                        self.catalog_batch_action(self.catalog_batch_ids(), action);
+                    }
+                    if self.catalog.tab != FOLDER_TAB {
+                        ui.toggle_value(&mut self.catalog.folder_drop_list, "폴더 이동 대상");
+                    }
+                } else {
+                    self.catalog.folder_drop_list = false;
+                }
+                if ui
+                    .add_enabled(
+                        !self.catalog.undo.is_empty(),
+                        egui::Button::new("실행 취소"),
+                    )
+                    .clicked()
+                {
+                    self.catalog_history(false);
+                }
+                if ui
+                    .add_enabled(
+                        !self.catalog.redo.is_empty(),
+                        egui::Button::new("다시 실행"),
+                    )
+                    .clicked()
+                {
+                    self.catalog_history(true);
+                }
+            });
+        }
         if self.catalog.folder_drop_list {
             egui::ScrollArea::vertical()
                 .id_salt("catalog_folder_drop_list")
@@ -1974,6 +2096,15 @@ impl App {
         self.lists = Default::default();
     }
 
+    /// Whether actions are icons here: the development project and folder
+    /// views. The all-memos tab, the board and other pages keep text.
+    fn catalog_icon_actions(&self) -> bool {
+        #[cfg(feature = "catalog-revamp")]
+        return self.catalog.revamp.drawing;
+        #[cfg(not(feature = "catalog-revamp"))]
+        false
+    }
+
     pub(crate) fn catalog_preview(&mut self, ui: &mut egui::Ui, height: f32) {
         if self.catalog.results_open {
             self.catalog_results(ui, height);
@@ -2023,7 +2154,16 @@ impl App {
                     ui.heading(&self.data.notes[i].title);
                     ui.add_space(24.);
                     ui.label(RichText::new("잠긴 메모입니다").color(MUTED));
-                    if ui.button("잠금 해제하기").clicked() {
+                    let unlock = if self.catalog_icon_actions() {
+                        icons::icon_button(
+                            ui,
+                            icons::Icon::Lock,
+                            "잠금 해제하기 — 독립 편집창에서 암호를 입력합니다",
+                        )
+                    } else {
+                        ui.button("잠금 해제하기")
+                    };
+                    if unlock.clicked() {
                         self.open_note(i);
                     }
                 });
@@ -2038,7 +2178,12 @@ impl App {
                 ui.heading(&note.title);
             });
             ui.label(&note.body);
-            if ui.button("독립 편집창 열기").clicked() {
+            let detach = if self.catalog_icon_actions() {
+                icons::icon_button(ui, icons::Icon::Detach, "독립 편집창 열기")
+            } else {
+                ui.button("독립 편집창 열기")
+            };
+            if detach.clicked() {
                 self.open_note(i);
             }
         } else {
@@ -2075,6 +2220,7 @@ impl App {
         self.lists = cache;
         index
     }
+    #[cfg(not(feature = "catalog-revamp"))]
     fn catalog_folder_controls(&mut self, ui: &mut egui::Ui) {
         let previous_folder = self.catalog.folder_selected;
         ui.horizontal(|ui| {
@@ -2268,6 +2414,8 @@ impl App {
         let mut remove_all = false;
         #[cfg(feature = "catalog-revamp")]
         let mut hide = false;
+        #[cfg(feature = "catalog-revamp")]
+        let mut style_dialog = false;
         let inner = if self.catalog.rename == Some(f) {
             ui.horizontal(|ui| {
                 let r = ui.add(
@@ -2284,89 +2432,14 @@ impl App {
             })
             .response
         } else {
-            let tone = ui::t(ui);
-            let (rect, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.), Sense::hover());
-            let r = ui.interact(
-                rect,
-                ui.id().with(("folder_row", f)),
-                Sense::click_and_drag(),
-            );
-            if selected {
-                ui.painter().rect_filled(rect, 7., tone.accent_soft);
-            } else if r.hovered() {
-                ui.painter().rect_filled(rect, 7., tone.hover);
-            }
-            let chevron = egui::Rect::from_center_size(
-                egui::pos2(rect.left() + 13., rect.center().y),
-                Vec2::splat(18.),
-            );
-            crate::icons::paint_icon(
-                ui.painter(),
-                chevron.shrink(4.),
-                if self.catalog.folders[f].open {
-                    crate::icons::Icon::ChevronDown
-                } else {
-                    crate::icons::Icon::ChevronRight
-                },
-                tone.muted,
-            );
-            crate::icons::paint_icon(
-                ui.painter(),
-                egui::Rect::from_center_size(
-                    egui::pos2(rect.left() + 34., rect.center().y),
-                    Vec2::splat(15.),
-                ),
-                crate::icons::Icon::Folder,
-                if selected { ui::accent(ui) } else { tone.muted },
-            );
-            ui.painter().text(
-                egui::pos2(rect.left() + 48., rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                shorten(&self.catalog.folders[f].title, 36),
-                egui::FontId::proportional(13.5),
-                if selected { ui::accent(ui) } else { tone.ink },
-            );
-            #[allow(unused_mut)]
-            let mut count_right = rect.right() - 10.;
-            // Hide sits on top of the row; it shows while the pointer is
-            // anywhere on the row (also over the icon itself) or on focus.
+            #[cfg(not(feature = "catalog-revamp"))]
+            let (r, chevron) = self.catalog_folder_row(ui, f, selected, count);
             #[cfg(feature = "catalog-revamp")]
-            if (r.contains_pointer() || r.has_focus()) && !self.catalog.view_read_only() {
-                let hide_rect = egui::Rect::from_center_size(
-                    egui::pos2(rect.right() - 16., rect.center().y),
-                    Vec2::splat(22.),
-                );
-                let h = ui.interact(hide_rect, ui.id().with(("folder_hide", f)), Sense::click());
-                h.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "폴더 숨기기")
-                });
-                if h.hovered() {
-                    ui.painter().rect_filled(hide_rect, 5., tone.hover);
-                }
-                crate::icons::paint_icon(
-                    ui.painter(),
-                    hide_rect.shrink(4.),
-                    crate::icons::Icon::EyeOff,
-                    if h.hovered() { tone.ink } else { tone.muted },
-                );
-                if h.on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("폴더 숨기기 — 하위 폴더도 이 보기에서만 숨깁니다 (삭제 아님)")
-                    .clicked()
-                {
-                    hide = true;
-                }
-                count_right -= 26.;
-            }
-            if count > 0 {
-                ui.painter().text(
-                    egui::pos2(count_right, rect.center().y),
-                    egui::Align2::RIGHT_CENTER,
-                    count.to_string(),
-                    egui::FontId::proportional(11.5),
-                    tone.faint,
-                );
-            }
+            let (r, chevron) = {
+                let (r, chevron, hide_clicked) = self.revamp_folder_row(ui, f, selected, count);
+                hide |= hide_clicked;
+                (r, chevron)
+            };
             r.widget_info(|| {
                 egui::WidgetInfo::labeled(
                     egui::WidgetType::Label,
@@ -2394,7 +2467,7 @@ impl App {
                 .drag_sources
                 .push((r.rect.intersect(ui.clip_rect()), FolderDrag::Folder(f)));
             r.context_menu(|ui| {
-                if ui.button("이름 바꾸기").clicked() {
+                if menu_cmd(ui, icons::Icon::Edit, "이름 바꾸기").clicked() {
                     self.catalog.rename = Some(f);
                     self.catalog.rename_focus = true;
                     ui.close_menu();
@@ -2404,18 +2477,23 @@ impl App {
                 #[cfg(not(feature = "catalog-revamp"))]
                 let hidden_below = 0;
                 #[cfg(feature = "catalog-revamp")]
+                if menu_cmd(ui, icons::Icon::Palette, "색상 및 스타일").clicked() {
+                    style_dialog = true;
+                    ui.close_menu();
+                }
+                #[cfg(feature = "catalog-revamp")]
                 if ui
-                    .add_enabled(
-                        !self.catalog.view_read_only(),
-                        egui::Button::new("폴더 숨기기"),
-                    )
+                    .add_enabled_ui(!self.catalog.view_read_only(), |ui| {
+                        menu_cmd(ui, icons::Icon::EyeOff, "폴더 숨기기")
+                    })
+                    .inner
                     .on_hover_text("폴더와 하위 폴더를 이 보기에서만 숨깁니다. 삭제되지 않습니다")
                     .clicked()
                 {
                     hide = true;
                     ui.close_menu();
                 }
-                let keep = ui.button("폴더 삭제 · 메모 유지");
+                let keep = menu_cmd(ui, icons::Icon::Trash, "폴더 삭제 · 메모 유지");
                 let keep = if hidden_below > 0 {
                     keep.on_hover_text(format!(
                         "숨긴 하위 폴더 {hidden_below}개는 삭제되지 않고 계속 숨겨집니다"
@@ -2427,7 +2505,7 @@ impl App {
                     remove = true;
                     ui.close_menu();
                 }
-                let all = ui.button("폴더 삭제 · 메모 삭제");
+                let all = menu_cmd(ui, icons::Icon::Trash, "폴더 삭제 · 메모 삭제");
                 let all = if hidden_below > 0 {
                     all.on_hover_text(format!(
                         "숨긴 하위 폴더 {hidden_below}개와 그 메모도 함께 휴지통으로 옮깁니다"
@@ -2483,7 +2561,76 @@ impl App {
             self.revamp_hide_folders(&[f]);
             return false;
         }
+        #[cfg(feature = "catalog-revamp")]
+        if style_dialog {
+            self.catalog.folder_selected = Some(f);
+            self.revamp_open_style_dialog();
+        }
         self.catalog.folders[f].open
+    }
+
+    /// The folder row of the shipping view.
+    #[cfg(not(feature = "catalog-revamp"))]
+    fn catalog_folder_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        f: usize,
+        selected: bool,
+        count: usize,
+    ) -> (egui::Response, egui::Rect) {
+        let tone = ui::t(ui);
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.), Sense::hover());
+        let r = ui.interact(
+            rect,
+            ui.id().with(("folder_row", f)),
+            Sense::click_and_drag(),
+        );
+        if selected {
+            ui.painter().rect_filled(rect, 7., tone.accent_soft);
+        } else if r.hovered() {
+            ui.painter().rect_filled(rect, 7., tone.hover);
+        }
+        let chevron = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 13., rect.center().y),
+            Vec2::splat(18.),
+        );
+        crate::icons::paint_icon(
+            ui.painter(),
+            chevron.shrink(4.),
+            if self.catalog.folders[f].open {
+                crate::icons::Icon::ChevronDown
+            } else {
+                crate::icons::Icon::ChevronRight
+            },
+            tone.muted,
+        );
+        crate::icons::paint_icon(
+            ui.painter(),
+            egui::Rect::from_center_size(
+                egui::pos2(rect.left() + 34., rect.center().y),
+                Vec2::splat(15.),
+            ),
+            crate::icons::Icon::Folder,
+            if selected { ui::accent(ui) } else { tone.muted },
+        );
+        ui.painter().text(
+            egui::pos2(rect.left() + 48., rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            shorten(&self.catalog.folders[f].title, 36),
+            egui::FontId::proportional(13.5),
+            if selected { ui::accent(ui) } else { tone.ink },
+        );
+        if count > 0 {
+            ui.painter().text(
+                egui::pos2(rect.right() - 10., rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                count.to_string(),
+                egui::FontId::proportional(11.5),
+                tone.faint,
+            );
+        }
+        (r, chevron)
     }
 
     #[cfg(not(feature = "catalog-revamp"))]
@@ -2537,6 +2684,9 @@ impl App {
     }
 
     fn catalog_folder_row_height(&self) -> f32 {
+        #[cfg(feature = "catalog-revamp")]
+        return self.catalog.revamp.look.row;
+        #[cfg(not(feature = "catalog-revamp"))]
         match self.desktop.row_spacing {
             0 => 28.,
             2 => 40.,
@@ -2580,7 +2730,11 @@ impl App {
                 {
                     self.done_at(i, day, done);
                 }
-                ui::list_row(
+                #[cfg(feature = "catalog-revamp")]
+                let text = self.catalog.revamp.look.memo.clone();
+                #[cfg(not(feature = "catalog-revamp"))]
+                let text = ui::RowText::default();
+                ui::list_row_with(
                     ui,
                     ui.id().with(("folder_note", i)),
                     selected,
@@ -2588,6 +2742,7 @@ impl App {
                     &title,
                     &meta,
                     height,
+                    &text,
                 )
             })
             .inner;
@@ -2602,17 +2757,17 @@ impl App {
         }
         if !self.catalog_selecting() {
             r.context_menu(|ui| {
-                if ui.button("독립 편집창 열기").clicked() {
+                if menu_cmd(ui, icons::Icon::Detach, "독립 편집창 열기").clicked() {
                     self.open_note(i);
                     ui.close_menu();
                 }
                 if self.catalog.assignments.contains_key(&i)
-                    && ui.button("폴더 분류 해제").clicked()
+                    && menu_cmd(ui, icons::Icon::Unlink, "폴더 분류 해제").clicked()
                 {
                     self.catalog.assign_notes(&[i], None);
                     ui.close_menu();
                 }
-                if ui.button("휴지통으로 이동").clicked() {
+                if menu_cmd(ui, icons::Icon::Trash, "휴지통으로 이동").clicked() {
                     self.trash_note(i);
                     ui.close_menu();
                 }
@@ -3755,9 +3910,12 @@ mod tests {
             app.catalog.create_folder();
         }
         // A mark beyond the folder list would hide the next new folder.
-        app.catalog.load_view_record(Some(&serde_json::json!({
+        app.catalog.load_view_record(
+            Some(&serde_json::json!({
             "schema": 1, "hidden_folders": [2, 50], "folder_styles": [[0, "x"]]
-        })));
+            })),
+            0,
+        );
         assert_eq!(app.catalog.hidden_folders, BTreeSet::from([2]));
         assert_eq!(
             app.catalog.view_record(),
@@ -3771,7 +3929,7 @@ mod tests {
             serde_json::json!({"schema": 1, "hidden_folders": "broken"}),
             serde_json::json!([1, 2]),
         ] {
-            app.catalog.load_view_record(Some(&raw));
+            app.catalog.load_view_record(Some(&raw), 0);
             assert!(app.catalog.hidden_folders.is_empty(), "{raw}");
             assert_eq!(app.catalog.view_record(), Some(raw.clone()), "written back");
             let mut saved = app.snapshot(&std::env::temp_dir());
@@ -3782,7 +3940,7 @@ mod tests {
             reloaded.restore(&read);
             assert_eq!(reloaded.catalog.view_record(), Some(raw));
         }
-        app.catalog.load_view_record(None);
+        app.catalog.load_view_record(None, 0);
         assert_eq!(app.catalog.view_record(), None);
     }
 

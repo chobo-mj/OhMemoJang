@@ -724,6 +724,29 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
+/// Fonts of a `list_row_with` row. The default is `list_row`'s look.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowText {
+    pub title: FontId,
+    pub meta: FontId,
+    /// Draw the title twice, a little apart: emphasis where the font has
+    /// no bold face.
+    pub faux_bold: bool,
+    /// A title color chosen by the user (already readable on the row).
+    pub color: Option<Color32>,
+}
+
+impl Default for RowText {
+    fn default() -> Self {
+        Self {
+            title: FontId::proportional(13.5),
+            meta: FontId::proportional(11.5),
+            faux_bold: false,
+            color: None,
+        }
+    }
+}
+
 /// One full-width list row: a color dot, the title and right-aligned meta
 /// text. The row is clickable and draggable.
 pub fn list_row(
@@ -734,6 +757,30 @@ pub fn list_row(
     title: &str,
     meta: &str,
     height: f32,
+) -> Response {
+    list_row_with(
+        ui,
+        id,
+        selected,
+        dot,
+        title,
+        meta,
+        height,
+        &RowText::default(),
+    )
+}
+
+/// `list_row` with its own fonts.
+#[allow(clippy::too_many_arguments)]
+pub fn list_row_with(
+    ui: &mut Ui,
+    id: Id,
+    selected: bool,
+    dot: Option<Color32>,
+    title: &str,
+    meta: &str,
+    height: f32,
+    text: &RowText,
 ) -> Response {
     let c = t(ui);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
@@ -751,7 +798,7 @@ pub fn list_row(
     }
     let meta_galley = ui
         .painter()
-        .layout_no_wrap(meta.into(), FontId::proportional(11.5), c.faint);
+        .layout_no_wrap(meta.into(), text.meta.clone(), c.faint);
     let meta_w = if meta.is_empty() {
         0.
     } else {
@@ -759,8 +806,12 @@ pub fn list_row(
     };
     let title_galley = ui.painter().layout(
         title.into(),
-        FontId::proportional(13.5),
-        if selected { accent(ui) } else { c.ink },
+        text.title.clone(),
+        if selected {
+            accent(ui)
+        } else {
+            text.color.unwrap_or(c.ink)
+        },
         f32::INFINITY,
     );
     let room = (rect.right() - 10. - meta_w - x).max(10.);
@@ -768,11 +819,17 @@ pub fn list_row(
         egui::pos2(x, rect.top()),
         egui::pos2(x + room, rect.bottom()),
     );
-    ui.painter().with_clip_rect(clip).galley(
-        egui::pos2(x, rect.center().y - title_galley.size().y / 2.),
-        title_galley,
-        c.ink,
-    );
+    let at = egui::pos2(x, rect.center().y - title_galley.size().y / 2.);
+    if text.faux_bold {
+        ui.painter().with_clip_rect(clip).galley(
+            at + Vec2::new(0.6, 0.),
+            title_galley.clone(),
+            c.ink,
+        );
+    }
+    ui.painter()
+        .with_clip_rect(clip)
+        .galley(at, title_galley, c.ink);
     if !meta.is_empty() {
         ui.painter().galley(
             egui::pos2(

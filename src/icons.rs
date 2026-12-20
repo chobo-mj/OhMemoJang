@@ -56,6 +56,28 @@ pub enum Icon {
     Restore2,
     Stand,
     SplitView,
+    /// A folder with a plus: new folder / new subfolder.
+    FolderPlus,
+    /// Lines of falling length beside a down arrow: sort order.
+    Sort,
+    /// Two ticked boxes: the multiple-selection mode (not completion).
+    SelectMulti,
+    /// A folder with an arrow: move to a folder.
+    MoveFolder,
+    Undo,
+    Redo,
+    /// A broken link: take a memo out of its group.
+    Unlink,
+    /// A grid with a gear: the project manager.
+    ProjectManage,
+    ExpandAll,
+    CollapseAll,
+    /// A clock with a turning arrow: recently opened groups.
+    History,
+    /// A ticked circle: mark done.
+    CircleCheck,
+    /// An empty circle: mark not done.
+    Circle,
 }
 
 /// An icon-only control with a consistent hit area, keyboard focus and a spoken label.
@@ -111,24 +133,21 @@ pub fn toggle_icon(ui: &mut Ui, icon: Icon, tooltip: &str, on: bool) -> Response
     toggle_icon_sized(ui, icon, tooltip, on, 28.0)
 }
 /// `toggle_icon` in a `side` px square, for the icon-only sidebar.
+/// Disabled and focused states are shown, and told, like `icon_button`.
 pub fn toggle_icon_sized(ui: &mut Ui, icon: Icon, tooltip: &str, on: bool, side: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
-    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, on, tooltip));
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, enabled, on, tooltip));
     if on {
         ui.painter()
             .rect_filled(rect, 6.0, ui.visuals().selection.bg_fill);
     } else if response.hovered() {
-        ui.painter().rect_filled(
-            rect,
-            6.0,
-            if ui.visuals().dark_mode {
-                Color32::from_white_alpha(18)
-            } else {
-                Color32::from_black_alpha(10)
-            },
-        );
+        ui.painter().rect_filled(rect, 6.0, hover_fill(ui));
     }
-    let color = if on {
+    focus_ring(ui, &response, rect, 5.0);
+    let color = if !enabled {
+        ui.visuals().weak_text_color()
+    } else if on {
         crate::ui::accent(ui)
     } else {
         ui.visuals()
@@ -137,33 +156,152 @@ pub fn toggle_icon_sized(ui: &mut Ui, icon: Icon, tooltip: &str, on: bool, side:
     };
     paint_icon(ui.painter(), rect.shrink(side * 0.2), icon, color);
     response
-        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_cursor(pointer(enabled))
         .on_hover_text(tooltip)
 }
 
 /// A 22 px icon button for dense rows.
 pub fn small_icon(ui: &mut Ui, icon: Icon, tooltip: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, tooltip));
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, tooltip));
     if response.hovered() {
-        ui.painter().rect_filled(
-            rect,
-            5.0,
-            if ui.visuals().dark_mode {
-                Color32::from_white_alpha(18)
-            } else {
-                Color32::from_black_alpha(10)
-            },
-        );
+        ui.painter().rect_filled(rect, 5.0, hover_fill(ui));
     }
-    let color = ui
-        .visuals()
-        .text_color()
-        .gamma_multiply(if response.hovered() { 0.95 } else { 0.55 });
+    focus_ring(ui, &response, rect, 4.0);
+    let color = if enabled {
+        ui.visuals()
+            .text_color()
+            .gamma_multiply(if response.hovered() { 0.95 } else { 0.55 })
+    } else {
+        ui.visuals().weak_text_color()
+    };
     paint_icon(ui.painter(), rect.shrink(4.0), icon, color);
     response
-        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_cursor(pointer(enabled))
         .on_hover_text(tooltip)
+}
+
+fn hover_fill(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_white_alpha(18)
+    } else {
+        Color32::from_black_alpha(10)
+    }
+}
+
+fn pointer(enabled: bool) -> CursorIcon {
+    if enabled {
+        CursorIcon::PointingHand
+    } else {
+        CursorIcon::Default
+    }
+}
+
+/// The keyboard focus outline every icon control shares.
+fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: f32) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.shrink(0.5),
+            radius,
+            Stroke::new(1.0_f32, ui.visuals().selection.stroke.color),
+            StrokeKind::Inside,
+        );
+    }
+}
+
+/// A menu command: its icon, then its name. `on` marks a setting that is
+/// switched on (a check is drawn at the right end, and it is told).
+#[cfg_attr(not(feature = "catalog-revamp"), allow(dead_code))]
+pub fn menu_item(ui: &mut Ui, icon: Icon, label: &str, on: Option<bool>) -> Response {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let enabled = ui.is_enabled();
+    let ink = if enabled {
+        ui.visuals().text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    let galley = ui.painter().layout_no_wrap(label.into(), font, ink);
+    let width = (galley.size().x + 56.).max(ui.available_width());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 26.), Sense::click());
+    response.widget_info(|| match on {
+        Some(on) => WidgetInfo::selected(WidgetType::Button, enabled, on, label),
+        None => WidgetInfo::labeled(WidgetType::Button, enabled, label),
+    });
+    if enabled && (response.hovered() || response.has_focus()) {
+        ui.painter()
+            .rect_filled(rect, 4.0, ui.visuals().widgets.hovered.weak_bg_fill);
+    }
+    focus_ring(ui, &response, rect, 4.0);
+    paint_icon(
+        ui.painter(),
+        Rect::from_center_size(
+            Pos2::new(rect.left() + 13., rect.center().y),
+            Vec2::splat(16.),
+        ),
+        icon,
+        ink,
+    );
+    ui.painter().galley(
+        Pos2::new(rect.left() + 29., rect.center().y - galley.size().y / 2.),
+        galley,
+        ink,
+    );
+    if on == Some(true) {
+        paint_icon(
+            ui.painter(),
+            Rect::from_center_size(
+                Pos2::new(rect.right() - 12., rect.center().y),
+                Vec2::splat(14.),
+            ),
+            Icon::Check,
+            crate::ui::accent(ui),
+        );
+    }
+    response.on_hover_cursor(pointer(enabled))
+}
+
+/// An icon-only button that opens a menu. Unlike `ui::icon_menu` it tells
+/// its name (the tooltip) to assistive technology and shows focus and the
+/// disabled state; `why` explains a disabled button.
+#[cfg_attr(not(feature = "catalog-revamp"), allow(dead_code))]
+pub fn icon_menu_button<R>(
+    ui: &mut Ui,
+    icon: Icon,
+    tooltip: &str,
+    enabled: bool,
+    why: &str,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> (Response, Option<R>) {
+    let inner = ui.add_enabled_ui(enabled, |ui| {
+        let button = egui::Button::new("")
+            .frame(false)
+            .min_size(Vec2::splat(28.));
+        egui::menu::menu_custom_button(ui, button, add)
+    });
+    let response = inner.inner.response;
+    let out = inner.inner.inner;
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, tooltip));
+    let rect = response.rect;
+    if enabled && (response.hovered() || response.has_focus()) {
+        ui.painter().rect_filled(rect, 6.0, hover_fill(ui));
+    }
+    focus_ring(ui, &response, rect, 5.0);
+    let color = if enabled {
+        ui.visuals()
+            .text_color()
+            .gamma_multiply(if response.hovered() { 1. } else { 0.78 })
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    paint_icon(ui.painter(), rect.shrink(5.6), icon, color);
+    let response = response.on_hover_cursor(pointer(enabled));
+    let response = if enabled {
+        response.on_hover_text(tooltip)
+    } else {
+        response.on_disabled_hover_text(format!("{tooltip} — {why}"))
+    };
+    (response, out)
 }
 
 pub fn text_button(ui: &mut Ui, icon: Icon, label: &str, tooltip: &str) -> Response {
@@ -576,5 +714,101 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             line((14., 7.5), (20., 7.5));
             line((14., 16.5), (20., 16.5));
         }
+        Icon::FolderPlus => {
+            // The folder outline stays open where the plus sits.
+            path(&[
+                (12.5, 18.5),
+                (3.5, 18.5),
+                (3.5, 6.5),
+                (4.5, 5.),
+                (10., 5.),
+                (12., 8.5),
+                (20.5, 8.5),
+                (20.5, 12.),
+            ]);
+            line((14., 17.), (21., 17.));
+            line((17.5, 13.5), (17.5, 20.5));
+        }
+        Icon::Sort => {
+            line((4., 6.5), (13., 6.5));
+            line((4., 12.), (10.5, 12.));
+            line((4., 17.5), (8., 17.5));
+            line((17., 5.), (17., 19.));
+            path(&[(14., 16.), (17., 19.), (20., 16.)]);
+        }
+        Icon::SelectMulti => {
+            rounded((3.5, 3.5), (11.5, 11.5), 2.);
+            path(&[(5.6, 7.7), (7.2, 9.3), (9.7, 6.1)]);
+            rounded((3.5, 12.5), (11.5, 20.5), 2.);
+            path(&[(5.6, 16.7), (7.2, 18.3), (9.7, 15.1)]);
+            line((14.5, 7.5), (20.5, 7.5));
+            line((14.5, 16.5), (20.5, 16.5));
+        }
+        Icon::MoveFolder => {
+            closed(&[
+                (3.5, 6.5),
+                (3.5, 18.5),
+                (20.5, 18.5),
+                (20.5, 8.5),
+                (12., 8.5),
+                (10., 5.),
+                (4.5, 5.),
+            ]);
+            line((8., 13.5), (15.5, 13.5));
+            path(&[(13., 11.), (15.5, 13.5), (13., 16.)]);
+        }
+        Icon::Undo => {
+            path(&[(9., 5.5), (4.5, 10.), (9., 14.5)]);
+            line((4.5, 10.), (14., 10.));
+            arc((14., 14.5), 4.5, -90., 90.);
+            line((14., 19.), (9., 19.));
+        }
+        Icon::Redo => {
+            path(&[(15., 5.5), (19.5, 10.), (15., 14.5)]);
+            line((19.5, 10.), (10., 10.));
+            arc((10., 14.5), 4.5, 270., 90.);
+            line((10., 19.), (15., 19.));
+        }
+        Icon::Unlink => {
+            line((11., 8.), (8., 8.));
+            arc((8., 12.), 4., 270., 90.);
+            line((8., 16.), (11., 16.));
+            line((13., 8.), (16., 8.));
+            arc((16., 12.), 4., -90., 90.);
+            line((16., 16.), (13., 16.));
+            line((12., 3.5), (12., 5.5));
+            line((12., 18.5), (12., 20.5));
+        }
+        Icon::ProjectManage => {
+            rounded((4., 4.), (10.5, 10.5), 1.6);
+            rounded((13.5, 4.), (20., 10.5), 1.6);
+            rounded((4., 13.5), (10.5, 20.), 1.6);
+            ring((16.8, 16.8), 2.);
+            for k in 0..6 {
+                let a = (k as f32 * 60.).to_radians();
+                line(
+                    (16.8 + 3.2 * a.cos(), 16.8 + 3.2 * a.sin()),
+                    (16.8 + 4.4 * a.cos(), 16.8 + 4.4 * a.sin()),
+                );
+            }
+        }
+        Icon::ExpandAll => {
+            path(&[(6., 6.), (12., 11.), (18., 6.)]);
+            path(&[(6., 13.), (12., 18.), (18., 13.)]);
+        }
+        Icon::CollapseAll => {
+            path(&[(6., 11.), (12., 6.), (18., 11.)]);
+            path(&[(6., 18.), (12., 13.), (18., 18.)]);
+        }
+        Icon::History => {
+            arc((12.5, 12.), 7.5, 200., 520.);
+            path(&[(4.2, 5.), (4.6, 9.5), (9., 9.1)]);
+            path(&[(12.5, 8.), (12.5, 12.), (15., 13.6)]);
+        }
+        Icon::CircleCheck => {
+            ring((12., 12.), 8.5);
+            path(&[(8., 12.3), (10.9, 15.), (16., 9.3)]);
+        }
+        Icon::Circle => ring((12., 12.), 8.5),
     }
 }

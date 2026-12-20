@@ -72,6 +72,11 @@ impl Topology {
         self.live.get(id) == Some(&true)
     }
 
+    /// The display parent (none for roots and deleted folders).
+    pub(super) fn parent(&self, id: usize) -> Option<usize> {
+        self.parents.get(id).copied().flatten()
+    }
+
     /// Display ancestors from the parent up to the root.
     pub(super) fn ancestors(&self, id: usize) -> Vec<usize> {
         let mut out = Vec::new();
