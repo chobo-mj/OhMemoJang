@@ -34,6 +34,9 @@ pub(crate) use cards::bench_cards_layout;
 #[path = "catalog_appearance.rs"]
 mod appearance;
 #[cfg(feature = "catalog-revamp")]
+#[path = "catalog_glance.rs"]
+mod glance;
+#[cfg(feature = "catalog-revamp")]
 #[path = "catalog_hidden.rs"]
 mod hidden;
 #[cfg(feature = "catalog-revamp")]
@@ -2266,6 +2269,13 @@ impl App {
             .selected
             .filter(|&i| i < self.data.notes.len() && !self.data.notes[i].deleted)
         else {
+            // The project and folder views tell about the selected group
+            // instead (M5.6).
+            #[cfg(feature = "catalog-revamp")]
+            if self.catalog.revamp.drawing {
+                self.revamp_empty_preview(ui, height);
+                return;
+            }
             let tone = ui::t(ui);
             egui::Frame::NONE
                 .fill(if ui::paper(ui) {

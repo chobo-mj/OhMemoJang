@@ -1360,10 +1360,16 @@ mod tests {
         };
         run(&mut app, vec![]);
         let out = run(&mut app, vec![]);
+        // The list's row: the rightmost one left of the preview (whose
+        // empty state lists dated memos too since M5.6).
+        let preview = texts(&out)
+            .into_iter()
+            .find(|(t, _)| t == "미리보기")
+            .map_or(f32::INFINITY, |(_, r)| r.left() - 30.);
         let at = |text: &str| {
             texts(&out)
                 .into_iter()
-                .filter(|(t, _)| t == text)
+                .filter(|(t, r)| t == text && r.left() < preview)
                 .map(|(_, r)| r)
                 .max_by(|a, b| a.left().total_cmp(&b.left()))
                 .unwrap_or_else(|| panic!("no ‘{text}’"))

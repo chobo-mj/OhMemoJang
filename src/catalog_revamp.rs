@@ -1220,6 +1220,9 @@ pub(super) struct ViewState {
     /// The memo row being drawn is listed away from its group: it tells
     /// where it belongs (M5.6).
     pub(super) row_origin: bool,
+    /// What the empty preview tells about the selected group, for its
+    /// inputs (M5.6).
+    pub(super) glance: Option<(u64, Rc<super::glance::Glance>)>,
     #[cfg(test)]
     pub(super) hidden_button: Option<egui::Rect>,
     /// Projections built so far (benchmarks).
@@ -1298,6 +1301,7 @@ impl Default for ViewState {
             edits: 0,
             toast_action: None,
             row_origin: false,
+            glance: None,
             #[cfg(test)]
             hidden_button: None,
             #[cfg(test)]
