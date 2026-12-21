@@ -46,7 +46,11 @@ Copy-Item .\kit\tests\CHECKLIST.md .\CHECKLIST.md
 
 ## 3. 구형 사내 LLM에 전달
 
-한 대화에 명령 한 줄의 출력만 전달합니다. LLM이 파일에 접근하지 못하면 담당자가 지시받은 명령을 검토해 실행하고 인계장을 직접 수정합니다. 사내 파일과 결과는 외부로 보내지 않습니다.
+매 대화 시작 시 아래 **한 줄만** 실행하면 인계장에 적힌 단계와 파일을 자동으로 선택합니다. 출력만 사내 LLM에 전달합니다. 파일 적용·확인 후 다음 ID도 출력 끝에 표시됩니다. FORK는 같은 ID로 05부터 처리합니다.
+
+    & C:\port\kit\Prompt.ps1
+
+단계와 파일 번호를 명시해 인계장과 대조하는 방법도 있습니다. LLM이 파일에 접근하지 못하면 담당자가 지시받은 명령을 검토해 실행하고 인계장을 직접 수정합니다. 사내 파일과 결과는 외부로 보내지 않습니다.
 
 ```powershell
 & C:\port\kit\Prompt.ps1 00
@@ -72,11 +76,11 @@ Copy-Item .\kit\tests\CHECKLIST.md .\CHECKLIST.md
 | 11 → 11a → 11b → 11c → 11d → 11e → 11f | 격리 실행, 카드, 이동, 검색, 스마트 생성, 규칙, 칸반 |
 | 12 → 13 → 14 | 성능, 사내 기본 설정, 인수와 복구 연습 |
 
-[첫 작업](steps/00.md) · [검증표](tests/CHECKLIST.md) · [프로젝트 색](adapters/PROJECT_COLOR.md) · [분리 창](adapters/PROJECT_DETACHED_VIEW.md)
+[두 경로 검증 결과](tests/PORT_M9.md) · [첫 작업](steps/00.md) · [검증표](tests/CHECKLIST.md) · [프로젝트 색](adapters/PROJECT_COLOR.md) · [분리 창](adapters/PROJECT_DETACHED_VIEW.md)
 
 ## 5. 자료 및 한계
 
 - Full은 루트, Upgrade는 upgrade 폴더의 manifest.json과 patches, base, incoming, modules를 사용합니다. 도구는 현재 파일만 스테이징합니다. 공개 Cargo.toml, Cargo.lock, vendor, 빌드·배포 설정이나 DB를 자동으로 바꾸지 않습니다. 실행 파일이나 의존성 캐시는 별도입니다.
 - 기존 규칙은 수동입니다. 자동 적용을 켜면 새로 작성하거나 내용을 수정한 미완료 메모가 저장 대상으로 감지된 뒤 프로젝트 또는 폴더 보기에서 빈 소속을 채웁니다. 대기열과 최근 50건 이력은 세션 동안 유지됩니다. 실제 데이터에 적용하기 전에 11e를 통과해야 합니다.
-- docs/M7-M9.md는 기능 요약입니다. docs의 과거 이식 지침·버전·파일 개수, baseline, 벤치마크 JSON, 선택적 qa 캡처는 이전 개발 이력입니다. M9의 사내 인수 근거로 대체하지 않습니다.
-- 생성자는 이 가이드가 있는 커밋에서 powershell -NoProfile -File packaging\make_catalog_kit.ps1을 실행합니다. 기본 출력은 target\kit\m9입니다. 두 경로의 패치를 각각 임시 인덱스에 적용한 뒤 목표 src 트리와 비교하고 ZIP 재해제 후 내부 해시를 확인합니다.
+- docs/M7-M9.md는 기능 요약입니다. docs의 과거 이식 지침·버전·파일 개수, baseline, 벤치마크 JSON, 선택적 qa 캡처(M6 화면)는 이전 개발 이력입니다. M9의 사내 인수 근거로 대체하지 않습니다.
+- 생성자는 이 가이드가 있는 커밋에서 powershell -NoProfile -File packaging\make_catalog_kit.ps1을 실행합니다. 기본 출력은 target\kit\m9입니다. 과거 합성 화면 자료가 필요하면 -Screenshots 옵션에 승인된 M6 PNG 폴더를 지정합니다. 두 경로의 패치를 각각 임시 인덱스에 적용한 뒤 목표 src 트리와 비교하고 ZIP 재해제 후 내부 해시를 확인합니다.
