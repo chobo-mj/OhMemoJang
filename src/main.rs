@@ -1365,9 +1365,12 @@ impl App {
             });
         });
         ui.add_space(2.);
+        // egui keeps a scroll area at least 64 points high unless told
+        // otherwise; in a short window that put the list under "설정".
         egui::ScrollArea::vertical()
             .id_salt("sidebar_projects")
             .max_height((ui.available_height() - 48.).max(0.))
+            .min_scrolled_height(0.)
             .show(ui, |ui| {
                 let mut any = false;
                 for (i, p) in self.data.projects.iter().enumerate() {
@@ -1877,6 +1880,72 @@ mod sidebar_edge_tests {
                 "‘{label}’ ends at {} past {edge}",
                 rect.right()
             );
+        }
+    }
+
+    /// At the smallest window the program allows (980×640) the sidebar's
+    /// project list ends above "설정": no project name is drawn under it.
+    #[test]
+    fn the_project_list_stays_above_settings_in_the_smallest_window() {
+        let mut app = App::sample(Local::now().date_naive());
+        let ctx = egui::Context::default();
+        if let Ok(bytes) = std::fs::read("C:/Windows/Fonts/malgun.ttf") {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts
+                .font_data
+                .insert("korean".into(), egui::FontData::from_owned(bytes).into());
+            fonts
+                .families
+                .get_mut(&egui::FontFamily::Proportional)
+                .unwrap()
+                .insert(0, "korean".into());
+            ctx.set_fonts(fonts);
+        }
+        let draw = |app: &mut App| {
+            let mut input = egui::RawInput {
+                viewport_id: main_viewport(),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(980., 640.),
+                )),
+                ..Default::default()
+            };
+            input.viewports.entry(main_viewport()).or_default();
+            ctx.run(input, |ctx| {
+                app.theme(ctx);
+                app.main_ui(ctx);
+            })
+        };
+        draw(&mut app);
+        let output = draw(&mut app);
+        // The visible part of each sidebar text with this label.
+        let seen = |label: &str| -> Vec<egui::Rect> {
+            output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t)
+                        if t.galley.job.text == label
+                            && t.visual_bounding_rect().left() < app.sidebar_width =>
+                    {
+                        Some(s.clip_rect.intersect(t.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .filter(|r| r.is_positive())
+                .collect()
+        };
+        let settings = seen("설정");
+        assert_eq!(settings.len(), 1, "‘설정’ once in the sidebar");
+        let settings = settings[0];
+        assert!(!app.data.projects.is_empty());
+        for name in &app.data.projects {
+            for r in seen(name) {
+                assert!(
+                    r.bottom() <= settings.top(),
+                    "‘{name}’ shows at {r:?}, under ‘설정’ at {settings:?}"
+                );
+            }
         }
     }
 
