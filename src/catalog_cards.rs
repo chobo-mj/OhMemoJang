@@ -467,9 +467,24 @@ impl App {
 enum CardAct {
     Open(usize),
     Favorite(usize),
+    /// ＋: the card's line for new memos opens (M5.6).
     NewMemo(usize),
+    /// Enter on the line: a memo with that title, the line stays.
+    Add(usize),
+    /// Shift+Enter (or its icon): the memo is made and opens in the preview.
+    AddOpen(usize),
+    /// Esc, the ✕, or an empty line left: the line closes.
+    AddEnd,
     Group(usize, super::panes::GroupAct),
     Fold(ProjectStatus),
+}
+
+/// A card's line for new memos (M5.6): the project and what is typed.
+pub(super) struct CardAdd {
+    pub project: usize,
+    pub text: String,
+    /// Give the line the keyboard on the next frame.
+    pub focus: bool,
 }
 
 impl App {
@@ -612,9 +627,38 @@ impl App {
             Some(CardAct::Open(p)) => self.revamp_open_card(p),
             Some(CardAct::Favorite(p)) => self.revamp_toggle_favorite(NodeKey::Project(p)),
             Some(CardAct::NewMemo(p)) => {
-                self.revamp_pick_project(p);
-                self.revamp_new_project_memo();
+                self.catalog.revamp.card_add = Some(CardAdd {
+                    project: p,
+                    text: String::new(),
+                    focus: true,
+                });
             }
+            Some(CardAct::Add(p)) => {
+                if let Some(add) = self.catalog.revamp.card_add.as_mut() {
+                    let title = std::mem::take(&mut add.text).trim().to_string();
+                    add.focus = true;
+                    self.revamp_quick_project_memo(ProjectLocation::root(Some(p)), &title);
+                    self.toast = format!(
+                        "‘{}’에 ‘{title}’ 추가 · 이어서 입력하거나 Esc",
+                        self.data.projects.get(p).cloned().unwrap_or_default()
+                    );
+                }
+            }
+            Some(CardAct::AddOpen(p)) => {
+                let title = self
+                    .catalog
+                    .revamp
+                    .card_add
+                    .take()
+                    .map(|add| add.text.trim().to_string())
+                    .unwrap_or_default();
+                self.revamp_pick_project(p);
+                let id = self.revamp_new_project_memo();
+                if !title.is_empty() {
+                    self.data.notes[id].title = title;
+                }
+            }
+            Some(CardAct::AddEnd) => self.catalog.revamp.card_add = None,
             Some(CardAct::Group(p, a)) => {
                 let ctx = ui.ctx().clone();
                 self.revamp_group_act(&ctx, Location::Project(ProjectBranch::Project(p)), a);
@@ -793,6 +837,64 @@ impl App {
     pub(super) fn revamp_card_color(&self, ui: &egui::Ui, p: usize) -> egui::Color32 {
         self.revamp_branch_color(ProjectBranch::Project(p))
             .map_or(ui::t(ui).line_strong, super::style::rgb)
+    }
+
+    /// A card's line for new memos in its foot (right to left): ✕, the
+    /// preview icon, then the field. Enter adds a memo and keeps the line;
+    /// Shift+Enter makes it and opens it; Esc or an empty Enter closes.
+    fn revamp_card_add_line(&mut self, bar: &mut egui::Ui, p: usize) -> Option<CardAct> {
+        let mut act = None;
+        if icons::small_icon(bar, Icon::Close, "그만 넣기 — Esc").clicked() {
+            act = Some(CardAct::AddEnd);
+        }
+        if icons::small_icon(bar, Icon::Notes, "만들고 미리보기에서 쓰기 — Shift+Enter").clicked()
+        {
+            act = Some(CardAct::AddOpen(p));
+        }
+        let add = self.catalog.revamp.card_add.as_mut()?;
+        let r = bar.add_sized(
+            [bar.available_width().max(40.), 22.],
+            egui::TextEdit::singleline(&mut add.text)
+                .id(egui::Id::new(("card_add", p)))
+                .hint_text("할 일 — Enter로 추가"),
+        );
+        if std::mem::take(&mut add.focus) {
+            r.request_focus();
+        }
+        if act.is_some() || !(r.has_focus() || r.lost_focus()) {
+            return act;
+        }
+        let line = bar.max_rect();
+        let (enter, shift, escape, pressed_here) = bar.input(|i| {
+            // Shift as the key event carries it.
+            let shifted = i.events.iter().any(|e| {
+                matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. }
+                    if modifiers.shift)
+            });
+            (
+                i.key_pressed(egui::Key::Enter),
+                shifted || i.modifiers.shift,
+                i.key_pressed(egui::Key::Escape),
+                i.pointer.press_origin().is_some_and(|p| line.contains(p)),
+            )
+        });
+        let empty = add.text.trim().is_empty();
+        if escape {
+            Some(CardAct::AddEnd)
+        } else if enter && shift {
+            Some(CardAct::AddOpen(p))
+        } else if enter {
+            Some(if empty {
+                CardAct::AddEnd
+            } else {
+                CardAct::Add(p)
+            })
+        } else if r.lost_focus() && empty && !pressed_here {
+            // Left empty for somewhere else (its own icons keep it).
+            Some(CardAct::AddEnd)
+        } else {
+            None
+        }
     }
 
     /// One card. Each control does one thing; the card is a drop target
@@ -986,6 +1088,15 @@ impl App {
                     .layout(egui::Layout::right_to_left(egui::Align::Center)),
             );
             bar.spacing_mut().item_spacing.x = 2.;
+            if self
+                .catalog
+                .revamp
+                .card_add
+                .as_ref()
+                .is_some_and(|add| add.project == p)
+            {
+                return self.revamp_card_add_line(&mut bar, p).or(act);
+            }
             if icons::small_icon(&mut bar, Icon::Detach, "프로젝트 열기 — 메모 목록으로").clicked()
             {
                 act = Some(CardAct::Open(p));
@@ -1286,13 +1397,89 @@ mod tests {
         let (ctx, out) = started(&mut app, 1300.);
         let plus = on_card(&app, &out, 0, "이 프로젝트에 새 메모");
         let count = app.data.notes.len();
-        click(&mut app, &ctx, 1300., plus.center());
+        // ＋ opens the card's line (M5.6); its preview icon makes the memo
+        // to be written in the preview, as ＋ did before.
+        let out = click(&mut app, &ctx, 1300., plus.center());
+        let open = on_card(&app, &out, 0, "만들고 미리보기에서 쓰기 — Shift+Enter");
+        click(&mut app, &ctx, 1300., open.center());
         run(&mut app, &ctx, 1300., vec![]);
         assert_eq!(
             app.catalog.selected,
             Some(count),
             "the new memo keeps the preview"
         );
+    }
+
+    fn key_event(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn m56_a_cards_line_adds_memos_one_after_another() {
+        let mut app = fixture();
+        let (ctx, out) = started(&mut app, 1300.);
+        let plus = on_card(&app, &out, 1, "이 프로젝트에 새 메모");
+        let count = app.data.notes.len();
+        let selected = app.catalog.selected;
+        let line = egui::Id::new(("card_add", 1_usize));
+        click(&mut app, &ctx, 1300., plus.center());
+        assert!(ctx.memory(|m| m.has_focus(line)), "the line takes the keys");
+        assert_eq!(app.data.notes.len(), count, "nothing made yet");
+        for (k, title) in ["할 일 하나", "할 일 둘"].into_iter().enumerate() {
+            run(&mut app, &ctx, 1300., vec![egui::Event::Text(title.into())]);
+            let none = egui::Modifiers::NONE;
+            run(
+                &mut app,
+                &ctx,
+                1300.,
+                vec![key_event(egui::Key::Enter, none)],
+            );
+            run(&mut app, &ctx, 1300., vec![]);
+            let id = count + k;
+            assert_eq!(app.data.notes.len(), id + 1);
+            assert_eq!(app.data.notes[id].title, title);
+            assert_eq!(
+                app.project_note_location(id),
+                ProjectLocation::root(Some(1))
+            );
+            assert!(!app.studio.windows.contains_key(&id), "no window opens");
+            assert!(ctx.memory(|m| m.has_focus(line)), "the line stays");
+        }
+        assert_eq!(app.catalog.selected, selected, "the preview is left alone");
+        // An empty Enter (or Esc) closes it.
+        run(
+            &mut app,
+            &ctx,
+            1300.,
+            vec![key_event(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        assert!(app.catalog.revamp.card_add.is_none());
+        // Shift+Enter makes the memo and opens it in the preview.
+        let out = run(&mut app, &ctx, 1300., vec![]);
+        let plus = on_card(&app, &out, 1, "이 프로젝트에 새 메모").center();
+        click(&mut app, &ctx, 1300., plus);
+        run(
+            &mut app,
+            &ctx,
+            1300.,
+            vec![egui::Event::Text("길게 쓸 일".into())],
+        );
+        run(
+            &mut app,
+            &ctx,
+            1300.,
+            vec![key_event(egui::Key::Enter, egui::Modifiers::SHIFT)],
+        );
+        let id = count + 2;
+        assert_eq!(app.data.notes[id].title, "길게 쓸 일");
+        assert_eq!(app.catalog.selected, Some(id));
+        assert!(app.catalog.revamp.card_add.is_none());
     }
 
     #[test]
@@ -1590,10 +1777,32 @@ mod tests {
         assert_eq!(app.catalog.selected, Some(0));
         assert_eq!(app.catalog.nav.views[PROJECT_TAB].layout, LAYOUT_CARDS);
         assert_eq!(memo_state(&app), before);
-        // ＋: one new memo in the project.
+        // ＋: the card's line (M5.6); Enter makes one new memo in the
+        // project, Esc closes the line.
         let plus = on_card(&app, &out, 1, "이 프로젝트에 새 메모");
         let count = app.data.notes.len();
-        let out = click(&mut app, &ctx, 1300., plus.center());
+        click(&mut app, &ctx, 1300., plus.center());
+        run(
+            &mut app,
+            &ctx,
+            1300.,
+            vec![egui::Event::Text("새 일".into())],
+        );
+        run(
+            &mut app,
+            &ctx,
+            1300.,
+            vec![key_event(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        run(&mut app, &ctx, 1300., vec![]);
+        run(
+            &mut app,
+            &ctx,
+            1300.,
+            vec![key_event(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        let out = run(&mut app, &ctx, 1300., vec![]);
+        assert!(app.catalog.revamp.card_add.is_none());
         assert_eq!(app.data.notes.len(), count + 1);
         assert_eq!(
             app.project_note_location(count),

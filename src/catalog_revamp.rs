@@ -1223,6 +1223,8 @@ pub(super) struct ViewState {
     /// What the empty preview tells about the selected group, for its
     /// inputs (M5.6).
     pub(super) glance: Option<(u64, Rc<super::glance::Glance>)>,
+    /// A card's line for new memos while it is open (M5.6).
+    pub(super) card_add: Option<super::cards::CardAdd>,
     #[cfg(test)]
     pub(super) hidden_button: Option<egui::Rect>,
     /// Projections built so far (benchmarks).
@@ -1302,6 +1304,7 @@ impl Default for ViewState {
             toast_action: None,
             row_origin: false,
             glance: None,
+            card_add: None,
             #[cfg(test)]
             hidden_button: None,
             #[cfg(test)]

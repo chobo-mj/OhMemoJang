@@ -1988,6 +1988,28 @@ impl App {
         id
     }
 
+    /// A memo with just a title at `location`, typed on a card's line
+    /// (M5.6): no window opens and nothing is selected; the project color
+    /// policy as for every new memo.
+    pub(super) fn revamp_quick_project_memo(
+        &mut self,
+        location: ProjectLocation,
+        title: &str,
+    ) -> usize {
+        let id = self.data.notes.len();
+        let mut note = Note::new(title, None, id);
+        note.body.clear();
+        self.data.notes.push(note);
+        self.place_project_note(id, location);
+        if self.catalog.styles.views[PROJECT_TAB].project_color_new_memos {
+            if let Some(color) = location.project.and_then(|p| self.catalog.project_color(p)) {
+                self.data.notes[id].color = style::rgb(color);
+            }
+        }
+        self.saving.request();
+        id
+    }
+
     pub(super) fn revamp_new_project_memo(&mut self) -> usize {
         // A smart group never forces a place on a new memo: unfiled.
         let target = if self.catalog.revamp.smart[PROJECT_TAB].is_some()
