@@ -1,53 +1,82 @@
-# OhMemoJang 2.6.0 사내 소스 이식
+# OhMemoJang 사내 이식 Kit · M9
 
-**사람은 이 페이지부터, 사내 LLM은 [첫 작업](steps/00.md) 한 장부터 시작합니다.** 공개판 v2.5.0 → v2.6.0에서 바뀐 Rust 파일 35개를 이식합니다. 기준과 결과 SHA는 manifest.json에 있습니다. 공개판은 새 보기가 기본입니다. 사내에서는 기존 기능 목록을 보존하고 검증 후 기본값에 추가합니다.
+**한 ZIP에 두 경로가 들어 있습니다. 한 저장소에는 한 경로만 사용합니다.** 목표는 9556504의 Rust 소스입니다. 배포 태그 v2.6.0 이후에 추가된 M7~M9까지 포함합니다. 사내 버전과 잠금 파일은 유지합니다.
 
-## 담당자 준비
+| 사내 상태 | 경로 | 실행 도구 | 파일 ID |
+|---|---|---|---|
+| 처음 이식하거나 M6가 일부만 적용됨 | Full | Import.ps1 | 01~36 전체 |
+| M6 이식 완료를 확인함 | Upgrade | Upgrade.ps1 | 01 02 05 08 12 13 14 15 17 18 19 20 23 24 29 36 |
 
-1. ZIP과 같은 이름의 .sha256을 승인된 경로로 들여옵니다. 짧은 경로를 쓰세요. 소스와 사내 DB를 외부로 보내지 마세요. 아래 예시에서 C:\port는 저장소 **밖**의 작업 폴더입니다. PowerShell 5.1에서 실행합니다.
-2. ZIP의 기대값은 송신자가 확인한 값과도 대조하세요. 새 폴더에 풀고 내부 파일을 확인합니다. 조직 정책상 실행이 제한되면 승인된 실행 환경을 사용합니다.
+Full은 v2.5.0, Upgrade는 v2.6.0을 병합 기준으로 사용합니다. 기존 01~35 번호를 유지했습니다. 새 파일은 36 `src/catalog_travel.rs`입니다. 사내 저장소에 공개판 Git 이력이 없어도 됩니다. 버전 문자열만 보고 경로를 선택하지 마세요.
+
+## 1. 담당자가 ZIP 확인
+
+Windows PowerShell 5.1에서 저장소 밖의 짧은 경로를 사용합니다. 아래는 C:\port 예시입니다. ZIP과 .sha256을 같은 곳에 두고, 전송자가 알려 준 해시와도 대조합니다. 기존 Kit나 진행 중인 인계장을 덮어쓰지 않습니다.
 
 ```powershell
 Set-Location C:\port
+$ErrorActionPreference = 'Stop'
 $zip = (Resolve-Path .\ohmemojang_catalog_revamp_kit.zip).Path
-if ((Get-FileHash $zip).Hash -ne ((Get-Content "$zip.sha256" -Raw) -split ' ')[0]) { throw 'ZIP hash' }
-if (Test-Path .\kit) { throw 'Use a fresh folder' }
+$actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+if ($actual -ne ((Get-Content "$zip.sha256" -Raw) -split ' ')[0]) { throw 'ZIP hash' }
+$actual
+if ((Test-Path .\kit) -or (Test-Path .\STATE.md)) { throw 'Use a fresh folder' }
 Expand-Archive -LiteralPath $zip -DestinationPath .\kit
-$k = 'C:\port\kit\Import.ps1'
-& $k Verify
-Copy-Item .\kit\STATE.md .\STATE.md
+& .\kit\Import.ps1 Verify
+& .\kit\Upgrade.ps1 Verify
 ```
 
-3. 사내 저장소 루트에서 작업합니다. 세션을 다시 열 때마다 `$k = 'C:\port\kit\Import.ps1'`을 복구합니다. 파일은 UTF-8로 읽습니다. 같은 작업 폴더를 공유하는 프로그램을 끄고 [00](steps/00.md)부터 진행합니다.
-4. 매번 아래 **시작 문장**과 STATE.md, 현재 번호 문서만 전달하세요. 로그는 실패 부분만 20줄, 코드는 `& $k Slice 33 -Side host -Start 100`처럼 최대 40줄만 읽습니다. 응답이 길어지면 STATE.md에 마지막 줄과 다음 줄을 적고 새 대화를 엽니다.
+두 줄 모두 OK, Full 36, Upgrade 16, 원본 9556504로 시작하는지 확인합니다. 스크립트 실행이 제한되면 사내 승인 환경을 사용합니다. 검증된 kit 폴더는 수정하지 않습니다.
 
-> 사내 저장소 루트에서 오프라인 작업한다. C:\port\STATE.md와 C:\port\kit\steps\현재번호.md만 UTF-8로 읽어라. 현재 번호는 STATE.md를 따른다. 한 번에 한 파일 또는 한 충돌만 처리한다. 명령 실행 직후 종료 코드와 결과를 확인한다. 실패하면 다음 단계로 넘어가지 않는다. 원본 데이터, vendor, lockfile, 버전, 사내 고유 기능, 배포 자동화는 변경하지 않는다. git reset, clean, 강제 덮어쓰기, 외부 전송, push를 하지 않는다. 매번 STATE.md를 갱신하고 변경 파일, 증거, 다음 작업을 6줄 이내로 답한다.
+## 2. 경로 선택과 인계장 생성
 
-## 파일을 직접 읽지 못하는 LLM에 전달하기
+기존 이식 기록, catalog-revamp 기능 등록, catalog_host.rs·catalog_rules.rs·catalog_cards.rs와 사내 어댑터 유무를 대조합니다. M6까지 확인한 경우에만 첫 줄을 $route = 'Upgrade'로 바꿉니다. 최초 한 번만 실행합니다.
 
-PowerShell에서 아래 중 지금 필요한 **한 줄만** 실행하고 출력만 사내 LLM에 붙여 넣습니다. 공통 규칙과 인계장, 현재 작업 한 장을 모읍니다. 04·05에서는 파일 카드 한 장도 포함됩니다. LLM이 파일을 수정할 수 없으면 담당자가 응답의 명령을 검토해 실행하고 STATE.md를 갱신합니다. 대화 내용을 외부 서비스에 붙여 넣지 마세요.
+```powershell
+$route = 'Full'
+if ($route -notin 'Full','Upgrade') { throw 'Choose Full or Upgrade' }
+if (Test-Path .\STATE.md) { throw 'Resume the existing handoff' }
+(Get-Content .\kit\STATE.md -Raw -Encoding UTF8).Replace('Route CHOOSE',"Route $route") |
+    Set-Content .\STATE.md -Encoding UTF8
+Copy-Item .\kit\tests\CHECKLIST.md .\CHECKLIST.md
+& .\kit\Prompt.ps1 00
+```
+
+이후 모든 작업은 **사내 저장소 루트**에서 합니다. 경로별 브랜치는 00에서 생성합니다. 매번 출력 맨 위의 $k 할당문을 먼저 실행합니다. 00부터 마지막까지 같은 Route와 ZIP을 유지합니다.
+
+## 3. 구형 사내 LLM에 전달
+
+한 대화에 명령 한 줄의 출력만 전달합니다. LLM이 파일에 접근하지 못하면 담당자가 지시받은 명령을 검토해 실행하고 인계장을 직접 수정합니다. 사내 파일과 결과는 외부로 보내지 않습니다.
 
 ```powershell
 & C:\port\kit\Prompt.ps1 00
-& C:\port\kit\Prompt.ps1 04 02
-& C:\port\kit\Prompt.ps1 05 33
+& C:\port\kit\Prompt.ps1 04 01
+& C:\port\kit\Prompt.ps1 05 19
+& C:\port\kit\Prompt.ps1 10a
+& C:\port\kit\Prompt.ps1 11f
 ```
 
-기본 폴더를 바꿨다면 인계장 위치를 -State 옵션으로 지정하고 출력문의 경로도 맞춥니다. 인계장은 750자 이내로 유지합니다. 출력조차 길면 규칙과 현재 단계의 한 항목만 전달합니다.
+- 위 명령들은 서로 다른 시점의 예입니다. STATE.md 첫 줄은 Route Full 또는 Route Upgrade로 유지합니다. 둘째 줄이 Step 04 ID 01이면 04 01만 실행합니다. 04·05 외에는 Step 10a ID - 처럼 ID를 - 로 둡니다. 완료하면 Step DONE ID - 로 적습니다.
+- 각 단계가 끝날 때마다 마지막 결과와 다음 단계·파일 ID·시작 줄을 인계장에 기록합니다. 전체 750자 이내입니다. 자세한 이력은 별도 기록합니다. 코드가 필요하면 & $k Slice 19 -Side host -Start 100처럼 40줄 이내로 읽고 다음 대화에 이어갑니다. 초안은 -Side draft입니다.
+- 중단 후에는 인계장과 git status --short, git log -1 --oneline, 같은 경로의 & $k Verify 결과를 먼저 대조합니다. 이미 적용된 파일은 재적용하지 않습니다. 스테이징된 한 파일은 검토 후 커밋합니다. 기존 병합 초안은 05에서 이어갑니다.
+- Prompt는 단계·ID·경로가 맞지 않으면 중단합니다. 새 ZIP을 받아도 이전 인계장을 복사해 건너뛰지 않습니다. 00에서 새 복구점을 잡고 02에서 SAME을 확인합니다.
 
-## 작업 순서
+## 4. 작업 순서
 
-| 번호 | 작업 |
+| 순서 | 완료 조건 |
 |---|---|
-| [00](steps/00.md) · [01](steps/01.md) · [02](steps/02.md) | 복구점과 백업 → 기준 테스트 → 파일 비교 |
-| [03](steps/03.md) · [04](steps/04.md) | 기능 등록 → 파일 한 개씩 적용. 다른 파일은 [05](steps/05.md)에서 병합 |
-| [06](steps/06.md) · [07](steps/07.md) · [08](steps/08.md) | 컴파일 → 색 공급자 → 분리 창 |
-| [09](steps/09.md) · [10](steps/10.md) · [11](steps/11.md) | 데이터 왕복 → 두 구성 테스트 → 합성 화면 |
-| [12](steps/12.md) · [13](steps/13.md) · [14](steps/14.md) | 성능 → 기본값 확정 → 인수 및 복구 연습 |
+| 00 → 01 → 02 → 03 | 격리 복원, 기존 테스트, Scan 목록, 기능 플래그 |
+| 04 ↔ 05 | Scan의 한 행씩 비교·적용·커밋. 수동 병합은 한 충돌씩 |
+| 06 → 07 → 08 → 09 | 컴파일, 사내 색 공급자와 분리 창, 저장 왕복 |
+| 10 → 10a → 10b → 10c | 기존·개편 빌드와 M7, M8, M9 개별 테스트 |
+| 11 → 11a → 11b → 11c → 11d → 11e → 11f | 격리 실행, 카드, 이동, 검색, 스마트 생성, 규칙, 칸반 |
+| 12 → 13 → 14 | 성능, 사내 기본 설정, 인수와 복구 연습 |
 
-## 자료 구분
+[첫 작업](steps/00.md) · [검증표](tests/CHECKLIST.md) · [프로젝트 색](adapters/PROJECT_COLOR.md) · [분리 창](adapters/PROJECT_DETACHED_VIEW.md)
 
-- `Import.ps1`은 검증, 비교, 한 파일 패치, 3방향 병합 초안과 반영을 지원합니다. 브랜치 생성, 커밋, 네트워크 작업은 없습니다. 사내 저장소의 Git 이력에 공개판 커밋이 없어도 됩니다.
-- `patches`는 파일별 Git diff입니다. `git am`을 쓰지 않습니다. `modules`는 신규 원본, `base`와 `incoming`은 기존 파일의 변경 전후 사본입니다. 같은 파일에 복사와 패치를 중복하지 않습니다. 사내 Cargo.toml은 03에서 별도로 편집합니다.
-- `files/NN.md`는 파일별 확인 사항입니다. `tests/CHECKLIST.md`는 실기 기록표입니다. `baseline`은 과거 합성 측정입니다. `qa`는 제공한 경우에만 포함되는 M6 당시 캡처입니다. **docs/M*.md는 과거 기록**이므로 당시 플래그, 경로, 패치 수, 명령보다 이 안내를 우선합니다.
-- 생성은 공개 저장소의 최신 main에서 `powershell -NoProfile -File packaging\make_catalog_kit.ps1`로 합니다. 소스는 v2.6.0 태그로 고정하고 가이드 커밋은 별도로 기록합니다. 새 출력을 만들 때마다 임시 Git 인덱스에서 35개 패치의 src 트리 일치와 ZIP 재해제 후 해시를 검사합니다.
+## 5. 자료 및 한계
+
+- Full은 루트, Upgrade는 upgrade 폴더의 manifest.json과 patches, base, incoming, modules를 사용합니다. 도구는 현재 파일만 스테이징합니다. 공개 Cargo.toml, Cargo.lock, vendor, 빌드·배포 설정이나 DB를 자동으로 바꾸지 않습니다. 실행 파일이나 의존성 캐시는 별도입니다.
+- 기존 규칙은 수동입니다. 자동 적용을 켜면 새로 작성하거나 내용을 수정한 미완료 메모가 저장 대상으로 감지된 뒤 프로젝트 또는 폴더 보기에서 빈 소속을 채웁니다. 대기열과 최근 50건 이력은 세션 동안 유지됩니다. 실제 데이터에 적용하기 전에 11e를 통과해야 합니다.
+- docs/M7-M9.md는 기능 요약입니다. docs의 과거 이식 지침·버전·파일 개수, baseline, 벤치마크 JSON, 선택적 qa 캡처는 이전 개발 이력입니다. M9의 사내 인수 근거로 대체하지 않습니다.
+- 생성자는 이 가이드가 있는 커밋에서 powershell -NoProfile -File packaging\make_catalog_kit.ps1을 실행합니다. 기본 출력은 target\kit\m9입니다. 두 경로의 패치를 각각 임시 인덱스에 적용한 뒤 목표 src 트리와 비교하고 ZIP 재해제 후 내부 해시를 확인합니다.
