@@ -72,6 +72,9 @@ mod sort;
 #[path = "catalog_style.rs"]
 pub(crate) mod style;
 #[cfg(feature = "catalog-revamp")]
+#[path = "catalog_undo.rs"]
+mod undo;
+#[cfg(feature = "catalog-revamp")]
 #[path = "catalog_visibility.rs"]
 mod visibility;
 
@@ -2916,6 +2919,10 @@ impl App {
                     .on_hover_text("완료 상태")
                     .changed()
                 {
+                    // Undoable from its toast (M5.6).
+                    #[cfg(feature = "catalog-revamp")]
+                    self.revamp_done_recorded(i, day, done);
+                    #[cfg(not(feature = "catalog-revamp"))]
                     self.done_at(i, day, done);
                 }
                 #[cfg(feature = "catalog-revamp")]

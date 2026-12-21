@@ -1431,18 +1431,26 @@ impl App {
         if self.toast_shown.0 != self.toast {
             self.toast_shown = (self.toast.clone(), now);
         }
+        // A toast that can undo what it tells (development views, M5.6)
+        // has a button, stays longer and waits while the pointer is on it.
+        #[cfg(feature = "catalog-revamp")]
+        let button = self.catalog_toast_button();
+        #[cfg(not(feature = "catalog-revamp"))]
+        let button: Option<&str> = None;
+        let life = if button.is_some() { 6.0 } else { 3.2 };
         let age = now - self.toast_shown.1;
-        if age > 3.2 {
+        if age > life {
             self.toast.clear();
             return;
         }
-        let alpha = ((3.2 - age) / 0.4).clamp(0., 1.) as f32;
+        let alpha = ((life - age) / 0.4).clamp(0., 1.) as f32;
         let screen = ctx.screen_rect();
-        egui::Area::new(egui::Id::new("toast"))
+        let mut pressed = false;
+        let area = egui::Area::new(egui::Id::new("toast"))
             .order(egui::Order::Tooltip)
             .fixed_pos(egui::pos2(screen.center().x, screen.bottom() - 28.))
             .pivot(egui::Align2::CENTER_BOTTOM)
-            .interactable(false)
+            .interactable(button.is_some())
             .show(ctx, |ui| {
                 egui::Frame::NONE
                     .fill(Color32::from_rgba_unmultiplied(
@@ -1454,12 +1462,34 @@ impl App {
                     .corner_radius(8.)
                     .inner_margin(egui::Margin::symmetric(14, 8))
                     .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(&self.toast)
-                                .color(Color32::from_white_alpha((255. * alpha) as u8)),
-                        );
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(&self.toast)
+                                    .color(Color32::from_white_alpha((255. * alpha) as u8)),
+                            );
+                            if let Some(name) = button {
+                                ui.add_space(6.);
+                                pressed = ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(name)
+                                                .strong()
+                                                .color(Color32::from_rgb(255, 196, 120)),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .clicked();
+                            }
+                        });
                     });
             });
+        if button.is_some() && area.response.contains_pointer() {
+            self.toast_shown.1 = now - 0.5;
+        }
+        if pressed {
+            #[cfg(feature = "catalog-revamp")]
+            self.catalog_toast_press();
+        }
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
     }
     /// Dialogs that belong to the application rather than to one window.

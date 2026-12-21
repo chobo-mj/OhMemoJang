@@ -15,7 +15,7 @@ pub(super) enum GroupKey {
 /// Sections opened or closed by hand in one view this session. Whether the
 /// completed and wiki sections start open is the view's saved choice
 /// (`NavPrefs::completed`, `NavPrefs::wiki`).
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Options {
     open_status: HashSet<GroupKey>,
     closed_status: HashSet<GroupKey>,
@@ -1208,6 +1208,8 @@ pub(super) struct ViewState {
     pub(super) picker: Option<super::picker::Picker>,
     /// Commands applied so far (each one undoable).
     pub(super) edits: u64,
+    /// The toast a button belongs to, and what it does (M5.6).
+    pub(super) toast_action: Option<(String, super::undo::ToastAction)>,
     #[cfg(test)]
     pub(super) hidden_button: Option<egui::Rect>,
     /// Projections built so far (benchmarks).
@@ -1284,6 +1286,7 @@ impl Default for ViewState {
             arranging: None,
             picker: None,
             edits: 0,
+            toast_action: None,
             #[cfg(test)]
             hidden_button: None,
             #[cfg(test)]

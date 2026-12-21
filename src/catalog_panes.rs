@@ -1594,9 +1594,18 @@ impl App {
             self.toast = "프로젝트가 바뀌어 상태를 바꾸지 않았습니다".into();
             return;
         }
-        self.catalog.nav.set_status(project, status);
+        let old = self.catalog.nav.set_status(project, status);
         let name = self.data.projects[project].clone();
         self.toast = format!("‘{name}’ 프로젝트 상태 · {}", status.title());
+        if old != status {
+            // Taken back from the toast (M5.6).
+            self.revamp_offer(super::undo::ToastAction::View(Box::new(
+                super::undo::ViewUndo::Status {
+                    project,
+                    status: old,
+                },
+            )));
+        }
         self.saving.request();
     }
 

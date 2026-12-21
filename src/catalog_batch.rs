@@ -42,6 +42,9 @@ pub(super) enum Edit {
     /// Suggestions applied (M5-3): both axes of every memo, one undo.
     #[cfg(feature = "catalog-revamp")]
     Classify(Vec<super::rules::Classify>),
+    /// Memos completed or not (M5.6): (memo, before, after).
+    #[cfg(feature = "catalog-revamp")]
+    Complete(Vec<(usize, super::undo::DoneState, super::undo::DoneState)>),
 }
 
 /// What a folder deletion changed, to take it back.
@@ -231,6 +234,12 @@ impl App {
             self.toast = "메모 상태가 바뀌었습니다. 대상을 다시 선택하세요".into();
             return;
         }
+        // Undoable in the development views (M5.6).
+        #[cfg(feature = "catalog-revamp")]
+        let before: Vec<_> = ids
+            .iter()
+            .map(|&id| super::undo::done_state(&self.data.notes[id]))
+            .collect();
         let now = Local::now();
         for &id in ids {
             if let Some(day) = self.completion_day(id, self.data.notes[id].date) {
@@ -244,6 +253,20 @@ impl App {
             ids.len(),
             if value { "완료" } else { "미완료" }
         );
+        #[cfg(feature = "catalog-revamp")]
+        {
+            let changes: Vec<_> = ids
+                .iter()
+                .zip(before)
+                .filter_map(|(&id, old)| {
+                    let new = super::undo::done_state(&self.data.notes[id]);
+                    (old != new).then_some((id, old, new))
+                })
+                .collect();
+            if !changes.is_empty() {
+                self.revamp_record(Edit::Complete(changes));
+            }
+        }
         self.catalog_changed();
     }
 
@@ -421,6 +444,8 @@ impl App {
             #[cfg(feature = "catalog-revamp")]
             {
                 self.catalog.revamp.edits = self.catalog.revamp.edits.wrapping_add(1);
+                // Its toast takes it back too (M5.6).
+                self.revamp_offer(super::undo::ToastAction::Undo);
             }
             self.catalog.undo.push(edit);
             if self.catalog.undo.len() > 30 {
@@ -438,6 +463,12 @@ impl App {
         };
         if let Some(edit) = edit {
             if self.catalog_apply_edit(&edit, forward) {
+                #[cfg(feature = "catalog-revamp")]
+                self.revamp_offer(if forward {
+                    super::undo::ToastAction::Undo
+                } else {
+                    super::undo::ToastAction::Redo
+                });
                 if forward {
                     self.catalog.undo.push(edit);
                 } else {
@@ -616,6 +647,34 @@ impl App {
                 };
                 self.catalog_changed();
                 return true;
+            }
+            #[cfg(feature = "catalog-revamp")]
+            Edit::Complete(changes) => {
+                if changes.is_empty()
+                    || !changes.iter().all(|(id, old, new)| {
+                        self.data.notes.get(*id).is_some_and(|n| {
+                            !n.purged
+                                && super::undo::done_state(n) == *endpoints(forward, old, new).0
+                        })
+                    })
+                {
+                    return false;
+                }
+                for (id, old, new) in changes {
+                    let (done, completed, days) = endpoints(forward, old, new).1.clone();
+                    let note = &mut self.data.notes[*id];
+                    note.done = done;
+                    note.completed = completed;
+                    note.occurrence_completed = days;
+                }
+                (
+                    changes.len(),
+                    if forward {
+                        "완료 상태 변경"
+                    } else {
+                        "완료 상태 되돌림"
+                    },
+                )
             }
             #[cfg(feature = "catalog-revamp")]
             Edit::NoteColors(changes) => {

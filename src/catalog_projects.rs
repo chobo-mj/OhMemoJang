@@ -701,6 +701,10 @@ impl App {
                     .on_hover_text("메모 완료 상태")
                     .changed()
                 {
+                    // Undoable from its toast (M5.6).
+                    #[cfg(feature = "catalog-revamp")]
+                    self.revamp_done_recorded(id, None, done);
+                    #[cfg(not(feature = "catalog-revamp"))]
                     self.done_at(id, None, done);
                 }
                 let counter_width = if progress.is_some() { 48. } else { 0. };

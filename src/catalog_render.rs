@@ -1705,8 +1705,10 @@ impl App {
         let tab = self.catalog.tab.min(1);
         match change {
             NavAct::Builtin(k) => {
+                let undo = self.revamp_preset_undo();
                 apply_builtin(k, self.revamp_nav_mut());
                 self.toast = format!("보기 프리셋 ‘{}’ 적용", BUILTIN[k.min(4)].0);
+                self.revamp_offer(undo);
             }
             NavAct::Preset(at) => {
                 let Some(preset) = self
@@ -1719,6 +1721,7 @@ impl App {
                 else {
                     return;
                 };
+                let undo = self.revamp_preset_undo();
                 preset.apply(self.revamp_nav_mut());
                 if let Some(density) = preset
                     .density
@@ -1729,6 +1732,7 @@ impl App {
                     self.catalog.set_view_style(tab, view);
                 }
                 self.toast = format!("보기 프리셋 ‘{}’ 적용", preset.name);
+                self.revamp_offer(undo);
             }
             NavAct::SavePreset => {
                 let name = self.catalog.revamp.preset_name.trim().to_string();
@@ -1867,8 +1871,8 @@ impl App {
                     self.revamp_toggle_favorite(key);
                 }
             }
-            Tool::ExpandAll => self.revamp_expand_all(true),
-            Tool::CollapseAll => self.revamp_expand_all(false),
+            Tool::ExpandAll => self.revamp_expand_all_undoable(true),
+            Tool::CollapseAll => self.revamp_expand_all_undoable(false),
             Tool::Completed | Tool::Wiki => {
                 let bucket = if tool == Tool::Completed {
                     super::index::Bucket::Completed

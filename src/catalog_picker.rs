@@ -397,8 +397,13 @@ impl App {
         moved
     }
 
-    /// Replace the toast a command just showed, keeping what it offers.
+    /// Replace the toast a command just showed, keeping its button.
     pub(super) fn revamp_retoast(&mut self, text: String) {
+        if let Some((key, _)) = self.catalog.revamp.toast_action.as_mut() {
+            if *key == self.toast {
+                key.clone_from(&text);
+            }
+        }
         self.toast = text;
     }
 
