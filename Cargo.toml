@@ -1,10 +1,11 @@
 [package]
 name = "ohmemojang"
-version = "2.5.0"
+version = "2.6.0"
 edition = "2021"
 
 [features]
-# Opt-in development build; keep the shipping catalog unchanged.
+# Use --no-default-features to check the legacy views.
+default = ["catalog-revamp"]
 catalog-revamp = []
 
 [dependencies]
