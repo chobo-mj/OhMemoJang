@@ -314,6 +314,8 @@ impl App {
         let tab = PROJECT_TAB;
         let nav = inputs.nav;
         let query = inputs.query;
+        // Hangul initials find names too (M5.6).
+        let pattern = super::picker::Pattern::new(query);
         let rows = inputs.settings.rows();
         let filters = nav.period != 0 || nav.kind != 0 || nav.schedule != 0 || nav.starred;
         let open: HashSet<usize> = self.studio.windows.keys().copied().collect();
@@ -353,8 +355,9 @@ impl App {
             let ids = members.remove(&p).unwrap_or_default();
             // The search as in the tree: the project by its name, else by
             // the titles of its memos (then only those are listed).
-            let name_hit = query.is_empty() || self.data.projects[p].to_lowercase().contains(query);
-            let title_hit = |id: usize| self.data.notes[id].title.to_lowercase().contains(query);
+            let name_hit =
+                query.is_empty() || pattern.matches(&self.data.projects[p].to_lowercase());
+            let title_hit = |id: usize| pattern.matches(&self.data.notes[id].title.to_lowercase());
             if !name_hit && !ids.iter().any(|&id| title_hit(id)) {
                 continue;
             }
@@ -689,6 +692,18 @@ impl App {
         ui.horizontal(|ui| {
             if searching && icons::icon_button(ui, Icon::Close, "검색 지우기").clicked() {
                 self.catalog.revamp.query[PROJECT_TAB].clear();
+            }
+            // Bodies are searched by the app's search (M5.6).
+            let query = self.catalog.revamp.query[PROJECT_TAB].trim().to_string();
+            if searching
+                && icons::icon_button(
+                    ui,
+                    Icon::Search,
+                    &format!("본문까지 찾기 — 전체 검색에서 ‘{query}’"),
+                )
+                .clicked()
+            {
+                self.revamp_search_bodies(&query);
             }
             if icons::icon_button(
                 ui,

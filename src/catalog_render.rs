@@ -1210,10 +1210,64 @@ impl App {
             ("catalog_view_search", self.catalog.tab),
             hint,
             width,
-        );
+        )
+        .on_hover_text("제목·그룹 이름에서 찾습니다 · 초성(ㄱㄱ)도 됩니다 · 단축키 /");
         if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             edits.query.clear();
         }
+    }
+
+    /// The search field's ID in a view.
+    pub(super) fn revamp_search_id(tab: usize) -> egui::Id {
+        egui::Id::new(("search_field", ("catalog_view_search", tab)))
+    }
+
+    /// `/` on the list (or with nothing focused) goes to the search field
+    /// (M5.6); a narrow window opens its search row for it.
+    pub(super) fn revamp_search_key(&mut self, ui: &egui::Ui) {
+        let ctx = ui.ctx();
+        if self.catalog_modal_open()
+            || ctx.memory(|m| m.any_popup_open())
+            || !ctx
+                .memory(|m| m.focused())
+                .is_none_or(|id| id == catalog_list_focus())
+            || !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Slash))
+        {
+            return;
+        }
+        // The typed slash belongs to the key, not to the field.
+        ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
+        if ui.available_width() < 560. {
+            self.catalog.revamp.search_open = true;
+        }
+        ctx.memory_mut(|m| m.request_focus(Self::revamp_search_id(self.catalog.tab)));
+    }
+
+    /// The search found no title or group name: the body search of the
+    /// whole app is one click away (it reads bodies, locked ones excepted).
+    pub(super) fn revamp_body_search_hint(&mut self, ui: &mut egui::Ui, query: &str) {
+        ui.horizontal(|ui| {
+            ui::hint(
+                ui,
+                format!("‘{query}’ — 제목·그룹 이름에 없습니다. 본문까지 찾으려면"),
+            );
+            if icons::small_icon(
+                ui,
+                Icon::Search,
+                &format!("본문까지 찾기 — 전체 검색에서 ‘{query}’"),
+            )
+            .clicked()
+            {
+                self.revamp_search_bodies(query);
+            }
+        });
+    }
+
+    /// Hand the search to the app's search, which reads bodies too.
+    pub(super) fn revamp_search_bodies(&mut self, query: &str) {
+        self.search = query.to_string();
+        self.extra.search_mode = true;
+        self.page = 0;
     }
 
     fn revamp_tool_inline(&self, ui: &mut egui::Ui, spec: &Spec, edits: &mut Edits) -> Option<Act> {

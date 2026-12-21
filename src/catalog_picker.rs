@@ -632,8 +632,9 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::super::appearance::tests::app;
-    use super::super::panes::tests::{button, click, key, memo_state, run, text_at};
+    use super::super::appearance::tests::{app, texts};
+    use super::super::nav::{Smart, LAYOUT_CARDS, LAYOUT_THREE};
+    use super::super::panes::tests::{button, click, key, memo_state, run, text_at, today};
     use super::super::query::{Combine, Condition, QueryDef};
     use super::super::rules::{RuleDef, Target};
     use super::*;
@@ -931,5 +932,115 @@ mod tests {
         assert!(!app.revamp_move_apply(&[3], &entry));
         assert_eq!(app.catalog.undo.len(), undo);
         assert!(app.toast.contains("이미"));
+    }
+
+    #[test]
+    fn s01_initials_find_titles_groups_and_cards() {
+        let mut app = app();
+        app.data.notes[3].title = "고객 인터뷰".into();
+        app.catalog.revamp.query[FOLDER_TAB] = "ㄱㄱ".into();
+        let (_, p) = app.revamp_projection(today());
+        assert_eq!(p.order, [3], "ㄱㄱ: 고객 인터뷰 only");
+        assert_eq!(p.search_hits, 1);
+        // A project by its initials, in the tree and as a card.
+        app.catalog.tab = PROJECT_TAB;
+        app.catalog.revamp.query[PROJECT_TAB] = "ㅂㅌ".into();
+        let (_, p) = app.revamp_projection(today());
+        assert_eq!(p.search_hits, 1, "베타 by name");
+        assert!(p.order.contains(&2), "베타's memo shows");
+        app.catalog.nav.views[PROJECT_TAB].layout = LAYOUT_CARDS;
+        let grid = app.revamp_card_grid(today());
+        let shown: Vec<usize> = grid.shown().map(|c| c.project).collect();
+        assert_eq!(shown, [1]);
+        // Nothing found: no hits.
+        app.catalog.nav.views[PROJECT_TAB].layout = super::super::nav::LAYOUT_TWO;
+        app.catalog.revamp.query[PROJECT_TAB] = "없는 말".into();
+        assert_eq!(app.revamp_projection(today()).1.search_hits, 0);
+    }
+
+    #[test]
+    fn s02_slash_goes_to_the_search_and_is_not_typed() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        run(&mut app, &ctx, 1200., vec![]);
+        let out = run(&mut app, &ctx, 1200., vec![]);
+        click(&mut app, &ctx, 1200., text_at(&out, "메모 5"));
+        let mut slash = key(egui::Key::Slash);
+        slash.push(egui::Event::Text("/".into()));
+        run(&mut app, &ctx, 1200., slash);
+        run(&mut app, &ctx, 1200., vec![]);
+        assert!(ctx.memory(|m| m.has_focus(App::revamp_search_id(FOLDER_TAB))));
+        assert!(
+            app.catalog.revamp.query[FOLDER_TAB].is_empty(),
+            "no slash typed"
+        );
+        run(&mut app, &ctx, 1200., text("ㄱ"));
+        assert_eq!(app.catalog.revamp.query[FOLDER_TAB], "ㄱ");
+        // A narrow window opens its search row for it.
+        let mut app = super::super::appearance::tests::app();
+        let ctx = egui::Context::default();
+        run(&mut app, &ctx, 420., vec![]);
+        let mut slash = key(egui::Key::Slash);
+        slash.push(egui::Event::Text("/".into()));
+        run(&mut app, &ctx, 420., slash);
+        run(&mut app, &ctx, 420., vec![]);
+        assert!(app.catalog.revamp.search_open);
+        assert!(ctx.memory(|m| m.has_focus(App::revamp_search_id(FOLDER_TAB))));
+    }
+
+    #[test]
+    fn s03_nothing_found_by_title_offers_the_body_search() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.catalog.revamp.query[FOLDER_TAB] = "본문에만".into();
+        run(&mut app, &ctx, 1200., vec![]);
+        let out = run(&mut app, &ctx, 1200., vec![]);
+        let at = button(&out, "본문까지 찾기 — 전체 검색에서 ‘본문에만’").center();
+        click(&mut app, &ctx, 1200., at);
+        assert_eq!(app.search, "본문에만");
+        assert!(app.extra.search_mode);
+        assert_eq!(app.page, 0, "the app's search results");
+        // Found by title: no offer.
+        app.page = 4;
+        app.catalog.revamp.query[FOLDER_TAB] = "메모 1".into();
+        run(&mut app, &ctx, 1200., vec![]);
+        let out = run(&mut app, &ctx, 1200., vec![]);
+        assert!(!super::super::panes::tests::named(&out)
+            .iter()
+            .any(|(_, l, _)| l.starts_with("본문까지 찾기")));
+    }
+
+    #[test]
+    fn s04_memos_away_from_their_group_say_where_they_belong() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.data.notes[2].starred = true;
+        app.data.notes[5].starred = true;
+        app.catalog.nav.views[FOLDER_TAB].layout = LAYOUT_THREE;
+        app.catalog.revamp.smart[FOLDER_TAB] = Some(Smart::Starred);
+        run(&mut app, &ctx, 1200., vec![]);
+        let out = run(&mut app, &ctx, 1200., vec![]);
+        let shown: Vec<String> = texts(&out).into_iter().map(|(t, _)| t).collect();
+        assert!(shown.iter().any(|t| t == "B1 · 12.20"), "{shown:?}");
+        assert!(shown.iter().any(|t| t == "미분류 · 12.20"), "{shown:?}");
+        // A group's own list does not repeat its name.
+        app.catalog.revamp.smart[FOLDER_TAB] = None;
+        app.catalog.folder_selected = Some(2);
+        run(&mut app, &ctx, 1200., vec![]);
+        let out = run(&mut app, &ctx, 1200., vec![]);
+        let shown: Vec<String> = texts(&out).into_iter().map(|(t, _)| t).collect();
+        assert!(!shown.iter().any(|t| t.starts_with("B1 · ")), "{shown:?}");
+        // The project view: the project folder's own name.
+        app.catalog.tab = PROJECT_TAB;
+        app.data.notes[1].starred = true;
+        app.catalog.nav.views[PROJECT_TAB].layout = LAYOUT_THREE;
+        app.catalog.revamp.smart[PROJECT_TAB] = Some(Smart::Starred);
+        run(&mut app, &ctx, 1200., vec![]);
+        let out = run(&mut app, &ctx, 1200., vec![]);
+        let shown: Vec<String> = texts(&out).into_iter().map(|(t, _)| t).collect();
+        assert!(shown.iter().any(|t| t == "알파 하위"), "{shown:?}");
+        assert!(shown.iter().any(|t| t == "베타"), "{shown:?}");
     }
 }

@@ -708,6 +708,20 @@ impl App {
                     self.done_at(id, None, done);
                 }
                 let counter_width = if progress.is_some() { 48. } else { 0. };
+                // Listed away from its group: where it belongs (M5.6).
+                #[cfg(feature = "catalog-revamp")]
+                let origin = self.catalog.revamp.row_origin.then(|| {
+                    let (short, path) = self.revamp_memo_origin(id);
+                    let galley =
+                        ui.painter()
+                            .layout_no_wrap(short, egui::FontId::proportional(11.5), MUTED);
+                    (galley, path)
+                });
+                #[cfg(feature = "catalog-revamp")]
+                let counter_width = counter_width
+                    + origin
+                        .as_ref()
+                        .map_or(0., |(galley, _)| galley.size().x + 10.);
                 // The whole row answers clicks; the title starts at its left
                 // (a sized label would center a short title).
                 #[cfg(feature = "catalog-revamp")]
@@ -752,6 +766,19 @@ impl App {
                         Stroke::new(1.0_f32, ui::t(ui).line),
                         egui::StrokeKind::Inside,
                     );
+                }
+                #[cfg(feature = "catalog-revamp")]
+                if let Some((galley, path)) = origin {
+                    let (rect, place) = ui.allocate_exact_size(
+                        Vec2::new(galley.size().x + 4., height),
+                        Sense::hover(),
+                    );
+                    ui.painter().galley(
+                        egui::pos2(rect.left() + 2., rect.center().y - galley.size().y / 2.),
+                        galley,
+                        MUTED,
+                    );
+                    place.on_hover_text(format!("소속: {path}"));
                 }
                 if let Some((checked, total)) = progress {
                     ui.label(

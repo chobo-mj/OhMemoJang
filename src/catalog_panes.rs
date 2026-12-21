@@ -506,6 +506,37 @@ impl App {
         }
     }
 
+    /// Where a memo belongs in the view (M5.6): its group's own name, cut
+    /// short, and the whole path.
+    pub(super) fn revamp_memo_origin(&self, id: usize) -> (String, String) {
+        let path = if self.revamp_tab() == FOLDER_TAB {
+            match self
+                .catalog
+                .assignments
+                .get(&id)
+                .copied()
+                .filter(|&f| self.catalog.folders.get(f).is_some_and(|x| !x.deleted))
+            {
+                Some(f) => self.catalog_folder_path(f),
+                None => "미분류".to_string(),
+            }
+        } else {
+            let place = self.project_note_location(id);
+            match (place.project, place.folder) {
+                (_, Some(f)) => self.revamp_path(Location::Project(ProjectBranch::Folder(f))),
+                (Some(p), None) => self.data.projects.get(p).cloned().unwrap_or_default(),
+                (None, _) => "미분류".to_string(),
+            }
+        };
+        let leaf = path.rsplit(" / ").next().unwrap_or(&path);
+        let short = if leaf.chars().count() > 14 {
+            format!("{}…", leaf.chars().take(13).collect::<String>())
+        } else {
+            leaf.to_string()
+        };
+        (short, path)
+    }
+
     /// "A / B / C" of a group.
     pub(super) fn revamp_path(&self, node: Location) -> String {
         match node {

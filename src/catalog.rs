@@ -2889,6 +2889,21 @@ impl App {
             .date
             .map(|d| d.format("%m.%d").to_string())
             .unwrap_or_default();
+        // Listed away from its group: where it belongs, then the date (M5.6).
+        #[cfg(feature = "catalog-revamp")]
+        let (meta, origin) = if self.catalog.revamp.row_origin {
+            let (short, path) = self.revamp_memo_origin(i);
+            (
+                if meta.is_empty() {
+                    short
+                } else {
+                    format!("{short} · {meta}")
+                },
+                Some(path),
+            )
+        } else {
+            (meta, None)
+        };
         let color = n.color;
         // A memo without a title says so instead of leaving a blank row.
         #[cfg(feature = "catalog-revamp")]
@@ -2941,6 +2956,11 @@ impl App {
                 )
             })
             .inner;
+        #[cfg(feature = "catalog-revamp")]
+        let r = match origin {
+            Some(path) => r.on_hover_text(format!("소속: {path}")),
+            None => r,
+        };
         self.catalog_note_response(ui, &r, i, self.data.notes[i].date, false);
         if self.catalog.folder_manual {
             self.catalog_order_drop(

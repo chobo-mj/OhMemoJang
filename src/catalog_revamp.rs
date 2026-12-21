@@ -249,6 +249,9 @@ pub(super) struct Projection {
     pub(super) sections_end: usize,
     /// Folders shown in the tree.
     pub(super) shown_folders: usize,
+    /// With a search: memo titles and group names it found in the view
+    /// (none: offer the body search, M5.6).
+    pub(super) search_hits: usize,
 }
 
 struct Builder<'a> {
@@ -406,6 +409,8 @@ impl<'a> Builder<'a> {
         self.pass = vec![!filters; notes.len()];
         self.hit = vec![query.is_empty(); notes.len()];
         self.ordered = vec![false; notes.len()];
+        // Hangul initials find names too (ㄱㄱ: 고객, M5.6).
+        let pattern = super::picker::Pattern::new(query);
         for (&node, members) in &self.index.groups {
             if !self.of_axis(node) {
                 continue;
@@ -417,7 +422,8 @@ impl<'a> Builder<'a> {
                         self.pass[id] = self.nav.passes(note, self.today, self.is_open_window(id));
                     }
                     if !query.is_empty() {
-                        self.hit[id] = note.title.to_lowercase().contains(query);
+                        self.hit[id] = pattern.matches(&note.title.to_lowercase());
+                        self.p.search_hits += usize::from(self.hit[id]);
                     }
                 }
             }
@@ -434,11 +440,12 @@ impl<'a> Builder<'a> {
             // Every group of the view, also empty ones without children.
             let mut stack = roots.clone();
             while let Some(node) = stack.pop() {
-                if self.name(node).to_lowercase().contains(query) {
+                if pattern.matches(&self.name(node).to_lowercase()) {
                     self.name_hit.insert(node);
                 }
                 stack.extend_from_slice(self.children(node));
             }
+            self.p.search_hits += self.name_hit.len();
             let within = self.nav.search_scope;
             if let Some(node) = self.scope_node().filter(|n| within > 0 && !n.unfiled()) {
                 let mut set = HashSet::from([node]);
@@ -1210,6 +1217,9 @@ pub(super) struct ViewState {
     pub(super) edits: u64,
     /// The toast a button belongs to, and what it does (M5.6).
     pub(super) toast_action: Option<(String, super::undo::ToastAction)>,
+    /// The memo row being drawn is listed away from its group: it tells
+    /// where it belongs (M5.6).
+    pub(super) row_origin: bool,
     #[cfg(test)]
     pub(super) hidden_button: Option<egui::Rect>,
     /// Projections built so far (benchmarks).
@@ -1287,6 +1297,7 @@ impl Default for ViewState {
             picker: None,
             edits: 0,
             toast_action: None,
+            row_origin: false,
             #[cfg(test)]
             hidden_button: None,
             #[cfg(test)]
@@ -1724,6 +1735,7 @@ impl App {
         let before = self.revamp_nav_live(tab);
         let old_nav = self.catalog.nav.views[tab].clone();
         let previous_folder = self.catalog.folder_selected;
+        self.revamp_search_key(ui);
         self.revamp_toolbar(ui);
         self.revamp_summary_bar(ui);
         if previous_folder != self.catalog.folder_selected {
@@ -1765,6 +1777,10 @@ impl App {
                     index.invalid_references
                 ),
             );
+        }
+        let query = self.catalog.revamp.query[tab].trim().to_string();
+        if !query.is_empty() && projection.search_hits == 0 && !self.revamp_cards_shown() {
+            self.revamp_body_search_hint(ui, &query);
         }
         self.revamp_panes(ui, &projection);
         if folder_view {
@@ -1821,6 +1837,9 @@ impl App {
     ) {
         let look = self.catalog.revamp.look.clone();
         let row_height = look.row;
+        // Memos listed away from their group say where they belong (M5.6):
+        // the sections' rows, and a smart scope's list.
+        let mixed_list = id == "list" && !matches!(self.revamp_scope(), Scope::Group(_));
         ui.scope(|ui| {
             // show_rows steps by row height plus item spacing: the gap.
             ui.spacing_mut().item_spacing.y = look.gap;
@@ -1841,7 +1860,12 @@ impl App {
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
                             ui.set_height(row_height);
-                            self.revamp_row(ui, *row, row_height, first + at >= own)
+                            let origin = if id == "list" {
+                                mixed_list
+                            } else {
+                                first + at < own
+                            };
+                            self.revamp_row(ui, *row, row_height, first + at >= own, origin)
                         },
                     );
                     if look.view.dividers
@@ -1868,13 +1892,14 @@ impl App {
         (depth as f32 * self.catalog.revamp.look.indent).min(ui.available_width() * 0.5)
     }
 
-    fn revamp_row(&mut self, ui: &mut egui::Ui, row: Row, height: f32, own: bool) {
+    fn revamp_row(&mut self, ui: &mut egui::Ui, row: Row, height: f32, own: bool, origin: bool) {
         let tab = self.catalog.tab.min(1);
         match row {
             Row::Branch(Location::Project(branch), depth, stats) => {
                 self.project_tree_branch(ui, branch, depth, stats);
             }
             Row::Memo(id, depth, pinned) if tab == PROJECT_TAB => {
+                self.catalog.revamp.row_origin = origin;
                 let rect = ui
                     .horizontal(|ui| {
                         ui.add_space(self.revamp_indent(ui, depth));
@@ -1885,6 +1910,7 @@ impl App {
                     })
                     .response
                     .rect;
+                self.catalog.revamp.row_origin = false;
                 if let Some(scope) = self.revamp_row_arrange(id, own) {
                     self.revamp_arrange_drop(ui, rect, scope, id);
                 }
@@ -1978,6 +2004,7 @@ impl App {
                 }
             }
             Row::Memo(id, depth, pinned) => {
+                self.catalog.revamp.row_origin = origin;
                 let rect = ui
                     .push_id(("memo", id), |ui| {
                         ui.horizontal(|ui| {
@@ -1991,6 +2018,7 @@ impl App {
                         .rect
                     })
                     .inner;
+                self.catalog.revamp.row_origin = false;
                 if let Some(scope) = self.revamp_row_arrange(id, own) {
                     self.revamp_arrange_drop(ui, rect, scope, id);
                 }

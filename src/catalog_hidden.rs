@@ -83,7 +83,8 @@ pub(super) fn dialog_rows(
 /// Same names for the same ID; different folders with one name differ by path.
 pub(super) fn matches(row: &DialogRow, query: &str) -> bool {
     let query = query.trim().to_lowercase();
-    query.is_empty() || row.path.to_lowercase().contains(&query)
+    // Hangul initials find names too (M5.6).
+    query.is_empty() || super::picker::Pattern::new(&query).matches(&row.path.to_lowercase())
 }
 
 fn apply_marks(explicit: &BTreeSet<usize>, changes: &[Change]) -> BTreeSet<usize> {
