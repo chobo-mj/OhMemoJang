@@ -1,5 +1,9 @@
 # OhMemoJang — 프로젝트·폴더 보기 개편 PLAN
 
+**v2.6.0 배포 완료** · [검증 결과와 남은 실기 항목](RELEASE_2.6.0.md) · [사내 이식 순서](kit/README_IMPORT.md)
+
+아래는 최초 계획과 M6 당시의 진행 기록입니다. 공개판 기본 기능과 이식 절차는 위 두 문서를 따릅니다.
+
 작성: 2026-12-20 · 설계 상태: 구현 전 · 기준: main / v2.5.0 / bba05ca6f38d1986401cedc4de0f785b1476fd04
 관련: [ARCHITECTURE.md](ARCHITECTURE.md) · [SPEC.md](SPEC.md)
 

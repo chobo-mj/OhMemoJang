@@ -82,7 +82,12 @@ foreach ($file in (Invoke-Git ls-files -- docs/catalog-revamp)) {
     $destination = if ($relative.StartsWith('kit/')) { $relative.Substring(4) } else { "docs/$relative" }
     $to = Join-Path $stage $destination
     New-Item -ItemType Directory -Force -Path (Split-Path $to) | Out-Null
-    Copy-Item -LiteralPath $file -Destination $to
+    if ($relative -in 'PLAN.md','RELEASE_2.6.0.md') {
+        $body = [IO.File]::ReadAllText((Join-Path $root $file), $utf8)
+        [IO.File]::WriteAllText($to, $body.Replace('(kit/README_IMPORT.md)','(../README_IMPORT.md)'), $utf8)
+    } else {
+        Copy-Item -LiteralPath $file -Destination $to
+    }
 }
 foreach ($item in $files) {
     $card = "$stage\files\$($item.id).md"
