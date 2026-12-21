@@ -2522,4 +2522,70 @@ mod tests {
         );
         assert!(!app.catalog.selection.active, "the More command ran");
     }
+
+    fn click_at(app: &mut App, ctx: &egui::Context, width: f32, at: egui::Pos2) {
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(
+            app,
+            ctx,
+            width,
+            vec![egui::Event::PointerMoved(at), press(true)],
+        );
+        run(app, ctx, width, vec![press(false)]);
+        run(app, ctx, width, Vec::new());
+    }
+
+    #[test]
+    fn m56_filters_in_use_show_as_chips_whose_x_turns_one_off() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = app();
+        let chips = |out: &egui::FullOutput| -> Vec<String> {
+            nodes(out, Role::Button)
+                .into_values()
+                .map(|n| n.label)
+                .filter(|l| l.starts_with("필터 끄기") || l.starts_with("필터 모두 끄기"))
+                .collect()
+        };
+        let out = settle(&mut app, &ctx, 1200.);
+        assert!(chips(&out).is_empty(), "no filter, no chip");
+        // Two filters: their names are text, each ✕ an icon with a name
+        // (no text button: SPEC 3.5).
+        app.catalog.nav.views[FOLDER_TAB].starred = true;
+        app.catalog.nav.views[FOLDER_TAB].schedule = 3;
+        let out = settle(&mut app, &ctx, 1200.);
+        let buttons = icon_only(&out);
+        let starred = by_label(&buttons, "필터 끄기 — 중요만").rect;
+        by_label(&buttons, "필터 끄기 — 기한 초과");
+        for name in ["중요만", "기한 초과"] {
+            assert!(texts(&out).iter().any(|(t, _)| t == name), "{name}");
+        }
+        click_at(&mut app, &ctx, 1200., starred.center());
+        let nav = &app.catalog.nav.views[FOLDER_TAB];
+        assert!(!nav.starred, "that filter is off");
+        assert_eq!(nav.schedule, 3, "the other stays");
+        // Three panes show them above the list.
+        app.catalog.nav.views[FOLDER_TAB].layout = super::super::nav::LAYOUT_THREE;
+        let out = settle(&mut app, &ctx, 1200.);
+        assert_eq!(chips(&out), ["필터 끄기 — 기한 초과"]);
+        // Too little room: one chip for all, whose ✕ clears them.
+        app.catalog.nav.views[FOLDER_TAB].layout = super::super::nav::LAYOUT_TWO;
+        app.catalog.nav.views[FOLDER_TAB].starred = true;
+        let out = settle(&mut app, &ctx, 300.);
+        assert_eq!(chips(&out), ["필터 모두 끄기 — 기한 초과 · 중요만"]);
+        let all = by_label(&nodes(&out, Role::Button), "필터 모두 끄기").rect;
+        click_at(&mut app, &ctx, 300., all.center());
+        assert!(!app.catalog.nav.views[FOLDER_TAB].filtering());
+        // The cards narrowed by a filter say so too.
+        app.catalog.tab = PROJECT_TAB;
+        app.catalog.nav.views[PROJECT_TAB].layout = super::super::nav::LAYOUT_CARDS;
+        app.catalog.nav.views[PROJECT_TAB].starred = true;
+        let out = settle(&mut app, &ctx, 1200.);
+        by_label(&icon_only(&out), "필터 끄기 — 중요만");
+    }
 }

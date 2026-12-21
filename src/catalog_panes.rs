@@ -11,6 +11,7 @@
 //! view remembers between runs.
 use super::index::{Bucket, Index, Location};
 use super::nav::{self, NodeKey, ProjectStatus, Smart};
+use super::render::NavAct;
 use super::revamp::{GroupKey, MineCount, Projection, Row, Scope, ScrollTo, Section};
 use super::visibility::Topology;
 use super::*;
@@ -25,6 +26,17 @@ pub(super) const PREVIEW_MIN: f32 = 260.;
 pub(super) const GAP: f32 = 8.;
 /// The path line above a list.
 pub(super) const HEADER: f32 = 24.;
+
+/// A chip of a header line for a filter in use (M5.6): its name, its ✕
+/// button's name, and the change the ✕ makes.
+pub(super) struct Chip {
+    pub text: String,
+    pub tip: String,
+    pub change: NavAct,
+}
+
+/// What a chip adds to its name's width: padding, the ✕ and the gaps.
+const CHIP_EXTRA: f32 = 34.;
 /// The folder tree and the unfiled memos keep at least this height.
 const SHELF_MIN: f32 = 60.;
 const FOLDER_SHARE: f32 = 0.42;
@@ -588,7 +600,14 @@ impl App {
             .filter(|(_, p)| *p != super::sort::SortPolicy::View);
         let icons_width =
             24. * (usize::from(real) + usize::from(peek) + usize::from(own_sort.is_some())) as f32;
-        let right = Rect::from_min_max(pos2(rect.right() - icons_width, rect.top()), rect.max);
+        // The filters in use, before the icons (M5.6): never more than
+        // about half the line, the path keeps the rest.
+        let (chips, chips_width) =
+            self.revamp_chip_plan(ui, (rect.width() * 0.5 - icons_width).max(0.));
+        let right = Rect::from_min_max(
+            pos2(rect.right() - icons_width - chips_width, rect.top()),
+            rect.max,
+        );
         let mut tools = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(right)
@@ -626,6 +645,7 @@ impl App {
         {
             self.catalog.revamp.peek = true;
         }
+        let chip = Self::revamp_draw_chips(&mut tools, &chips);
         let left = Rect::from_min_max(rect.min, pos2(right.left() - 4., rect.bottom()));
         let mut crumbs = ui.new_child(
             egui::UiBuilder::new()
@@ -709,6 +729,120 @@ impl App {
         if let (Some(a), Scope::Group(node)) = (act, scope) {
             self.revamp_group_act(ui.ctx(), node, a);
         }
+        if let Some(change) = chip {
+            self.revamp_nav_act(change);
+        }
+    }
+
+    /// The filters in use, by name, with the change that turns each off.
+    pub(super) fn revamp_active_filters(&self) -> Vec<(String, NavAct)> {
+        use super::nav::{KINDS, PERIODS, SCHEDULES, STATUS_FILTERS};
+        let nav = self.catalog.nav.views[self.revamp_tab()].sanitized();
+        let mut out = Vec::new();
+        if nav.status != 0 {
+            out.push((
+                STATUS_FILTERS[nav.status as usize].to_string(),
+                NavAct::Status(0),
+            ));
+        }
+        if nav.period != 0 {
+            out.push((PERIODS[nav.period as usize].to_string(), NavAct::Period(0)));
+        }
+        if nav.kind != 0 {
+            out.push((KINDS[nav.kind as usize].to_string(), NavAct::Kind(0)));
+        }
+        if nav.schedule != 0 {
+            out.push((
+                SCHEDULES[nav.schedule as usize].to_string(),
+                NavAct::Schedule(0),
+            ));
+        }
+        if nav.starred {
+            out.push(("중요만".to_string(), NavAct::Starred));
+        }
+        out
+    }
+
+    /// The chips a header line shows for the filters in use within `room`:
+    /// one per filter, or a single one for all of them when they do not
+    /// fit (none when even that does not). (name, button name, change), and
+    /// their width.
+    pub(super) fn revamp_chip_plan(&self, ui: &egui::Ui, room: f32) -> (Vec<Chip>, f32) {
+        let filters = self.revamp_active_filters();
+        if filters.is_empty() {
+            return (Vec::new(), 0.);
+        }
+        let width = |text: &str| {
+            ui.painter()
+                .layout_no_wrap(
+                    text.to_string(),
+                    egui::FontId::proportional(11.5),
+                    Color32::WHITE,
+                )
+                .size()
+                .x
+                + CHIP_EXTRA
+        };
+        let total: f32 = filters.iter().map(|(t, _)| width(t)).sum();
+        if total <= room {
+            return (
+                filters
+                    .into_iter()
+                    .map(|(t, change)| Chip {
+                        tip: format!("필터 끄기 — {t}"),
+                        text: t,
+                        change,
+                    })
+                    .collect(),
+                total,
+            );
+        }
+        let text = format!("필터 {}개", filters.len());
+        let w = width(&text);
+        if w > room {
+            return (Vec::new(), 0.);
+        }
+        let names: Vec<&str> = filters.iter().map(|(t, _)| t.as_str()).collect();
+        (
+            vec![Chip {
+                tip: format!("필터 모두 끄기 — {}", names.join(" · ")),
+                text,
+                change: NavAct::ClearFilters,
+            }],
+            w,
+        )
+    }
+
+    /// Draw planned chips in a right-to-left line (they read left to
+    /// right); each is the filter's name and a ✕ that turns it off.
+    pub(super) fn revamp_draw_chips(ui: &mut egui::Ui, chips: &[Chip]) -> Option<NavAct> {
+        let tone = ui::t(ui);
+        let mut change = None;
+        for chip in chips.iter().rev() {
+            let back = ui.painter().add(egui::Shape::Noop);
+            let close = icons::small_icon(ui, Icon::Close, &chip.tip);
+            let label = ui.add(
+                egui::Label::new(RichText::new(&chip.text).size(11.5).color(tone.ink))
+                    .selectable(false),
+            );
+            let rect = close.rect.union(label.rect);
+            ui.painter().set(
+                back,
+                egui::Shape::rect_filled(
+                    Rect::from_min_max(
+                        pos2(rect.left() - 6., rect.center().y - 10.),
+                        pos2(rect.right(), rect.center().y + 10.),
+                    ),
+                    10.,
+                    tone.accent_soft,
+                ),
+            );
+            ui.add_space(4.);
+            if close.clicked() {
+                change = Some(chip.change);
+            }
+        }
+        change
     }
 
     /// The panes of the current view.

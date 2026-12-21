@@ -487,6 +487,9 @@ impl App {
         pane.set_clip_rect(rect.intersect(ui.clip_rect()));
         let grid = self.revamp_card_grid(Local::now().date_naive());
         let tone = ui::t(&pane);
+        // The filters narrowing the cards' memos (M5.6).
+        let (chips, _) = self.revamp_chip_plan(&pane, rect.width() * 0.5);
+        let mut chip = None;
         pane.horizontal(|ui| {
             ui.set_height(HEADER);
             ui.label(
@@ -494,15 +497,19 @@ impl App {
                     .small()
                     .color(tone.muted),
             );
-            if folded && self.catalog.selected.is_some() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icons::small_icon(ui, Icon::Notes, "미리보기 열기 — 선택한 메모").clicked()
-                    {
-                        self.catalog.revamp.peek = true;
-                    }
-                });
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if folded
+                    && self.catalog.selected.is_some()
+                    && icons::small_icon(ui, Icon::Notes, "미리보기 열기 — 선택한 메모").clicked()
+                {
+                    self.catalog.revamp.peek = true;
+                }
+                chip = Self::revamp_draw_chips(ui, &chips);
+            });
         });
+        if let Some(change) = chip {
+            self.revamp_nav_act(change);
+        }
         let rest = rect.bottom() - pane.cursor().min.y;
         self.revamp_card_pane(&mut pane, &grid, rest, scroll);
     }
