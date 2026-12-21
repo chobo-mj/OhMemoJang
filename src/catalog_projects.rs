@@ -783,6 +783,19 @@ impl App {
                             self.open_note(id);
                             ui.close_menu();
                         }
+                        // Any folder or project, found by typing (M5.6).
+                        #[cfg(feature = "catalog-revamp")]
+                        if crate::icons::menu_item(
+                            ui,
+                            crate::icons::Icon::MoveFolder,
+                            "이동… (M)",
+                            None,
+                        )
+                        .clicked()
+                        {
+                            self.revamp_open_picker(vec![id]);
+                            ui.close_menu();
+                        }
                         #[cfg(feature = "catalog-revamp")]
                         {
                             let loc = self.project_note_location(id);

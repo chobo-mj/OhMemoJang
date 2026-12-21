@@ -1204,6 +1204,10 @@ pub(super) struct ViewState {
     /// While the list pane draws a group ordered by hand: that group (its
     /// rows take drops before and after them).
     pub(super) arranging: Option<super::sort::SortScope>,
+    /// The move dialog while it is open (M5.6).
+    pub(super) picker: Option<super::picker::Picker>,
+    /// Commands applied so far (each one undoable).
+    pub(super) edits: u64,
     #[cfg(test)]
     pub(super) hidden_button: Option<egui::Rect>,
     /// Projections built so far (benchmarks).
@@ -1278,6 +1282,8 @@ impl Default for ViewState {
             sort_dialog: None,
             rules: Default::default(),
             arranging: None,
+            picker: None,
+            edits: 0,
             #[cfg(test)]
             hidden_button: None,
             #[cfg(test)]
@@ -1741,6 +1747,7 @@ impl App {
         self.revamp_refresh_folder_colors(&index);
         self.catalog_selection_bar_with(ui, projection.order.clone(), false);
         self.revamp_arrow_keys(ui, &projection.order);
+        self.revamp_move_key(ui.ctx());
         let preview_fields = self.catalog.selected.and_then(|id| {
             self.data
                 .notes
@@ -1762,6 +1769,7 @@ impl App {
         }
         self.revamp_style_dialogs(ui.ctx());
         self.revamp_nav_dialogs(ui.ctx(), &index);
+        self.revamp_picker_ui(ui);
         // Refresh after input, including mutations made by the preview or a
         // row context menu, before the shared drag handler consumes a release.
         let preview_changed = preview_fields.is_some_and(|(id, project, bucket)| {

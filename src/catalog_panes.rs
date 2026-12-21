@@ -2023,12 +2023,12 @@ pub(super) mod tests {
     use super::super::revamp::HostView;
     use egui::accesskit::Role;
 
-    fn today() -> NaiveDate {
+    pub(crate) fn today() -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 12, 20).unwrap()
     }
 
     /// (label, rectangle) of every accessible node.
-    fn named(out: &egui::FullOutput) -> Vec<(Role, String, Rect)> {
+    pub(crate) fn named(out: &egui::FullOutput) -> Vec<(Role, String, Rect)> {
         let update = out
             .platform_output
             .accesskit_update
@@ -2051,7 +2051,7 @@ pub(super) mod tests {
             .collect()
     }
 
-    fn button(out: &egui::FullOutput, start: &str) -> Rect {
+    pub(crate) fn button(out: &egui::FullOutput, start: &str) -> Rect {
         named(out)
             .into_iter()
             .find(|(role, label, _)| *role == Role::Button && label.starts_with(start))
@@ -2059,7 +2059,7 @@ pub(super) mod tests {
             .unwrap_or_else(|| panic!("no button ‘{start}’"))
     }
 
-    fn text_at(out: &egui::FullOutput, text: &str) -> egui::Pos2 {
+    pub(crate) fn text_at(out: &egui::FullOutput, text: &str) -> egui::Pos2 {
         texts(out)
             .into_iter()
             .find(|(t, _)| t == text)
@@ -2067,7 +2067,7 @@ pub(super) mod tests {
             .unwrap_or_else(|| panic!("no text ‘{text}’"))
     }
 
-    fn run(
+    pub(crate) fn run(
         app: &mut App,
         ctx: &egui::Context,
         width: f32,
@@ -2088,7 +2088,7 @@ pub(super) mod tests {
         )
     }
 
-    fn click(app: &mut App, ctx: &egui::Context, width: f32, at: egui::Pos2) {
+    pub(crate) fn click(app: &mut App, ctx: &egui::Context, width: f32, at: egui::Pos2) {
         let button = |pressed| egui::Event::PointerButton {
             pos: at,
             button: egui::PointerButton::Primary,
@@ -2107,7 +2107,7 @@ pub(super) mod tests {
 
     /// What M4 commands must never change: every memo's state and both
     /// memberships.
-    type MemoState = (
+    pub(crate) type MemoState = (
         bool,
         bool,
         Option<usize>,
@@ -2116,7 +2116,7 @@ pub(super) mod tests {
         Option<NaiveDate>,
     );
 
-    fn memo_state(app: &App) -> Vec<MemoState> {
+    pub(crate) fn memo_state(app: &App) -> Vec<MemoState> {
         app.data
             .notes
             .iter()
@@ -2973,7 +2973,7 @@ pub(super) mod tests {
 
     // ── M4.6: requested changes and the M4.5 P1 fixes ──────────────────
 
-    fn key(key: egui::Key) -> Vec<egui::Event> {
+    pub(crate) fn key(key: egui::Key) -> Vec<egui::Event> {
         vec![egui::Event::Key {
             key,
             physical_key: None,

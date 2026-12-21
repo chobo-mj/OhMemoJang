@@ -418,6 +418,10 @@ impl App {
 
     pub(super) fn catalog_apply_new(&mut self, edit: Edit) {
         if self.catalog_apply_edit(&edit, true) {
+            #[cfg(feature = "catalog-revamp")]
+            {
+                self.catalog.revamp.edits = self.catalog.revamp.edits.wrapping_add(1);
+            }
             self.catalog.undo.push(edit);
             if self.catalog.undo.len() > 30 {
                 self.catalog.undo.remove(0);

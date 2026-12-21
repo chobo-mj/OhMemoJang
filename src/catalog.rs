@@ -49,6 +49,9 @@ mod nav;
 #[path = "catalog_panes.rs"]
 mod panes;
 #[cfg(feature = "catalog-revamp")]
+#[path = "catalog_picker.rs"]
+mod picker;
+#[cfg(feature = "catalog-revamp")]
 #[path = "catalog_query.rs"]
 mod query;
 #[cfg(feature = "catalog-revamp")]
@@ -1990,6 +1993,12 @@ impl App {
         }
         if self.catalog_selecting() && self.catalog.selection.items.contains(&i) {
             r.context_menu(|ui| {
+                // The move dialog for the selected memos (M5.6).
+                #[cfg(feature = "catalog-revamp")]
+                if icons::menu_item(ui, icons::Icon::MoveFolder, "이동… (M)", None).clicked() {
+                    self.revamp_open_picker(self.catalog_batch_ids());
+                    ui.close_menu();
+                }
                 if let Some(action) = self.catalog_batch_menu(ui) {
                     self.catalog_batch_action(self.catalog_batch_ids(), action);
                 }
@@ -2018,7 +2027,8 @@ impl App {
             || self.catalog.revamp.mine_editor.is_some()
             || self.catalog.revamp.mine_delete.is_some()
             || self.catalog.revamp.sort_dialog.is_some()
-            || self.catalog.revamp.rules.open();
+            || self.catalog.revamp.rules.open()
+            || self.catalog.revamp.picker.is_some();
         #[cfg(not(feature = "catalog-revamp"))]
         false
     }
@@ -2939,6 +2949,12 @@ impl App {
             r.context_menu(|ui| {
                 if menu_cmd(ui, icons::Icon::Detach, "독립 편집창 열기").clicked() {
                     self.open_note(i);
+                    ui.close_menu();
+                }
+                // Any folder or project, found by typing (M5.6).
+                #[cfg(feature = "catalog-revamp")]
+                if icons::menu_item(ui, icons::Icon::MoveFolder, "이동… (M)", None).clicked() {
+                    self.revamp_open_picker(vec![i]);
                     ui.close_menu();
                 }
                 #[cfg(feature = "catalog-revamp")]

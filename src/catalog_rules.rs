@@ -261,37 +261,70 @@ impl App {
     /// The view's unfiled active memos that may get suggestions: not
     /// locked, not in the bin. `shown`: only those the view lists now.
     pub(super) fn revamp_rule_candidates(&self, tab: usize, shown: bool) -> Vec<usize> {
-        let folder_view = tab == FOLDER_TAB;
         let listed: Option<HashSet<usize>> =
             shown.then(|| self.catalog.revamp.shown_order().iter().copied().collect());
         (0..self.data.notes.len())
             .filter(|&id| {
-                let n = &self.data.notes[id];
-                bucket(n) == Some(Bucket::Active)
-                    && !n.locked
-                    && self.visible(id)
-                    && if folder_view {
-                        self.catalog
-                            .assignments
-                            .get(&id)
-                            .is_none_or(|&f| self.catalog.folders.get(f).is_none_or(|x| x.deleted))
-                    } else {
-                        n.project.is_none_or(|p| p >= self.data.projects.len())
-                    }
+                self.revamp_rule_candidate(tab, id)
                     && listed.as_ref().is_none_or(|set| set.contains(&id))
             })
             .collect()
     }
 
+    /// Whether one memo may get a suggestion in the view: unfiled there,
+    /// active, not locked, not in the bin.
+    fn revamp_rule_candidate(&self, tab: usize, id: usize) -> bool {
+        let Some(n) = self.data.notes.get(id) else {
+            return false;
+        };
+        bucket(n) == Some(Bucket::Active)
+            && !n.locked
+            && self.visible(id)
+            && if tab == FOLDER_TAB {
+                self.catalog
+                    .assignments
+                    .get(&id)
+                    .is_none_or(|&f| self.catalog.folders.get(f).is_none_or(|x| x.deleted))
+            } else {
+                n.project.is_none_or(|p| p >= self.data.projects.len())
+            }
+    }
+
+    /// The suggestion for one memo of the view when the rules have one ready
+    /// to apply (the move dialog's first choice, M5.6). Nothing changes.
+    pub(super) fn revamp_suggest_one(&self, tab: usize, id: usize) -> Option<Suggestion> {
+        if !self.revamp_rule_candidate(tab, id) || !self.catalog.m5.rules.iter().any(|r| r.enabled)
+        {
+            return None;
+        }
+        self.revamp_suggest_rows(&[id])
+            .into_iter()
+            .find(|row| row.id == id && row.selected && row.ready())
+    }
+
     /// Work out suggestions for the view (nothing changes).
     pub(super) fn revamp_suggest(&self, tab: usize, range: Range) -> Preview {
-        let today = Local::now().date_naive();
-        let open: Vec<usize> = self.studio.windows.keys().copied().collect();
         let all = self.revamp_rule_candidates(tab, false);
         let candidates = match range {
             Range::All => all.clone(),
             Range::Shown => self.revamp_rule_candidates(tab, true),
         };
+        let rows = self.revamp_suggest_rows(&candidates);
+        Preview {
+            tab,
+            range,
+            looked: candidates.len(),
+            unfiled: all.len(),
+            filtered: candidates.len() != all.len(),
+            rows,
+            rules: self.catalog.m5.rules_revision(),
+        }
+    }
+
+    /// The enabled rules' suggestions for these candidates, by memo.
+    fn revamp_suggest_rows(&self, candidates: &[usize]) -> Vec<Suggestion> {
+        let today = Local::now().date_naive();
+        let open: Vec<usize> = self.studio.windows.keys().copied().collect();
         let mut rows: Vec<Suggestion> = Vec::new();
         let mut at: HashMap<usize, usize> = HashMap::new();
         for rule in self.catalog.m5.rules.iter().filter(|r| r.enabled) {
@@ -302,7 +335,7 @@ impl App {
             else {
                 continue;
             };
-            for &id in &candidates {
+            for &id in candidates {
                 if !compiled.matches(id) {
                     continue;
                 }
@@ -345,15 +378,7 @@ impl App {
             row.selected = !row.folder.conflict() && !row.project.conflict();
         }
         rows.sort_by_key(|r| r.id);
-        Preview {
-            tab,
-            range,
-            looked: candidates.len(),
-            unfiled: all.len(),
-            filtered: candidates.len() != all.len(),
-            rows,
-            rules: self.catalog.m5.rules_revision(),
-        }
+        rows
     }
 
     /// Apply the chosen suggestions as one command, after checking every one
