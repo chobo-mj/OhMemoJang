@@ -429,7 +429,8 @@ impl App {
                     let selected = self.catalog.project_branch == Some(branch)
                         && self.catalog.revamp.smart[PROJECT_TAB].is_none()
                         && self.catalog.revamp.mine[PROJECT_TAB].is_none();
-                    let out = self.revamp_group_row(
+                    let unfiled = branch == ProjectBranch::Unfiled;
+                    let out = self.revamp_group_row_reserving(
                         ui,
                         ui.id().with("branch"),
                         selected,
@@ -438,7 +439,12 @@ impl App {
                         name,
                         text,
                         &group,
+                        if unfiled { 26. } else { 0. },
                     );
+                    // Classification suggestions for the unfiled memos (M5-3).
+                    if unfiled && self.revamp_suggest_icon(ui, out.0.rect) {
+                        self.revamp_open_suggestions();
+                    }
                     if details && count.total > 0 {
                         // Progress: a thin bar along the row's bottom edge.
                         let rect = out.0.rect;

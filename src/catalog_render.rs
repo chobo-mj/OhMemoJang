@@ -257,6 +257,8 @@ pub(super) enum NavAct {
     NewMine,
     /// Open the sort dialog of a group (M5-2).
     GroupOrder(super::sort::SortScope),
+    /// The classification rules (M5-3).
+    Rules,
     SearchScope(u8),
     Builtin(usize),
     Preset(usize),
@@ -1355,6 +1357,14 @@ impl App {
                 {
                     act = Some(Act::Nav(NavAct::NewMine));
                 }
+                if icons::menu_item(ui, Icon::CircleCheck, "분류 규칙…", None)
+                    .on_hover_text(
+                        "미분류 메모의 분류를 제안할 규칙 — 추천 아이콘을 눌러야 제안됩니다",
+                    )
+                    .clicked()
+                {
+                    act = Some(Act::Nav(NavAct::Rules));
+                }
             }
             Tool::Presets => {
                 for (k, (name, what)) in BUILTIN.iter().enumerate() {
@@ -1573,6 +1583,7 @@ impl App {
             }
             NavAct::NewMine => self.revamp_new_mine(),
             NavAct::GroupOrder(scope) => self.revamp_open_sort(scope),
+            NavAct::Rules => self.catalog.revamp.rules.manager = true,
             NavAct::DeletePreset(at) => {
                 let name = self
                     .catalog

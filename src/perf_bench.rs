@@ -541,6 +541,30 @@ fn m5_sort_frame_costs() {
     }
 }
 
+/// M5-3: suggestions for the unfiled memos of 20,000 with 50 rules (the
+/// first run after the icon; SPEC goal 200 ms).
+#[cfg(feature = "catalog-revamp")]
+#[test]
+#[ignore]
+fn m5_rule_suggestion_costs() {
+    let mut app = busy_app(20_000);
+    app.page = 4;
+    app.catalog.tab = crate::catalog::FOLDER_TAB;
+    app.bench_rules(50);
+    let mut costs = Vec::new();
+    let mut seen = (0, 0);
+    for _ in 0..5 {
+        let start = Instant::now();
+        seen = app.bench_suggest();
+        costs.push(start.elapsed().as_secs_f64() * 1000.);
+    }
+    costs.sort_by(f64::total_cmp);
+    println!(
+        "m5-3 suggestions 20000 memos ({} unfiled active looked at), 50 rules: median {:.1} ms, max {:.1} ms, {} rows",
+        seen.1, costs[2], costs[4], seen.0
+    );
+}
+
 #[test]
 #[ignore]
 fn page_frame_costs() {

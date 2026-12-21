@@ -39,6 +39,9 @@ pub(super) enum Edit {
     /// (M5-2): the record before (none: there was none) and after.
     #[cfg(feature = "catalog-revamp")]
     Arrange(super::sort::SortScope, Option<Vec<usize>>, Vec<usize>),
+    /// Suggestions applied (M5-3): both axes of every memo, one undo.
+    #[cfg(feature = "catalog-revamp")]
+    Classify(Vec<super::rules::Classify>),
 }
 
 /// What a folder deletion changed, to take it back.
@@ -136,7 +139,7 @@ impl App {
         names.join(" / ")
     }
 
-    fn catalog_valid_folder(&self, id: Option<usize>) -> bool {
+    pub(super) fn catalog_valid_folder(&self, id: Option<usize>) -> bool {
         id.is_none_or(|id| {
             self.catalog
                 .folders
@@ -573,6 +576,20 @@ impl App {
                     return false;
                 }
                 (0, "메모 순서 변경")
+            }
+            #[cfg(feature = "catalog-revamp")]
+            Edit::Classify(changes) => {
+                if !self.revamp_apply_classify(changes, forward) {
+                    return false;
+                }
+                (
+                    changes.len(),
+                    if forward {
+                        "분류 추천 적용"
+                    } else {
+                        "분류 추천 적용 취소"
+                    },
+                )
             }
             #[cfg(feature = "catalog-revamp")]
             Edit::FolderDelete(deletion) => {

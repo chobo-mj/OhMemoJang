@@ -42,6 +42,9 @@ mod render;
 #[path = "catalog_revamp.rs"]
 mod revamp;
 #[cfg(feature = "catalog-revamp")]
+#[path = "catalog_rules.rs"]
+mod rules;
+#[cfg(feature = "catalog-revamp")]
 #[path = "catalog_smart.rs"]
 mod smart;
 #[cfg(feature = "catalog-revamp")]
@@ -1994,7 +1997,8 @@ impl App {
             || self.catalog.revamp.delete_dialog.is_some()
             || self.catalog.revamp.mine_editor.is_some()
             || self.catalog.revamp.mine_delete.is_some()
-            || self.catalog.revamp.sort_dialog.is_some();
+            || self.catalog.revamp.sort_dialog.is_some()
+            || self.catalog.revamp.rules.open();
         #[cfg(not(feature = "catalog-revamp"))]
         false
     }

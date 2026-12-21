@@ -1653,6 +1653,7 @@ impl App {
         self.revamp_delete_dialog(ctx);
         self.revamp_mine_dialogs(ctx, index);
         self.revamp_sort_dialog(ctx);
+        self.revamp_rule_dialogs(ctx);
     }
 
     /// What a folder deletion takes: (folders below, memos of the folder,

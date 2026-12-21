@@ -6,6 +6,7 @@
 //! untouched and M5 changes are refused meanwhile (`read_only`). IDs only
 //! grow and are never reused. Nothing here changes memos or their places.
 use super::query::{Condition, QueryDef};
+use super::rules::{RuleDef, RULE_LIMIT};
 use super::sort::{SortPolicy, SortScope, MANUAL_LIMIT, MANUAL_TOTAL};
 use super::style::Rgb;
 use super::*;
@@ -86,8 +87,17 @@ struct Rec {
     /// smart folders (general folders keep theirs in the folder order record).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     manual_orders: Vec<serde_json::Value>,
+    /// Classification rules (M5-3) and the next rule ID.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    rules: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "is_zero")]
+    next_rule_id: u64,
     #[serde(flatten)]
     other: Map,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// The M5 section of one workspace.
@@ -103,6 +113,10 @@ pub(crate) struct M5Store {
     pub(super) orders: BTreeMap<SortScope, Vec<usize>>,
     raw_sort: Vec<serde_json::Value>,
     raw_orders: Vec<serde_json::Value>,
+    /// Classification rules (M5-3), in their order.
+    pub(super) rules: Vec<RuleDef>,
+    raw_rules: Vec<serde_json::Value>,
+    next_rule: u64,
     /// Fields of the section this version does not know.
     other: Map,
     /// A section of a later schema, or not an object: kept as it was.
@@ -154,6 +168,15 @@ impl M5Store {
                 Err(_) => store.raw_orders.push(item),
             }
         }
+        let mut rule_ids = std::collections::BTreeSet::new();
+        for item in rec.rules {
+            match serde_json::from_value::<RuleDef>(item.clone()) {
+                Ok(rule) if rule_ids.insert(rule.id) => store.rules.push(rule),
+                _ => store.raw_rules.push(item),
+            }
+        }
+        let highest = store.rules.iter().map(|r| r.id + 1).max().unwrap_or(1);
+        store.next_rule = rec.next_rule_id.max(highest).max(1);
         store.other = rec.other;
         store
     }
@@ -196,6 +219,18 @@ impl M5Store {
                     .collect(),
                 &self.raw_orders,
             ),
+            rules: pairs(
+                self.rules
+                    .iter()
+                    .filter_map(|r| serde_json::to_value(r).ok())
+                    .collect(),
+                &self.raw_rules,
+            ),
+            next_rule_id: if self.next_rule > 1 {
+                self.next_rule
+            } else {
+                0
+            },
             other: self.other.clone(),
         };
         if let Ok(value) = serde_json::to_value(rec) {
@@ -212,6 +247,9 @@ impl M5Store {
             && self.orders.is_empty()
             && self.raw_sort.is_empty()
             && self.raw_orders.is_empty()
+            && self.rules.is_empty()
+            && self.raw_rules.is_empty()
+            && self.next_rule <= 1
             && self.other.is_empty()
     }
 
@@ -362,6 +400,95 @@ impl M5Store {
         }
     }
 
+    /// What the rules are now (suggestions worked out under other rules are
+    /// stale).
+    pub(super) fn rules_revision(&self) -> u64 {
+        crate::lists::key(serde_json::to_string(&self.rules).unwrap_or_default())
+    }
+
+    pub(super) fn rule(&self, id: u64) -> Option<&RuleDef> {
+        self.rules.iter().find(|r| r.id == id)
+    }
+
+    /// Save a new rule (a fresh ID); `None` when full or refused.
+    pub(super) fn add_rule(&mut self, mut rule: RuleDef) -> Option<u64> {
+        if self.read_only() || self.rules.len() + self.raw_rules.len() >= RULE_LIMIT {
+            return None;
+        }
+        rule.id = self.next_rule.max(1);
+        self.next_rule = rule.id + 1;
+        let id = rule.id;
+        self.rules.push(rule);
+        self.bump();
+        Some(id)
+    }
+
+    pub(super) fn update_rule(&mut self, rule: RuleDef) -> bool {
+        if self.read_only() {
+            return false;
+        }
+        let Some(slot) = self.rules.iter_mut().find(|r| r.id == rule.id) else {
+            return false;
+        };
+        *slot = rule;
+        self.bump();
+        true
+    }
+
+    pub(super) fn remove_rule(&mut self, id: u64) -> Option<RuleDef> {
+        if self.read_only() {
+            return None;
+        }
+        let at = self.rules.iter().position(|r| r.id == id)?;
+        self.bump();
+        Some(self.rules.remove(at))
+    }
+
+    /// A copy right after it, named "… 사본", switched off.
+    pub(super) fn duplicate_rule(&mut self, id: u64) -> Option<u64> {
+        let mut copy = self.rule(id)?.clone();
+        copy.name = shorten_name(&format!("{} 사본", copy.name));
+        copy.enabled = false;
+        let new = self.add_rule(copy)?;
+        if let (Some(from), Some(at)) = (
+            self.rules.iter().position(|r| r.id == new),
+            self.rules.iter().position(|r| r.id == id),
+        ) {
+            let rule = self.rules.remove(from);
+            self.rules.insert(at + 1, rule);
+        }
+        Some(new)
+    }
+
+    pub(super) fn toggle_rule(&mut self, id: u64) {
+        if self.read_only() {
+            return;
+        }
+        if let Some(rule) = self.rules.iter_mut().find(|r| r.id == id) {
+            rule.enabled = !rule.enabled;
+            self.bump();
+        }
+    }
+
+    /// One place up or down (the order only sorts the reasons shown).
+    pub(super) fn move_rule(&mut self, id: u64, up: bool) {
+        if self.read_only() {
+            return;
+        }
+        let Some(at) = self.rules.iter().position(|r| r.id == id) else {
+            return;
+        };
+        let other = if up {
+            at.checked_sub(1)
+        } else {
+            Some(at + 1).filter(|&k| k < self.rules.len())
+        };
+        if let Some(other) = other {
+            self.rules.swap(at, other);
+            self.bump();
+        }
+    }
+
     /// Project `source` was merged into `target`: conditions naming the
     /// source name the target.
     pub(super) fn merge_project(&mut self, source: usize, target: usize) {
@@ -402,6 +529,25 @@ impl M5Store {
                     true
                 }
             });
+        }
+        for rule in &mut self.rules {
+            for c in &mut rule.query.conditions {
+                if let Condition::Project {
+                    project: Some(p), ..
+                } = c
+                {
+                    if *p == source {
+                        *p = target;
+                        changed = true;
+                    }
+                }
+            }
+            if rule.target.project == Some(source) {
+                rule.target.project = Some(target);
+                // A folder of the merged project is not one of the target.
+                rule.target.project_folder = None;
+                changed = true;
+            }
         }
         if changed {
             self.bump();

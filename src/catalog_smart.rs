@@ -859,6 +859,18 @@ impl Editor {
         self.changed_at = Some(now);
     }
 
+    /// The query changed outside `ui` (a rule's editor).
+    pub(super) fn touch(&mut self, now: f64) {
+        self.changed(now);
+    }
+
+    /// Replace the query (an example).
+    pub(super) fn set_query(&mut self, query: QueryDef, now: f64) {
+        self.days = query.conditions.iter().map(range_texts).collect();
+        self.draft.query = query;
+        self.changed(now);
+    }
+
     /// The preview is out of date and the query has rested long enough.
     fn preview_due(&self, now: f64) -> bool {
         self.preview.as_ref().is_none_or(|p| p.0 != self.generation)

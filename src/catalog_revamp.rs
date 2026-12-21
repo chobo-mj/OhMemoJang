@@ -1113,6 +1113,8 @@ pub(super) struct ViewState {
     pub(super) mine_delete: Option<u64>,
     /// The sort dialog of a group (M5-2).
     pub(super) sort_dialog: Option<super::sort::SortDialog>,
+    /// The classification rules, their editor and suggestions (M5-3).
+    pub(super) rules: super::rules::RuleDialogs,
     /// While the list pane draws a group ordered by hand: that group (its
     /// rows take drops before and after them).
     pub(super) arranging: Option<super::sort::SortScope>,
@@ -1178,6 +1180,7 @@ impl Default for ViewState {
             mine_editor: None,
             mine_delete: None,
             sort_dialog: None,
+            rules: Default::default(),
             arranging: None,
             #[cfg(test)]
             hidden_button: None,
@@ -1769,7 +1772,7 @@ impl App {
             }
             Row::Branch(Location::Folder(None), _, stats) => {
                 let look = self.catalog.revamp.look.clone();
-                let (r, _) = self.revamp_group_row(
+                let (r, _) = self.revamp_group_row_reserving(
                     ui,
                     ui.id().with("unfiled"),
                     self.revamp_scope() == Scope::Group(Location::Folder(None))
@@ -1779,7 +1782,12 @@ impl App {
                     "미분류 메모",
                     (look.view.counts && stats.count > 0).then(|| stats.count.to_string()),
                     &look.group,
+                    26.,
                 );
+                // Classification suggestions for the unfiled memos (M5-3).
+                if self.revamp_suggest_icon(ui, r.rect) {
+                    self.revamp_open_suggestions();
+                }
                 if r.clicked() {
                     if !self.catalog.revamp.three[FOLDER_TAB]
                         || r.interact_pointer_pos()
