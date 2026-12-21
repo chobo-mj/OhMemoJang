@@ -390,7 +390,8 @@ impl App {
                 Dest::Suggest(_) => format!("메모 {n}개에 추천 분류를 적용했습니다"),
                 _ => format!("메모 {n}개를 ‘{}’(으)로 옮겼습니다", entry.label),
             };
-            self.revamp_retoast(format!("{text} · Ctrl+Z로 되돌리기"));
+            // The toast's own 되돌리기 takes it back (as Ctrl+Z does).
+            self.revamp_retoast(text);
         } else if entry.here {
             self.toast = "이미 그곳에 있습니다".into();
         }

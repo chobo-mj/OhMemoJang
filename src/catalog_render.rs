@@ -1344,19 +1344,22 @@ impl App {
                 let size = Vec2::new(labeled_width(ui, &spec.name), 28.);
                 let inner = ui.add_enabled_ui(spec.enabled, |ui| {
                     let button = egui::Button::new("").frame(false).min_size(size);
-                    egui::menu::menu_custom_button(ui, button, |ui| {
+                    let menu = egui::menu::menu_custom_button(ui, button, |ui| {
                         let picked = self.revamp_tool_menu(ui, spec.tool, edits);
                         if picked.is_some() {
                             ui.close_menu();
                         }
                         picked
-                    })
+                    });
+                    // Painted where the named buttons are: disabled, it
+                    // fades the same way.
+                    paint_labeled(ui, &menu.response, spec.icon, &spec.name, spec.enabled);
+                    menu
                 });
                 let r = inner.inner.response;
                 r.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::WidgetType::Button, spec.enabled, &spec.tip)
                 });
-                paint_labeled(ui, &r, spec.icon, &spec.name, spec.enabled);
                 if spec.enabled {
                     r.on_hover_text(&spec.tip);
                 } else {
