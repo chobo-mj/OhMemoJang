@@ -475,7 +475,11 @@ mod tests {
             shown: 0,
             ..Recent::default()
         };
-        assert_eq!(kinds(&m, Bucket::Active, today(), false, none) >> 10, 0);
+        let recent_bits: u32 = Smart::RECENT.iter().map(|s| 1 << s.code()).sum();
+        assert_eq!(
+            kinds(&m, Bucket::Active, today(), false, none) & recent_bits,
+            0
+        );
     }
 
     #[test]

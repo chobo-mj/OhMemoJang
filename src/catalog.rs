@@ -24,6 +24,9 @@ mod cards;
 #[path = "catalog_host.rs"]
 pub(crate) mod host;
 #[cfg(feature = "catalog-revamp")]
+#[path = "catalog_summary.rs"]
+mod summary;
+#[cfg(feature = "catalog-revamp")]
 pub(crate) use activity::content_print;
 #[cfg(all(test, feature = "catalog-revamp"))]
 pub(crate) use cards::bench_cards_layout;

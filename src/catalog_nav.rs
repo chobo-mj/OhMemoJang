@@ -124,9 +124,19 @@ pub(super) enum Smart {
     RecentCompleted,
     Neglected,
     Unrecorded,
+    /// 업무 요약 (M5-7): every active memo of the view, and those in no
+    /// folder (project). Reached from the summary only.
+    Active,
+    Unfiled,
 }
 
 impl Smart {
+    /// Listed in the smart group section (the summary's scopes are not;
+    /// they show while selected).
+    pub(super) fn listed(self) -> bool {
+        !matches!(self, Self::Active | Self::Unfiled)
+    }
+
     /// The 최근 작업 groups, in `activity::Recent::shown` bit order.
     pub(super) const RECENT: [Self; 6] = [
         Self::RecentOpened,
@@ -142,7 +152,7 @@ impl Smart {
         Self::RECENT.iter().position(|&s| s == self)
     }
 
-    pub(super) const ALL: [Self; 16] = [
+    pub(super) const ALL: [Self; 18] = [
         Self::Today,
         Self::Week,
         Self::DueToday,
@@ -159,6 +169,8 @@ impl Smart {
         Self::RecentCompleted,
         Self::Neglected,
         Self::Unrecorded,
+        Self::Active,
+        Self::Unfiled,
     ];
 
     pub(super) fn code(self) -> u8 {
@@ -187,6 +199,8 @@ impl Smart {
             Self::RecentCompleted => "최근 완료한",
             Self::Neglected => "오래 방치된",
             Self::Unrecorded => "수정일 미기록",
+            Self::Active => "미완료 전체",
+            Self::Unfiled => "미분류 미완료",
         }
     }
 
@@ -215,6 +229,10 @@ impl Smart {
             Self::Unrecorded => {
                 "수정 시각이 아직 기록되지 않은 메모 (만든 순서, 수정일로 보지 않음)"
             }
+            Self::Active => "이 보기에 보이는 미완료 메모 전체 (업무 요약)",
+            Self::Unfiled => {
+                "이 보기에서 폴더(프로젝트 보기는 프로젝트)가 없는 미완료 메모 (업무 요약)"
+            }
         }
     }
 
@@ -236,6 +254,8 @@ impl Smart {
             Self::RecentCompleted => Icon::Check,
             Self::Neglected => Icon::Alarm,
             Self::Unrecorded => Icon::Minus,
+            Self::Active => Icon::Circle,
+            Self::Unfiled => Icon::Notes,
         }
     }
 
@@ -256,8 +276,8 @@ pub(super) fn kinds(
     today: NaiveDate,
     open: bool,
     recent: super::activity::Recent,
-) -> u16 {
-    let bit = |s: Smart, on: bool| u16::from(on) << s.code();
+) -> u32 {
+    let bit = |s: Smart, on: bool| u32::from(on) << s.code();
     let mut out = bit(Smart::Stickers, open)
         | bit(Smart::Wiki, bucket == Bucket::Wiki)
         | bit(Smart::Completed, bucket == Bucket::Completed);
@@ -293,7 +313,8 @@ pub(super) fn kinds(
     );
     if bucket == Bucket::Active {
         let age = (today - note.created.date()).num_days();
-        out |= bit(Smart::Today, age == 0)
+        out |= bit(Smart::Active, true)
+            | bit(Smart::Today, age == 0)
             | bit(Smart::Week, (0..=7).contains(&age))
             | bit(Smart::Stale, age >= 31)
             | bit(Smart::Unscheduled, note.date.is_none())

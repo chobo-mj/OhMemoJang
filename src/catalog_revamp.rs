@@ -750,6 +750,16 @@ impl<'a> Builder<'a> {
 
     fn smart_lists(&self) -> Vec<Vec<usize>> {
         let recent = self.app.catalog.m5.recent.sanitized();
+        // The summary's scopes are gathered only while one is selected.
+        let unlisted: u32 = Smart::ALL
+            .iter()
+            .filter(|s| !s.listed())
+            .map(|s| 1 << s.code())
+            .sum();
+        let keep = match self.local.scope {
+            Scope::Smart(s) if !s.listed() => !0,
+            _ => !unlisted,
+        };
         let mut lists = vec![Vec::new(); Smart::ALL.len()];
         for (&node, members) in &self.index.groups {
             if !self.of_axis(node) || self.is_hidden(node) {
@@ -769,7 +779,12 @@ impl<'a> Builder<'a> {
                         self.today,
                         self.is_open_window(id),
                         recent,
-                    );
+                    ) | if bucket == Bucket::Active && node.unfiled() {
+                        1 << Smart::Unfiled.code()
+                    } else {
+                        0
+                    };
+                    let bits = bits & keep;
                     if bits == 0 {
                         continue;
                     }
@@ -831,13 +846,33 @@ impl<'a> Builder<'a> {
                     .extend(keys.into_iter().map(|k| Row::Shortcut(section, k)));
             }
         }
+        // The selected smart group shows (open) even where the smart
+        // section does not show it: a summary scope (M5-7), or the section
+        // off or folded.
+        let selected = match self.local.scope {
+            Scope::Smart(kind) => Some(kind),
+            _ => None,
+        };
+        if let Some(kind) = selected {
+            if !(kind.listed() && self.nav.smart && !self.nav.fold_smart) {
+                let ids = smart[kind as usize].clone();
+                self.p.rows.push(Row::Smart(kind, ids.len()));
+                if !self.local.three {
+                    self.push_memos(false, &ids, 1, None);
+                }
+            }
+        }
         if self.nav.smart {
-            let kinds = smart.iter().filter(|ids| !ids.is_empty()).count();
+            let kinds = Smart::ALL
+                .iter()
+                .zip(smart)
+                .filter(|(kind, ids)| kind.listed() && !ids.is_empty())
+                .count();
             self.p.rows.push(Row::Section(Section::Smart, kinds));
             if !self.nav.fold_smart {
                 for (k, kind) in Smart::ALL.into_iter().enumerate() {
                     let ids = &smart[k];
-                    if ids.is_empty() {
+                    if !kind.listed() || (ids.is_empty() && selected != Some(kind)) {
                         continue;
                     }
                     self.p.rows.push(Row::Smart(kind, ids.len()));
@@ -1133,6 +1168,8 @@ pub(super) struct ViewState {
     seen_selected: Option<usize>,
     /// The project cards (M5-5) for their inputs.
     pub(super) cards: Option<(u64, Rc<super::cards::Grid>)>,
+    /// The work summary (M5-7) for its inputs.
+    pub(super) summary: Option<(u64, super::summary::Summary)>,
     /// The view's projection in the card layout, for its grid.
     pub(super) card_projection: Option<(Rc<super::cards::Grid>, Rc<Projection>)>,
     /// A project was opened from its card: the path line goes back.
@@ -1218,6 +1255,7 @@ impl Default for ViewState {
             auto_selected: None,
             seen_selected: None,
             cards: None,
+            summary: None,
             card_projection: None,
             card_return: false,
             #[cfg(test)]
@@ -1669,6 +1707,7 @@ impl App {
         let old_nav = self.catalog.nav.views[tab].clone();
         let previous_folder = self.catalog.folder_selected;
         self.revamp_toolbar(ui);
+        self.revamp_summary_bar(ui);
         if previous_folder != self.catalog.folder_selected {
             self.catalog.selection.clear();
         }

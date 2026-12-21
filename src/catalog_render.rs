@@ -271,6 +271,8 @@ pub(super) enum NavAct {
     Rules,
     /// Project card settings (M5-5).
     Card(CardChange),
+    /// The work summary line (M5-7).
+    Summary,
     /// 최근 작업 groups (M5-4): show or hide one, their periods.
     RecentShow(u8),
     RecentDays(u16),
@@ -1418,6 +1420,17 @@ impl App {
                         act = Some(Act::Nav(what));
                     }
                 }
+                if icons::menu_item(
+                    ui,
+                    Icon::Notes,
+                    "업무 요약 표시",
+                    Some(self.catalog.m5.summary),
+                )
+                .on_hover_text("진행 프로젝트·미완료·기한 초과·미분류 숫자 한 줄 — 누르면 그 목록")
+                .clicked()
+                {
+                    act = Some(Act::Nav(NavAct::Summary));
+                }
                 ui.separator();
                 if icons::menu_item(ui, Icon::Preset, "새 스마트 폴더…", None)
                     .on_hover_text("조건으로 메모를 모아 보는 가상 폴더 — 메모는 옮기지 않습니다")
@@ -1695,6 +1708,12 @@ impl App {
             NavAct::NewMine => self.revamp_new_mine(),
             NavAct::GroupOrder(scope) => self.revamp_open_sort(scope),
             NavAct::Rules => self.catalog.revamp.rules.manager = true,
+            NavAct::Summary => {
+                let on = !self.catalog.m5.summary;
+                if self.catalog.m5.set_summary(on) {
+                    self.saving.request();
+                }
+            }
             NavAct::Card(change) => {
                 if self.catalog.m5.set_cards(|c| match change {
                     CardChange::Density(k) => {

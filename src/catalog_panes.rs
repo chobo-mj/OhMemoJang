@@ -392,7 +392,7 @@ impl App {
         out
     }
 
-    fn revamp_select_smart(&mut self, smart: Smart) {
+    pub(super) fn revamp_select_smart(&mut self, smart: Smart) {
         let tab = self.revamp_tab();
         self.catalog.revamp.mine[tab] = None;
         self.catalog.revamp.smart[tab] = Some(smart);

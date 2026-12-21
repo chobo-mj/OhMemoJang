@@ -605,6 +605,47 @@ fn m5_card_frame_costs() {
     }
 }
 
+/// M5-7: the work summary line over 20,000 memos — idle (cached), and an
+/// edit every frame (worked out again each time).
+#[cfg(feature = "catalog-revamp")]
+#[test]
+#[ignore]
+fn m5_summary_frame_costs() {
+    use crate::catalog::{FOLDER_TAB, PROJECT_TAB};
+    for (tab, name) in [(FOLDER_TAB, "folders"), (PROJECT_TAB, "projects")] {
+        let mut app = expanded_app();
+        app.catalog.tab = tab;
+        app.bench_summary(true);
+        frames(
+            &format!("m5-7 expanded {name} 20000 summary on, idle"),
+            &mut app,
+            40,
+            |a, ui| a.catalog_ui(ui),
+        );
+        frames_with(
+            &format!("m5-7 expanded {name} 20000 summary on, edit one memo every frame"),
+            &mut app,
+            40,
+            |a, i| {
+                a.data.notes[1].done = i % 2 == 0;
+                Vec::new()
+            },
+            |a, ui| a.catalog_ui(ui),
+        );
+        app.bench_summary(false);
+        frames_with(
+            &format!("m5-7 expanded {name} 20000 summary off, edit one memo every frame"),
+            &mut app,
+            40,
+            |a, i| {
+                a.data.notes[1].done = i % 2 == 0;
+                Vec::new()
+            },
+            |a, ui| a.catalog_ui(ui),
+        );
+    }
+}
+
 /// M5-3: suggestions for the unfiled memos of 20,000 with 50 rules (the
 /// first run after the icon; SPEC goal 200 ms).
 #[cfg(feature = "catalog-revamp")]
