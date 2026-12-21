@@ -163,8 +163,8 @@ pub(super) enum Tool {
     Presets,
     Select,
     Count,
+    /// 이동…: the move dialog for the selected memos (M5.6).
     MoveFolder,
-    Project,
     Done,
     Colors,
     Unlink,
@@ -184,6 +184,10 @@ enum Kind {
     MenuOn(bool),
     /// Text only: the selected count.
     Info,
+    /// An icon with its name (the selection's commands, M5.6).
+    Labeled,
+    /// A menu shown as an icon with its name.
+    LabeledMenu,
 }
 
 /// One toolbar entry as drawn this frame.
@@ -232,6 +236,7 @@ impl Spec {
                     .size()
                     .x
             }
+            Kind::Labeled | Kind::LabeledMenu => labeled_width(ui, &self.name),
             _ => 28.,
         }
     }
@@ -300,6 +305,73 @@ pub(super) struct Edits {
 }
 
 pub(super) const TOOL_SPACING: f32 = 4.;
+
+/// The group toggles of the view menu (on the toolbar before M5.6): tool,
+/// icon, name.
+const VIEW_TOGGLES: [(Tool, Icon, &str); 2] = [
+    (Tool::Completed, Icon::Check, "완료 그룹 펼치기"),
+    (Tool::Wiki, Icon::Book, "위키 그룹 펼치기"),
+];
+
+/// The width of a toolbar control with an icon and a name.
+fn labeled_width(ui: &egui::Ui, name: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(
+            name.to_string(),
+            egui::TextStyle::Button.resolve(ui.style()),
+            Color32::WHITE,
+        )
+        .size()
+        .x
+        + 38.
+}
+
+/// Paint an icon and a name over a control's rectangle, hovered and
+/// focused like the icon buttons, outlined so it reads as a button.
+fn paint_labeled(ui: &egui::Ui, r: &egui::Response, icon: Icon, name: &str, enabled: bool) {
+    let tone = ui::t(ui);
+    let rect = r.rect;
+    if enabled && (r.hovered() || r.has_focus()) {
+        ui.painter().rect_filled(rect, 6., tone.hover);
+    }
+    ui.painter().rect_stroke(
+        rect,
+        6.,
+        egui::Stroke::new(
+            1.0_f32,
+            if r.has_focus() {
+                ui::accent(ui)
+            } else {
+                tone.line
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    let ink = if enabled {
+        ui.visuals().text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    icons::paint_icon(
+        ui.painter(),
+        egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 15., rect.center().y),
+            Vec2::splat(16.),
+        ),
+        icon,
+        ink,
+    );
+    let galley = ui.painter().layout_no_wrap(
+        name.to_string(),
+        egui::TextStyle::Button.resolve(ui.style()),
+        ink,
+    );
+    ui.painter().galley(
+        egui::pos2(rect.left() + 28., rect.center().y - galley.size().y / 2.),
+        galley,
+        ink,
+    );
+}
 
 fn on_off(on: bool) -> &'static str {
     if on {
@@ -731,53 +803,40 @@ impl App {
         }
         let key = self.revamp_selected_key();
         let favorite = key.is_some_and(|k| self.catalog.nav.is_favorite(tab, k));
-        tools.push(
-            Spec::new(
-                Tool::Favorite,
-                Icon::Star,
-                "즐겨찾기",
-                match key {
-                    Some(k) => format!(
-                        "즐겨찾기 — ‘{}’ {}",
-                        self.revamp_key_name(k),
-                        if favorite { "해제" } else { "추가" }
-                    ),
-                    None => "즐겨찾기".into(),
-                },
-            )
-            .kind(Kind::Toggle(favorite))
-            .enabled(key.is_some(), "그룹을 먼저 선택하세요"),
-        );
-        tools.push(Spec::new(
-            Tool::ExpandAll,
-            Icon::ExpandAll,
-            "모두 펼치기",
-            "모두 펼치기 — 이 보기의 모든 그룹",
-        ));
-        tools.push(Spec::new(
-            Tool::CollapseAll,
-            Icon::CollapseAll,
-            "모두 접기",
-            "모두 접기 — 이 보기의 모든 그룹",
-        ));
-        tools.push(
-            Spec::new(
-                Tool::Completed,
-                Icon::Check,
-                "완료 그룹 펼치기",
-                format!("완료 그룹 전체 펼치기/접기 — {}", on_off(nav.completed)),
-            )
-            .kind(Kind::Toggle(nav.completed)),
-        );
-        tools.push(
-            Spec::new(
-                Tool::Wiki,
-                Icon::Book,
-                "위키 그룹 펼치기",
-                format!("위키 그룹 전체 펼치기/접기 — {}", on_off(nav.wiki)),
-            )
-            .kind(Kind::Toggle(nav.wiki)),
-        );
+        // While selecting, the toolbar is the selection's (M5.6): browsing
+        // tools wait until it ends.
+        if !selecting {
+            tools.push(
+                Spec::new(
+                    Tool::Favorite,
+                    Icon::Star,
+                    "즐겨찾기",
+                    match key {
+                        Some(k) => format!(
+                            "즐겨찾기 — ‘{}’ {}",
+                            self.revamp_key_name(k),
+                            if favorite { "해제" } else { "추가" }
+                        ),
+                        None => "즐겨찾기".into(),
+                    },
+                )
+                .kind(Kind::Toggle(favorite))
+                .enabled(key.is_some(), "그룹을 먼저 선택하세요"),
+            );
+            tools.push(Spec::new(
+                Tool::ExpandAll,
+                Icon::ExpandAll,
+                "모두 펼치기",
+                "모두 펼치기 — 이 보기의 모든 그룹",
+            ));
+            tools.push(Spec::new(
+                Tool::CollapseAll,
+                Icon::CollapseAll,
+                "모두 접기",
+                "모두 접기 — 이 보기의 모든 그룹",
+            ));
+        }
+        // 완료·위키 그룹 펼치기 live in the view menu (M5.6).
         let manual = folder_view && self.catalog.folder_manual;
         tools.push(
             Spec::new(Tool::Sort, Icon::Sort, "정렬", {
@@ -827,15 +886,17 @@ impl App {
             )
             .kind(Kind::Menu),
         );
-        tools.push(
-            Spec::new(
-                Tool::Presets,
-                Icon::Preset,
-                "보기 프리셋",
-                "보기 프리셋 — 필터·정렬 묶음을 적용하거나 저장합니다",
-            )
-            .kind(Kind::Menu),
-        );
+        if !selecting {
+            tools.push(
+                Spec::new(
+                    Tool::Presets,
+                    Icon::Preset,
+                    "보기 프리셋",
+                    "보기 프리셋 — 필터·정렬 묶음을 적용하거나 저장합니다",
+                )
+                .kind(Kind::Menu),
+            );
+        }
         tools.push(
             Spec::new(
                 Tool::Select,
@@ -855,34 +916,25 @@ impl App {
                     .kind(Kind::Info),
             );
             let none = "메모를 먼저 선택하세요";
+            // The selection's own commands carry their names (M5.6).
             tools.push(
                 Spec::new(
                     Tool::MoveFolder,
                     Icon::MoveFolder,
-                    "폴더 이동",
-                    format!("폴더 이동 — 선택한 메모 {n}개"),
+                    "이동…",
+                    format!("이동 — 선택한 메모 {n}개를 폴더나 프로젝트로 (M)"),
                 )
-                .kind(Kind::Menu)
-                .enabled(any, none),
-            );
-            tools.push(
-                Spec::new(
-                    Tool::Project,
-                    Icon::Grid,
-                    "프로젝트 지정",
-                    format!("프로젝트 지정 — 선택한 메모 {n}개"),
-                )
-                .kind(Kind::Menu)
+                .kind(Kind::Labeled)
                 .enabled(any, none),
             );
             tools.push(
                 Spec::new(
                     Tool::Done,
                     Icon::CircleCheck,
-                    "완료 상태",
+                    "완료 처리",
                     format!("완료 상태 바꾸기 — 선택한 메모 {n}개"),
                 )
-                .kind(Kind::Menu)
+                .kind(Kind::LabeledMenu)
                 .enabled(any, none),
             );
             if !folder_view {
@@ -909,15 +961,17 @@ impl App {
                         format!("분류 해제 — 선택한 메모 {n}개를 프로젝트에서만 뺍니다")
                     },
                 )
+                .kind(Kind::Labeled)
                 .enabled(any, none),
             );
             tools.push(
                 Spec::new(
                     Tool::Trash,
                     Icon::Trash,
-                    "휴지통으로 이동",
+                    "휴지통",
                     format!("휴지통으로 이동 — 선택한 메모 {n}개"),
                 )
+                .kind(Kind::Labeled)
                 .enabled(any, none),
             );
             if !folder_view {
@@ -948,6 +1002,21 @@ impl App {
             )
             .enabled(!self.catalog.redo.is_empty(), "다시 실행할 작업이 없습니다"),
         );
+        if selecting {
+            // The selection's commands come first, where the eye starts.
+            let rank = |tool: Tool| match tool {
+                Tool::Count => 0,
+                Tool::MoveFolder => 1,
+                Tool::Done => 2,
+                Tool::Unlink => 3,
+                Tool::Trash => 4,
+                Tool::Colors => 5,
+                Tool::Targets => 6,
+                Tool::Select => 7,
+                _ => 8,
+            };
+            tools.sort_by_key(|spec| rank(spec.tool));
+        }
         tools
     }
 
@@ -1194,6 +1263,53 @@ impl App {
                 };
                 r.clicked().then_some(Act::Tool(spec.tool))
             }
+            Kind::Labeled => {
+                let size = Vec2::new(labeled_width(ui, &spec.name), 28.);
+                let r = ui
+                    .add_enabled_ui(spec.enabled, |ui| {
+                        let (_, r) = ui.allocate_exact_size(size, Sense::click());
+                        r.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Button,
+                                spec.enabled,
+                                &spec.tip,
+                            )
+                        });
+                        paint_labeled(ui, &r, spec.icon, &spec.name, spec.enabled);
+                        r
+                    })
+                    .inner;
+                let r = if spec.enabled {
+                    r.on_hover_text(&spec.tip)
+                } else {
+                    r.on_disabled_hover_text(format!("{} — {}", spec.tip, spec.why))
+                };
+                r.clicked().then_some(Act::Tool(spec.tool))
+            }
+            Kind::LabeledMenu => {
+                let size = Vec2::new(labeled_width(ui, &spec.name), 28.);
+                let inner = ui.add_enabled_ui(spec.enabled, |ui| {
+                    let button = egui::Button::new("").frame(false).min_size(size);
+                    egui::menu::menu_custom_button(ui, button, |ui| {
+                        let picked = self.revamp_tool_menu(ui, spec.tool, edits);
+                        if picked.is_some() {
+                            ui.close_menu();
+                        }
+                        picked
+                    })
+                });
+                let r = inner.inner.response;
+                r.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, spec.enabled, &spec.tip)
+                });
+                paint_labeled(ui, &r, spec.icon, &spec.name, spec.enabled);
+                if spec.enabled {
+                    r.on_hover_text(&spec.tip);
+                } else {
+                    r.on_disabled_hover_text(format!("{} — {}", spec.tip, spec.why));
+                }
+                inner.inner.inner.flatten()
+            }
         }
     }
 
@@ -1208,7 +1324,7 @@ impl App {
                 ui.label(&spec.name);
                 None
             }
-            Kind::Menu | Kind::MenuOn(_) => {
+            Kind::Menu | Kind::MenuOn(_) | Kind::LabeledMenu => {
                 ui.add_enabled_ui(spec.enabled, |ui| {
                     ui.menu_button(&spec.name, |ui| {
                         let picked = self.revamp_tool_menu(ui, spec.tool, edits);
@@ -1222,7 +1338,7 @@ impl App {
                 })
                 .inner
             }
-            Kind::Button | Kind::Toggle(_) => {
+            Kind::Button | Kind::Toggle(_) | Kind::Labeled => {
                 let on = match spec.kind {
                     Kind::Toggle(on) => Some(on),
                     _ => None,
@@ -1420,6 +1536,20 @@ impl App {
                         act = Some(Act::Nav(what));
                     }
                 }
+                // Moved here from the toolbar (M5.6).
+                for (tool, icon, name) in VIEW_TOGGLES {
+                    let on = if tool == Tool::Completed {
+                        nav.completed
+                    } else {
+                        nav.wiki
+                    };
+                    if icons::menu_item(ui, icon, name, Some(on))
+                        .on_hover_text("이 보기의 모든 그룹에서 한꺼번에 펼치거나 접습니다")
+                        .clicked()
+                    {
+                        act = Some(Act::Tool(tool));
+                    }
+                }
                 if icons::menu_item(
                     ui,
                     Icon::Notes,
@@ -1547,90 +1677,6 @@ impl App {
                         act = Some(Act::Nav(NavAct::SavePreset));
                     }
                 });
-            }
-            Tool::MoveFolder => {
-                if icons::menu_item(ui, Icon::Unlink, "폴더 분류 해제", None).clicked() {
-                    act = Some(Act::Batch(BatchAction::Folder(None)));
-                }
-                let targets = self.catalog_folder_targets();
-                let recent: Vec<usize> = self
-                    .catalog
-                    .nav
-                    .targets
-                    .iter()
-                    .filter_map(|k| match k {
-                        NodeKey::Folder(f) if targets.contains(f) => Some(*f),
-                        _ => None,
-                    })
-                    .take(5)
-                    .collect();
-                if !recent.is_empty() {
-                    ui.label(RichText::new("최근").small().color(ui::t(ui).muted));
-                    for id in recent {
-                        if icons::menu_item(ui, Icon::History, &self.catalog_folder_path(id), None)
-                            .clicked()
-                        {
-                            act = Some(Act::Batch(BatchAction::Folder(Some(id))));
-                        }
-                    }
-                    ui.separator();
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt("revamp_move_folder")
-                    .max_height(320.)
-                    .show(ui, |ui| {
-                        for id in targets {
-                            if icons::menu_item(
-                                ui,
-                                Icon::Folder,
-                                &self.catalog_folder_path(id),
-                                None,
-                            )
-                            .clicked()
-                            {
-                                act = Some(Act::Batch(BatchAction::Folder(Some(id))));
-                            }
-                        }
-                    });
-            }
-            Tool::Project => {
-                if icons::menu_item(ui, Icon::Unlink, "미분류로 이동", None).clicked() {
-                    act = Some(Act::Batch(BatchAction::Project(None)));
-                }
-                let recent: Vec<usize> = self
-                    .catalog
-                    .nav
-                    .targets
-                    .iter()
-                    .filter_map(|k| match k {
-                        NodeKey::Project(p) if self.catalog_valid_project(Some(*p)) => Some(*p),
-                        _ => None,
-                    })
-                    .take(5)
-                    .collect();
-                if !recent.is_empty() {
-                    ui.label(RichText::new("최근").small().color(ui::t(ui).muted));
-                    for id in recent {
-                        if icons::menu_item(ui, Icon::History, &self.data.projects[id], None)
-                            .clicked()
-                        {
-                            act = Some(Act::Batch(BatchAction::Project(Some(id))));
-                        }
-                    }
-                    ui.separator();
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt("revamp_assign_project")
-                    .max_height(320.)
-                    .show(ui, |ui| {
-                        for (id, name) in self.data.projects.iter().enumerate() {
-                            if self.catalog_valid_project(Some(id))
-                                && icons::menu_item(ui, Icon::Grid, name, None).clicked()
-                            {
-                                act = Some(Act::Batch(BatchAction::Project(Some(id))));
-                            }
-                        }
-                    });
             }
             Tool::Done => {
                 if icons::menu_item(ui, Icon::CircleCheck, "완료로 표시", None).clicked() {
@@ -1845,6 +1891,7 @@ impl App {
                     self.catalog.selection.active = true;
                 }
             }
+            Tool::MoveFolder => self.revamp_open_picker(self.catalog_batch_ids()),
             Tool::Colors => self.revamp_open_color_apply(self.catalog_batch_ids()),
             Tool::Unlink => {
                 let action = if tab == FOLDER_TAB {
@@ -1863,14 +1910,7 @@ impl App {
                 self.settings = true;
                 self.desktop.settings_tab = super::appearance::SETTINGS_TAB;
             }
-            Tool::Sort
-            | Tool::Filter
-            | Tool::View
-            | Tool::Presets
-            | Tool::Count
-            | Tool::MoveFolder
-            | Tool::Project
-            | Tool::Done => {}
+            Tool::Sort | Tool::Filter | Tool::View | Tool::Presets | Tool::Count | Tool::Done => {}
         }
     }
 
@@ -2082,16 +2122,6 @@ mod tests {
             ("최상위 — ", Some(Toggled::True), false),
             ("수동 정렬 — 꺼짐", Some(Toggled::False), false),
             ("색상 및 스타일", None, true),
-            (
-                "완료 그룹 전체 펼치기/접기 — 꺼짐",
-                Some(Toggled::False),
-                false,
-            ),
-            (
-                "위키 그룹 전체 펼치기/접기 — 꺼짐",
-                Some(Toggled::False),
-                false,
-            ),
             ("정렬 — 최근순", None, false),
             ("여러 개 선택 — 꺼짐", Some(Toggled::False), false),
             ("실행 취소 (Ctrl+Z)", None, true),
@@ -2106,34 +2136,83 @@ mod tests {
                 "{label}"
             );
         }
-        // Selecting in the folder view; a memo in the preview.
+        // 완료·위키 그룹 펼치기 moved from the toolbar into the view menu
+        // (M5.6), with their icons (VIEW_TOGGLES) and on states.
+        assert!(!buttons
+            .values()
+            .any(|n| n.label.starts_with("완료 그룹") || n.label.starts_with("위키 그룹")));
+        let view = by_label(&buttons, "보기 모드 — ").rect;
+        click_at(&mut app, &ctx, 1200., view.center());
+        let menu = nodes(&run(&mut app, &ctx, 1200., Vec::new()), Role::Button);
+        for label in ["완료 그룹 펼치기", "위키 그룹 펼치기"] {
+            assert_eq!(
+                by_label(&menu, label).toggled,
+                Some(Toggled::False),
+                "{label}"
+            );
+        }
+        click_at(
+            &mut app,
+            &ctx,
+            1200.,
+            by_label(&menu, "완료 그룹 펼치기").rect.center(),
+        );
+        assert!(
+            app.catalog.nav.views[FOLDER_TAB].completed,
+            "the menu item works"
+        );
+        app.catalog.nav.views[FOLDER_TAB].completed = false;
+        // Selecting in the folder view; a memo in the preview. The
+        // selection's commands lead with their names (M5.6, SPEC 3.5 as
+        // changed); everything else stays an icon.
         app.catalog.folder_selected = Some(0);
         app.catalog.selection.active = true;
         app.catalog.selection.items.extend([0, 5]);
         app.catalog.selected = Some(5);
         let out = settle(&mut app, &ctx, 1200.);
-        let buttons = icon_only(&out);
+        let buttons = icon_only_where(&out, |n| !named(n));
         for label in [
             "새 하위 폴더 — ‘A’ 아래에 만듭니다",
-            "폴더 이동 — 선택한 메모 2개",
-            "프로젝트 지정 — 선택한 메모 2개",
-            "완료 상태 바꾸기 — 선택한 메모 2개",
-            "휴지통으로 이동 — 선택한 메모 2개",
             "여러 개 선택 — 켜짐",
             "독립 편집창 열기",
         ] {
             assert!(!by_label(&buttons, label).disabled, "{label}");
         }
+        let all = nodes(&out, Role::Button);
+        let shown = texts(&out);
+        for (tip, name) in NAMED {
+            let node = by_label(&all, tip);
+            assert!(!node.disabled, "{tip}");
+            assert!(
+                shown
+                    .iter()
+                    .any(|(t, r)| t == name && node.rect.contains(r.center())),
+                "‘{tip}’ shows ‘{name}’"
+            );
+        }
+        for browsing in ["즐겨찾기", "모두 펼치기", "모두 접기", "보기 프리셋"] {
+            assert!(
+                !all.values().any(|n| n.label.starts_with(browsing)),
+                "{browsing} waits while selecting"
+            );
+        }
+        let count = shown
+            .iter()
+            .find(|(t, _)| t == "2개 선택")
+            .expect("count stays text")
+            .1;
+        let moving = by_label(&all, "이동 — ").rect;
+        let new_folder = by_label(&all, "새 하위 폴더 — ").rect;
         assert!(
-            texts(&out).iter().any(|(t, _)| t == "2개 선택"),
-            "count stays text"
+            count.right() <= moving.left() && moving.right() <= new_folder.left(),
+            "the selection's commands come first"
         );
         // The project view while selecting.
         app.catalog.tab = PROJECT_TAB;
         app.catalog.project_branch = Some(ProjectBranch::Project(0));
         app.catalog.selected = None;
         let out = settle(&mut app, &ctx, 1200.);
-        let buttons = icon_only(&out);
+        let buttons = icon_only_where(&out, |n| !named(n));
         for label in [
             "새 메모 — ",
             "새 하위 폴더 — 선택한 프로젝트 위치",
@@ -2190,6 +2269,26 @@ mod tests {
         app.catalog.selected = Some(5);
         let out = settle(&mut app, &ctx, 1200.);
         by_label(&icon_only(&out), "잠금 해제하기 — ");
+    }
+
+    /// The selection's named commands (M5.6): button name start, shown name.
+    const NAMED: [(&str, &str); 4] = [
+        ("이동 — 선택한 메모 2개", "이동…"),
+        ("완료 상태 바꾸기 — 선택한 메모 2개", "완료 처리"),
+        ("분류 해제 — 선택한 메모 2개", "분류 해제"),
+        ("휴지통으로 이동 — 선택한 메모 2개", "휴지통"),
+    ];
+
+    /// One of the selection's named commands, whatever the count.
+    fn named(n: &Node) -> bool {
+        [
+            "이동 — ",
+            "완료 상태 바꾸기 — ",
+            "분류 해제 — ",
+            "휴지통으로 이동 — ",
+        ]
+        .iter()
+        .any(|p| n.label.starts_with(p))
     }
 
     const DIALOG: fn(&Node) -> bool = |n| {
@@ -2276,12 +2375,9 @@ mod tests {
             (Tool::Manual, Icon::Arrange),
             (Tool::Manage, Icon::ProjectManage),
             (Tool::Style, Icon::Palette),
-            (Tool::Completed, Icon::Check),
-            (Tool::Wiki, Icon::Book),
             (Tool::Sort, Icon::Sort),
             (Tool::Select, Icon::SelectMulti),
             (Tool::MoveFolder, Icon::MoveFolder),
-            (Tool::Project, Icon::Grid),
             (Tool::Done, Icon::CircleCheck),
             (Tool::Colors, Icon::Palette),
             (Tool::Trash, Icon::Trash),
@@ -2289,6 +2385,17 @@ mod tests {
             (Tool::Redo, Icon::Redo),
         ] {
             assert!(all.contains(&(tool, icon)), "{tool:?} is {icon:?}");
+        }
+        // The group toggles keep their glyphs in the view menu (M5.6).
+        for (tool, icon) in [(Tool::Completed, Icon::Check), (Tool::Wiki, Icon::Book)] {
+            assert!(
+                VIEW_TOGGLES.iter().any(|&(t, i, _)| (t, i) == (tool, icon)),
+                "{tool:?} is {icon:?}"
+            );
+            assert!(
+                !all.iter().any(|&(t, _)| t == tool),
+                "{tool:?} left the toolbar"
+            );
         }
     }
 
@@ -2342,8 +2449,6 @@ mod tests {
             "새 폴더 — 최상위에 만듭니다",
             "최상위 — 폴더 선택을 풀고 새 폴더를 최상위에 만듭니다",
             "수동 정렬 — 꺼짐 (켜면 메모를 끌어 순서를 바꿉니다)",
-            "완료 그룹 전체 펼치기/접기 — 꺼짐",
-            "위키 그룹 전체 펼치기/접기 — 꺼짐",
             "정렬 — 최근순",
         ];
         let toolbar: Vec<&str> = order
@@ -2442,7 +2547,10 @@ mod tests {
         // settings, hidden folders and More.
         for width in [300., 420., 1200.] {
             let out = settle(&mut app, &ctx, width);
-            let buttons = icon_only(&out);
+            // Every button but the selection's named commands is an icon;
+            // none of them overlaps another.
+            icon_only_where(&out, |n| !named(n));
+            let buttons = nodes(&out, Role::Button);
             let settings = by_label(&buttons, "보기 설정 — ");
             assert!(
                 settings.rect.right() <= width,
@@ -2538,6 +2646,28 @@ mod tests {
         );
         run(app, ctx, width, vec![press(false)]);
         run(app, ctx, width, Vec::new());
+    }
+
+    #[test]
+    fn m56_the_selection_moves_with_its_named_button() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = app();
+        app.catalog.selection.active = true;
+        app.catalog.selection.items.extend([0, 5]);
+        let out = settle(&mut app, &ctx, 1200.);
+        let moving = by_label(&nodes(&out, Role::Button), "이동 — 선택한 메모 2개").rect;
+        click_at(&mut app, &ctx, 1200., moving.center());
+        let mut ids = app
+            .catalog
+            .revamp
+            .picker
+            .as_ref()
+            .expect("the move dialog opens")
+            .ids
+            .clone();
+        ids.sort_unstable();
+        assert_eq!(ids, [0, 5]);
     }
 
     #[test]
