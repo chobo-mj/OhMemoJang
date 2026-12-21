@@ -78,10 +78,11 @@ M1~M4가 제공하는 활성 미분류, 폴더 숨김/선택 복원, 색상, 밀
 - **종료:** 카드 모드 진입/복귀 및 설정 유지, 다른 뷰 원본 상태 동기화, 색상/통계 일치, 일정/선택/undo 회귀 없음.
 
 ### M5-6 — 분리창 연동 경계
-- [ ] 공개판에서는 호스트 adapter/두 host_id mock과 Compact projection만 구현. 새 Win32 창/viewport 핸들 신설 금지.
-- [ ] 메인/분리 목록의 common source(색상, 통계, 필터), local state(선택, 검색, 스크롤, 카드 mode/size, 드래그). read-only 감시 또는 편집 가능 권한은 기존 호스트 계약에 따름.
-- [ ] 이식용 실제 연결 가이드: 기존 project color getter 및 detached window renderer 교체점, UI 설정과 geometry 보존, host별 egui IDs 및 repaint. Smart folder/규칙은 분리창 기본 비노출; 프로젝트 카드·요약만 optional.
-- [ ] 테스트 D01~D05 (공개판 mock), 이식 후 Win11 23H2/24H2 실제 host에서 동일 테스트.
+진행 기록: [M5-6.md](M5-6.md) — 호스트 어댑터(HostId·Access·ListMode·CardHost·CardCommand), Compact 카드 렌더러, 공유 계산, 이식 가이드, D01–D04.
+- [x] 공개판에서는 호스트 adapter/두 host_id mock과 Compact projection만 구현. 새 Win32 창/viewport 핸들 신설 금지.
+- [x] 메인/분리 목록의 common source(색상, 통계, 필터), local state(선택, 검색, 스크롤, 카드 mode/size, 드래그). read-only 감시 또는 편집 가능 권한은 기존 호스트 계약에 따름.
+- [x] 이식용 실제 연결 가이드: 기존 project color getter 및 detached window renderer 교체점, UI 설정과 geometry 보존, host별 egui IDs 및 repaint. Smart folder/규칙은 분리창 기본 비노출; 프로젝트 카드·요약만 optional.
+- [x] 테스트 D01~D05 (공개판 mock), 이식 후 Win11 23H2/24H2 실제 host에서 동일 테스트. — D01~D04 mock 완료, D05 실기는 이식 후(공개판 미실시).
 - **종료:** 한 호스트 변경 사항이 다른 호스트에 즉시 반영되며 선택/드래그/창 상태는 독립, 신규 창 관련 코드 변경 없음.
 
 ### M5-7 — 업무 요약 (선택)

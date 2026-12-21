@@ -69,6 +69,15 @@ pub(super) const CARD_GAP: f32 = 10.;
 /// The status header rows of the grid (pt).
 pub(super) const HEADER_ROW: f32 = 28.;
 
+/// What a card list shows: the view's (or a host's) filters, folded
+/// statuses and group order, the search (lowercase, trimmed) and the card
+/// size. The data and the numbers are everyone's.
+pub(super) struct CardInputs<'a> {
+    pub nav: &'a super::nav::NavPrefs,
+    pub query: &'a str,
+    pub settings: CardSettings,
+}
+
 impl CardSettings {
     pub(super) fn sanitized(mut self) -> Self {
         self.width = self.width.clamp(180, 400);
@@ -238,42 +247,61 @@ impl App {
 
     /// The cards, worked out again only when what they show changed.
     pub(super) fn revamp_card_grid(&mut self, today: NaiveDate) -> Rc<Grid> {
-        let (index, _) = self.revamp_projection(today);
+        let index = self.revamp_index();
         let nav = self.catalog.nav.views[PROJECT_TAB].sanitized();
         let query = self.catalog.revamp.query[PROJECT_TAB].trim().to_lowercase();
-        let key = crate::lists::key((
-            self.catalog.revamp.index_epoch(),
-            self.data.notes.revision(),
-            self.catalog.m5.revision,
-            self.catalog.order_revision,
-            self.catalog.nav.revision,
-            (nav.group_sort, &nav.fold_status, &nav.favorites),
-            (nav.period, nav.kind, nav.schedule, nav.starred),
-            // Open memo windows matter to the 스티커 filter only.
-            (nav.kind != 0).then(|| self.studio.windows.keys().copied().collect::<Vec<_>>()),
-            &self.data.projects,
-            self.catalog.m5.cards.sanitized(),
-            &query,
-            today,
-        ));
+        let inputs = CardInputs {
+            nav: &nav,
+            query: &query,
+            settings: self.catalog.m5.cards.sanitized(),
+        };
+        let key = self.revamp_card_key(today, &inputs);
         if let Some((at, grid)) = &self.catalog.revamp.cards {
             if *at == key {
                 return grid.clone();
             }
         }
-        let grid = Rc::new(self.revamp_cards(&index, today, &query));
+        let grid = Rc::new(self.revamp_cards(&index, today, &inputs));
         self.catalog.revamp.cards = Some((key, grid.clone()));
         grid
+    }
+
+    /// Everything cards are worked out from: the shared data and `inputs`.
+    pub(super) fn revamp_card_key(&self, today: NaiveDate, inputs: &CardInputs) -> u64 {
+        let nav = inputs.nav;
+        crate::lists::key((
+            (
+                self.catalog.revamp.index_epoch(),
+                self.data.notes.revision(),
+                self.catalog.m5.revision,
+                self.catalog.order_revision,
+                self.catalog.nav.revision,
+            ),
+            &self.catalog.nav.views[PROJECT_TAB].favorites,
+            (nav.group_sort, &nav.fold_status),
+            (nav.period, nav.kind, nav.schedule, nav.starred),
+            // Open memo windows matter to the 스티커 filter only.
+            (nav.kind != 0).then(|| self.studio.windows.keys().copied().collect::<Vec<_>>()),
+            &self.data.projects,
+            inputs.settings,
+            inputs.query,
+            today,
+        ))
     }
 
     /// The cards of the project view: the projects the tree shows (not
     /// hidden or deleted; the search on names and memo titles), grouped by
     /// status in the tree's group order, favorites first within a status.
-    pub(super) fn revamp_cards(&self, index: &Index, today: NaiveDate, query: &str) -> Grid {
+    pub(super) fn revamp_cards(
+        &self,
+        index: &Index,
+        today: NaiveDate,
+        inputs: &CardInputs,
+    ) -> Grid {
         let tab = PROJECT_TAB;
-        let nav = self.catalog.nav.views[tab].sanitized();
-        let settings = self.catalog.m5.cards.sanitized();
-        let rows = settings.rows();
+        let nav = inputs.nav;
+        let query = inputs.query;
+        let rows = inputs.settings.rows();
         let filters = nav.period != 0 || nav.kind != 0 || nav.schedule != 0 || nav.starred;
         let open: HashSet<usize> = self.studio.windows.keys().copied().collect();
         let projects: Vec<usize> = index
