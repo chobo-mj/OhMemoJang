@@ -513,22 +513,43 @@ impl App {
         else {
             return;
         };
+        self.desktop.last_action = self.restore_backup_file(dir, &file);
+    }
+    /// Restore a backup `file` into the data folder `dir`; what happened,
+    /// to tell. The data now in use is saved and backed up first; when
+    /// either fails nothing is restored. A save failing after the restore
+    /// is told apart from success (M4.5 R11).
+    pub fn restore_backup_file(&mut self, dir: &std::path::Path, file: &std::path::Path) -> String {
         let Some(from) = file.parent() else {
-            return;
+            return "복원하지 못했습니다: 백업 파일의 위치를 알 수 없습니다".into();
+        };
+        let saved = match crate::storage::read_file(file) {
+            Ok(saved) => saved,
+            Err(e) => return format!("복원하지 못했습니다: {e}"),
         };
         self.autosave(0., true);
-        let _ = crate::storage::backup(dir);
-        match crate::storage::read_file(&file) {
-            Ok(saved) => {
-                // Backups from older versions carry their own pictures.
-                crate::storage::copy_missing(&from.join("images"), &dir.join("images"));
-                self.restore(&saved);
-                self.refresh_guide();
-                self.saving.rewrite();
-                self.autosave(0., true);
-                self.desktop.last_action = format!("복원했습니다: {}", file.display());
-            }
-            Err(e) => self.desktop.last_action = format!("복원하지 못했습니다: {e}"),
+        if !self.saving.error.is_empty() {
+            return format!(
+                "지금 데이터를 저장하지 못해 복원하지 않았습니다: {}",
+                self.saving.error
+            );
+        }
+        if let Err(e) = crate::storage::backup(dir) {
+            return format!("지금 데이터를 백업하지 못해 복원하지 않았습니다: {e}");
+        }
+        // Backups from older versions carry their own pictures.
+        crate::storage::copy_missing(&from.join("images"), &dir.join("images"));
+        self.restore(&saved);
+        self.refresh_guide();
+        self.saving.rewrite();
+        self.autosave(0., true);
+        if self.saving.error.is_empty() {
+            format!("복원했습니다: {}", file.display())
+        } else {
+            format!(
+                "복원했지만 저장하지 못했습니다: {} — 앱을 닫기 전에 데이터 위치를 확인하세요",
+                self.saving.error
+            )
         }
     }
     /// Lock password memos again 1, 5 or 15 minutes after they were

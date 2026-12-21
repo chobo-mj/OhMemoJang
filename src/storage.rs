@@ -1364,9 +1364,14 @@ impl App {
         }
         self.saving.checked = now;
         self.saving.pending = false;
-        let dir = data_dir(&self.prefs.data_path);
-        if self.saving.dir.as_deref() != Some(dir.as_path()) {
-            self.switch_data_dir(&dir);
+        let mut dir = data_dir(&self.prefs.data_path);
+        if self.saving.dir.as_deref() != Some(dir.as_path()) && !self.switch_data_dir(&dir) {
+            // Not switched (the new folder's data could not be kept first):
+            // this save goes where the data already was.
+            match self.saving.dir.clone() {
+                Some(old) => dir = old,
+                None => return,
+            }
         }
         #[cfg_attr(not(feature = "catalog-revamp"), allow(unused_mut))]
         let mut meta = self.meta(&dir);
@@ -1506,21 +1511,31 @@ impl App {
     }
     /// Start saving into `dir`. Pictures of the previous data folder are
     /// copied in the background and stay readable meanwhile; everything is
-    /// written in full to the new folder.
-    fn switch_data_dir(&mut self, dir: &Path) {
-        #[cfg(feature = "catalog-revamp")]
-        self.clear_catalog_transients();
-        if let Some(old) = self.saving.dir.take() {
-            // Data already in the new folder is kept as a backup there
-            // before this workspace is written over it.
+    /// written in full to the new folder. Returns whether it switched: data
+    /// already in the new folder is backed up there first, and when that
+    /// fails nothing is written over it — the setting goes back and saving
+    /// stays where it was (M4.5 R11).
+    fn switch_data_dir(&mut self, dir: &Path) -> bool {
+        if let Some(old) = self.saving.dir.clone() {
             if dir.join(DB).exists() {
                 if let Err(e) = backup(dir) {
-                    self.toast = format!("새 폴더의 기존 데이터를 백업하지 못했습니다: {e}");
+                    let e = format!(
+                        "새 폴더에 있던 데이터를 백업하지 못해 데이터 위치를 바꾸지 않았습니다: {e}"
+                    );
+                    self.toast = e.clone();
+                    self.desktop.last_action = e;
+                    if let Some(path) = self.saving.applied_path.clone() {
+                        self.prefs.data_path = path;
+                    }
+                    return false;
                 }
             }
             let (from, to) = (old.join("images"), dir.join("images"));
             std::thread::spawn(move || copy_missing(&from, &to));
         }
+        #[cfg(feature = "catalog-revamp")]
+        self.clear_catalog_transients();
+        self.saving.dir = None;
         use_image_dir(dir);
         self.saving.notes.clear();
         self.saving.meta = None;
@@ -1533,6 +1548,8 @@ impl App {
             }
         };
         self.saving.dir = Some(dir.to_path_buf());
+        self.saving.applied_path = Some(self.prefs.data_path.clone());
+        true
     }
 }
 
@@ -2033,6 +2050,9 @@ pub struct Saving {
     pending: bool,
     pub error: String,
     dir: Option<PathBuf>,
+    /// The data location setting `dir` came from (put back when a switch
+    /// is refused).
+    applied_path: Option<String>,
     db: Option<rusqlite::Connection>,
     /// Fingerprint of the catalog view record with its navigation state as
     /// last written, and when (`autosave`'s clock).
@@ -2664,6 +2684,92 @@ mod tests {
         assert!(read(&dir).unwrap().unwrap() == newer);
         assert!(dir.join("data.unreadable.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An app saving into `dir`, its first memo titled `title`.
+    fn saving_in(dir: &Path, title: &str) -> App {
+        let mut app = App::sample(NaiveDate::from_ymd_opt(2026, 11, 11).unwrap());
+        app.desktop.autostart = false;
+        app.prefs.data_path = dir.display().to_string();
+        app.data.notes[0].title = title.into();
+        app.autosave(0., true);
+        assert!(app.saving.error.is_empty(), "{}", app.saving.error);
+        app
+    }
+
+    #[test]
+    fn r11_a_data_folder_switch_never_writes_over_data_it_could_not_back_up() {
+        let base =
+            std::env::temp_dir().join(format!("ohmemojang-r11-{}-{}", std::process::id(), line!()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (a_dir, b_dir) = (base.join("a"), base.join("b"));
+        drop(saving_in(&b_dir, "b의 메모"));
+        // b's data cannot be backed up: its "backups" is a file.
+        let _ = std::fs::remove_dir_all(b_dir.join("backups"));
+        std::fs::write(b_dir.join("backups"), b"").unwrap();
+        let before = std::fs::read(b_dir.join(DB)).unwrap();
+        let mut app = saving_in(&a_dir, "a의 메모");
+        app.data.notes[1].title = "옮기기 전 편집".into();
+        app.prefs.data_path = b_dir.display().to_string();
+        app.autosave(1., true);
+        assert_eq!(
+            app.prefs.data_path,
+            a_dir.display().to_string(),
+            "the setting goes back"
+        );
+        assert_eq!(app.saving_dir(), Some(a_dir.clone()));
+        assert!(app.toast.contains("바꾸지 않았습니다"), "{}", app.toast);
+        assert_eq!(
+            std::fs::read(b_dir.join(DB)).unwrap(),
+            before,
+            "nothing written over b"
+        );
+        let a = read(&a_dir).unwrap().unwrap();
+        assert_eq!(
+            a.notes[1].title, "옮기기 전 편집",
+            "the edit was saved in a"
+        );
+        // Once a backup can be made, it switches and keeps b's data there.
+        std::fs::remove_file(b_dir.join("backups")).unwrap();
+        app.prefs.data_path = b_dir.display().to_string();
+        app.autosave(2., true);
+        assert_eq!(app.saving_dir(), Some(b_dir.clone()));
+        assert_eq!(std::fs::read_dir(b_dir.join("backups")).unwrap().count(), 1);
+        drop(app);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn r11_restoring_needs_the_data_in_use_saved_and_backed_up_first() {
+        let base =
+            std::env::temp_dir().join(format!("ohmemojang-r11-{}-{}", std::process::id(), line!()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (dir, source) = (base.join("data"), base.join("source"));
+        drop(saving_in(&source, "백업의 메모"));
+        let mut app = saving_in(&dir, "지금 메모");
+        // The data in use cannot be backed up: nothing is restored.
+        let _ = std::fs::remove_dir_all(dir.join("backups"));
+        std::fs::write(dir.join("backups"), b"").unwrap();
+        let told = app.restore_backup_file(&dir, &source.join(DB));
+        assert!(told.contains("백업하지 못해 복원하지 않았습니다"), "{told}");
+        assert_eq!(app.data.notes[0].title, "지금 메모");
+        // A file that does not read: nothing saved, backed up or restored.
+        let told = app.restore_backup_file(&dir, &base.join("없는.db"));
+        assert!(told.starts_with("복원하지 못했습니다"), "{told}");
+        // With the backup made first, it restores and says so.
+        std::fs::remove_file(dir.join("backups")).unwrap();
+        let told = app.restore_backup_file(&dir, &source.join(DB));
+        assert!(told.starts_with("복원했습니다"), "{told}");
+        assert_eq!(app.data.notes[0].title, "백업의 메모");
+        let kept: Vec<_> = std::fs::read_dir(dir.join("backups"))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(kept.len(), 1, "the data before, kept");
+        let before = read_file(&kept[0].path().join(DB)).unwrap();
+        assert_eq!(before.notes[0].title, "지금 메모");
+        drop(app);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 
