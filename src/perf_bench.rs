@@ -565,6 +565,86 @@ fn m5_rule_suggestion_costs() {
     );
 }
 
+/// M5-4: activity times — the 최근 작업 groups filled (20,000 memos with
+/// times, smart groups open), the save of one changed memo, an idle save,
+/// and what the times add to the database.
+#[cfg(feature = "catalog-revamp")]
+#[test]
+#[ignore]
+fn m5_activity_costs() {
+    let mut app = expanded_app();
+    app.catalog.tab = crate::catalog::FOLDER_TAB;
+    let base = NaiveDate::from_ymd_opt(2026, 11, 17)
+        .unwrap()
+        .and_hms_opt(9, 0, 0)
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("ohmemojang-m54-bench-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let fresh = dir.with_extension("plain");
+    let _ = std::fs::remove_dir_all(&fresh);
+    // Two fresh databases: without any time, then with all three times on
+    // every memo (the most they can add).
+    app.prefs.data_path = fresh.display().to_string();
+    app.autosave(0., true);
+    let size =
+        |dir: &std::path::Path| std::fs::metadata(dir.join("data.db")).map_or(0, |m| m.len());
+    let before = size(&fresh);
+    let record = |app: &App| {
+        serde_json::to_vec(&crate::storage::note_record(&app.data.notes[7])).map_or(0, |v| v.len())
+    };
+    let plain = record(&app);
+    for (k, n) in app.data.notes.untracked_mut().iter_mut().enumerate() {
+        let at = base - chrono::Duration::minutes(k as i64);
+        n.content_modified_at = Some(at);
+        n.last_accessed_at = Some(at);
+        n.membership_changed_at = Some(at);
+    }
+    app.saving = Default::default();
+    app.prefs.data_path = dir.display().to_string();
+    app.autosave(1., true);
+    let after = size(&dir);
+    println!(
+        "m5-4 database 20000 memos, fresh files: {} → {} bytes with three times on every memo (+{} per memo; one record {} → {} bytes)",
+        before,
+        after,
+        after.saturating_sub(before) / 20_000,
+        plain,
+        record(&app)
+    );
+    let _ = std::fs::remove_dir_all(&fresh);
+    // One changed memo: its content print and record.
+    let mut one = Vec::new();
+    let mut idle = Vec::new();
+    for k in 0..5 {
+        app.data.notes[7].title = format!("메모 7 수정 {k}");
+        app.saving.request();
+        let start = Instant::now();
+        app.autosave(10. + 10. * k as f64, false);
+        one.push(start.elapsed().as_secs_f64() * 1000.);
+        app.saving.request();
+        let start = Instant::now();
+        app.autosave(15. + 10. * k as f64, false);
+        idle.push(start.elapsed().as_secs_f64() * 1000.);
+    }
+    one.sort_by(f64::total_cmp);
+    idle.sort_by(f64::total_cmp);
+    println!(
+        "m5-4 autosave 20000 memos: one memo changed median {:.2} ms, idle median {:.2} ms; stamped: {}",
+        one[2],
+        idle[2],
+        app.data.notes[7].content_modified_at != Some(base - chrono::Duration::minutes(7))
+    );
+    app.bench_smart(true);
+    frames(
+        "m5-4 expanded folders 20000 smart groups open, 최근 작업 filled",
+        &mut app,
+        40,
+        |a, ui| a.catalog_ui(ui),
+    );
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 #[ignore]
 fn page_frame_costs() {

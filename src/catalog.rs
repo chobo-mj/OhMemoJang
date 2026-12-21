@@ -15,6 +15,11 @@ mod projects;
 use projects::ProjectBranch;
 pub(crate) use projects::ProjectFolder;
 #[cfg(feature = "catalog-revamp")]
+#[path = "catalog_activity.rs"]
+mod activity;
+#[cfg(feature = "catalog-revamp")]
+pub(crate) use activity::content_print;
+#[cfg(feature = "catalog-revamp")]
 #[path = "catalog_appearance.rs"]
 mod appearance;
 #[cfg(feature = "catalog-revamp")]
@@ -163,6 +168,10 @@ pub struct Catalog {
     /// What M5 keeps (user smart folders, ...), in the same record.
     #[cfg(feature = "catalog-revamp")]
     m5: m5::M5Store,
+    /// Content fingerprints and opening times for the activity stamps
+    /// (M5-4), per workspace.
+    #[cfg(feature = "catalog-revamp")]
+    activity: activity::Tracker,
     /// Fields of the saved view record this version does not know, and
     /// style sections it could not read (written back as they are).
     view_extra: serde_json::Map<String, serde_json::Value>,

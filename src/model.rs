@@ -71,6 +71,16 @@ pub struct Note {
     pub has_image: bool,
     pub has_table: bool,
     pub has_link: bool,
+    /// When the user last changed what it says (title, body, tabs, tables,
+    /// pictures, formatting); `None`: never recorded. Stamped by the
+    /// development catalog only (M5-4); never filled in afterwards.
+    pub content_modified_at: Option<NaiveDateTime>,
+    /// When the user last opened or selected it (repeats within 30 s are
+    /// one; a session restoring its windows is not).
+    pub last_accessed_at: Option<NaiveDateTime>,
+    /// When its general folder or project place last changed (undo and
+    /// redo too; reordering, hiding and renaming are not).
+    pub membership_changed_at: Option<NaiveDateTime>,
     pub pos: Vec2,
 }
 impl Note {
@@ -113,6 +123,9 @@ impl Note {
             has_image: false,
             has_table: false,
             has_link: false,
+            content_modified_at: None,
+            last_accessed_at: None,
+            membership_changed_at: None,
             pos: Vec2::new(30. + (i % 3) as f32 * 300., 30. + (i / 3) as f32 * 240.),
         }
     }
@@ -330,6 +343,13 @@ impl Notes {
     /// releasing a picture's texture).
     pub fn untracked_mut(&mut self) -> &mut [Note] {
         &mut self.items
+    }
+    /// A memo to change for the next save only: no change of the list
+    /// (its activity times, M5-4; what reads them keeps its own count).
+    #[cfg(feature = "catalog-revamp")]
+    pub fn quiet_mut(&mut self, i: usize) -> &mut Note {
+        self.touched.insert(i);
+        &mut self.items[i]
     }
     /// The memos handed out for changing since the last call; `None` when
     /// any of them may have changed.

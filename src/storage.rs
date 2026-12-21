@@ -148,6 +148,14 @@ pub struct NoteRec {
     pub has_table: bool,
     pub has_link: bool,
     pub pos: [f32; 2],
+    /// Recorded activity times (M5-4); absent when never recorded, so older
+    /// records read and write as they were.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_modified_at: Option<NaiveDateTime>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_accessed_at: Option<NaiveDateTime>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub membership_changed_at: Option<NaiveDateTime>,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
@@ -951,12 +959,24 @@ fn note_rec(n: &Note) -> NoteRec {
         has_table: n.has_table,
         has_link: n.has_link,
         pos: [n.pos.x, n.pos.y],
+        content_modified_at: n.content_modified_at,
+        last_accessed_at: n.last_accessed_at,
+        membership_changed_at: n.membership_changed_at,
     }
+}
+
+/// A memo as it is saved (M5-4 tests compare contents with it).
+#[cfg(all(test, feature = "catalog-revamp"))]
+pub(crate) fn note_record(n: &Note) -> NoteRec {
+    note_rec(n)
 }
 
 fn note_from(r: &NoteRec, i: usize) -> Note {
     let mut n = Note::new(&r.title, r.date, i);
     n.body = r.body.clone();
+    n.content_modified_at = r.content_modified_at;
+    n.last_accessed_at = r.last_accessed_at;
+    n.membership_changed_at = r.membership_changed_at;
     n.document = doc_from(&r.document);
     n.reminder = r.reminder;
     n.alarm_repeat = r.alarm_repeat.min(4);
@@ -1340,6 +1360,14 @@ impl App {
         let mut changed = vec![];
         for i in look.into_iter().filter(|&i| i < count) {
             let rec = note_rec(&self.data.notes[i]);
+            // M5-4: a real change of what the memo says stamps it (the
+            // record is made again with the time).
+            #[cfg(feature = "catalog-revamp")]
+            let rec = if self.revamp_stamp_content(i, &rec) {
+                note_rec(&self.data.notes[i])
+            } else {
+                rec
+            };
             let h = fingerprint(&rec);
             if self.saving.notes.get(i) != Some(&h) {
                 changed.push((i, rec));
@@ -1394,12 +1422,31 @@ impl App {
         self.switch_data_dir(dir);
         #[cfg_attr(not(feature = "catalog-revamp"), allow(unused_mut))]
         let mut meta = self.meta(dir);
-        self.saving.notes = self
-            .data
-            .notes
-            .iter()
-            .map(|n| fingerprint(&note_rec(n)))
-            .collect();
+        // The development build also keeps each memo's content print (M5-4)
+        // from the same records.
+        #[cfg(feature = "catalog-revamp")]
+        {
+            let (notes, content): (Vec<u64>, Vec<u64>) = self
+                .data
+                .notes
+                .iter()
+                .map(|n| {
+                    let rec = note_rec(n);
+                    (fingerprint(&rec), crate::catalog::content_print(&rec))
+                })
+                .unzip();
+            self.saving.notes = notes;
+            self.revamp_activity_seen(content);
+        }
+        #[cfg(not(feature = "catalog-revamp"))]
+        {
+            self.saving.notes = self
+                .data
+                .notes
+                .iter()
+                .map(|n| fingerprint(&note_rec(n)))
+                .collect();
+        }
         #[cfg(feature = "catalog-revamp")]
         {
             let (settled, view) = self.settled_hashes(&mut meta);
@@ -1917,6 +1964,12 @@ fn backup_named(dir: &Path, prefix: &str) -> Result<PathBuf, String> {
     db.execute("VACUUM INTO ?1", [target.join(DB).to_string_lossy()])
         .map_err(|e| e.to_string())?;
     Ok(target)
+}
+
+/// A fingerprint of any record (streamed, nothing kept).
+#[cfg(feature = "catalog-revamp")]
+pub(crate) fn print(rec: &impl Serialize) -> u64 {
+    fingerprint(rec)
 }
 
 /// A fingerprint of a record as it would be written.

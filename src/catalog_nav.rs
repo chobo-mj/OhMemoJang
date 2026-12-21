@@ -117,10 +117,32 @@ pub(super) enum Smart {
     Stickers,
     Wiki,
     Completed,
+    /// 최근 작업 (M5-4): recorded activity times.
+    RecentOpened,
+    RecentModified,
+    RecentClassified,
+    RecentCompleted,
+    Neglected,
+    Unrecorded,
 }
 
 impl Smart {
-    pub(super) const ALL: [Self; 10] = [
+    /// The 최근 작업 groups, in `activity::Recent::shown` bit order.
+    pub(super) const RECENT: [Self; 6] = [
+        Self::RecentOpened,
+        Self::RecentModified,
+        Self::RecentClassified,
+        Self::RecentCompleted,
+        Self::Neglected,
+        Self::Unrecorded,
+    ];
+
+    /// Its place among the 최근 작업 groups.
+    pub(super) fn recent(self) -> Option<usize> {
+        Self::RECENT.iter().position(|&s| s == self)
+    }
+
+    pub(super) const ALL: [Self; 16] = [
         Self::Today,
         Self::Week,
         Self::DueToday,
@@ -131,6 +153,12 @@ impl Smart {
         Self::Stickers,
         Self::Wiki,
         Self::Completed,
+        Self::RecentOpened,
+        Self::RecentModified,
+        Self::RecentClassified,
+        Self::RecentCompleted,
+        Self::Neglected,
+        Self::Unrecorded,
     ];
 
     pub(super) fn code(self) -> u8 {
@@ -153,6 +181,12 @@ impl Smart {
             Self::Stickers => "열린 스티커",
             Self::Wiki => "위키",
             Self::Completed => "완료",
+            Self::RecentOpened => "최근 열어본",
+            Self::RecentModified => "최근 수정한",
+            Self::RecentClassified => "최근 분류한",
+            Self::RecentCompleted => "최근 완료한",
+            Self::Neglected => "오래 방치된",
+            Self::Unrecorded => "수정일 미기록",
         }
     }
 
@@ -169,6 +203,18 @@ impl Smart {
             Self::Stickers => "지금 스티커나 편집창으로 열려 있는 메모",
             Self::Wiki => "위키 메모 (완료 여부와 무관)",
             Self::Completed => "완료한 메모 (위키 제외)",
+            Self::RecentOpened => {
+                "직접 열거나 고른 메모, 최근 것부터 (같은 메모는 30초 안이면 한 번으로 기록)"
+            }
+            Self::RecentModified => {
+                "제목·본문·표·이미지·서식을 바꾼 메모, 최근 것부터 (기간은 보기 메뉴)"
+            }
+            Self::RecentClassified => "폴더나 프로젝트 위치를 바꾼 메모, 최근 것부터",
+            Self::RecentCompleted => "완료한 메모(위키 제외), 최근 완료부터",
+            Self::Neglected => "내용을 바꾼 지 오래된 미완료 메모 (수정 시각이 기록된 메모만)",
+            Self::Unrecorded => {
+                "수정 시각이 아직 기록되지 않은 메모 (만든 순서, 수정일로 보지 않음)"
+            }
         }
     }
 
@@ -184,6 +230,12 @@ impl Smart {
             Self::Stickers => Icon::Sticky,
             Self::Wiki => Icon::Book,
             Self::Completed => Icon::CircleCheck,
+            Self::RecentOpened => Icon::History,
+            Self::RecentModified => Icon::Edit,
+            Self::RecentClassified => Icon::MoveFolder,
+            Self::RecentCompleted => Icon::Check,
+            Self::Neglected => Icon::Alarm,
+            Self::Unrecorded => Icon::Minus,
         }
     }
 
@@ -192,17 +244,53 @@ impl Smart {
     /// 열린 스티커 takes any memo with an open window.
     #[cfg(test)]
     pub(super) fn holds(self, note: &Note, bucket: Bucket, today: NaiveDate, open: bool) -> bool {
-        kinds(note, bucket, today, open) & (1 << self.code()) != 0
+        kinds(note, bucket, today, open, super::activity::Recent::all()) & (1 << self.code()) != 0
     }
 }
 
 /// Every smart group a memo belongs to, as bits by `Smart::code`, worked
 /// out once (the rules of `Smart::holds`).
-pub(super) fn kinds(note: &Note, bucket: Bucket, today: NaiveDate, open: bool) -> u16 {
+pub(super) fn kinds(
+    note: &Note,
+    bucket: Bucket,
+    today: NaiveDate,
+    open: bool,
+    recent: super::activity::Recent,
+) -> u16 {
     let bit = |s: Smart, on: bool| u16::from(on) << s.code();
     let mut out = bit(Smart::Stickers, open)
         | bit(Smart::Wiki, bucket == Bucket::Wiki)
         | bit(Smart::Completed, bucket == Bucket::Completed);
+    // 최근 작업 (M5-4): only the groups shown, from recorded times only.
+    let within = |at: Option<chrono::NaiveDateTime>, days: u16| {
+        at.is_some_and(|t| (0..i64::from(days)).contains(&(today - t.date()).num_days()))
+    };
+    let shown = |s: Smart| s.recent().is_some_and(|k| recent.shows(k));
+    out |= bit(
+        Smart::RecentOpened,
+        shown(Smart::RecentOpened) && note.last_accessed_at.is_some(),
+    ) | bit(
+        Smart::RecentModified,
+        shown(Smart::RecentModified) && within(note.content_modified_at, recent.days),
+    ) | bit(
+        Smart::RecentClassified,
+        shown(Smart::RecentClassified) && within(note.membership_changed_at, recent.days),
+    ) | bit(
+        Smart::RecentCompleted,
+        shown(Smart::RecentCompleted)
+            && bucket == Bucket::Completed
+            && within(note.completed, recent.days),
+    ) | bit(
+        Smart::Neglected,
+        shown(Smart::Neglected)
+            && bucket == Bucket::Active
+            && note
+                .content_modified_at
+                .is_some_and(|t| (today - t.date()).num_days() > i64::from(recent.stale)),
+    ) | bit(
+        Smart::Unrecorded,
+        shown(Smart::Unrecorded) && note.content_modified_at.is_none(),
+    );
     if bucket == Bucket::Active {
         let age = (today - note.created.date()).num_days();
         out |= bit(Smart::Today, age == 0)

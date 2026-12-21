@@ -115,7 +115,8 @@ impl From<&Note> for NoteFields {
 }
 
 /// A fingerprint of what smart groups, filters and schedule order read of
-/// every memo: importance and the schedule.
+/// every memo: importance, the schedule and the recorded activity times
+/// (M5-4: one pass for all of them).
 pub(super) fn schedule_fingerprint(notes: &crate::model::Notes) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -127,6 +128,12 @@ pub(super) fn schedule_fingerprint(notes: &crate::model::Notes) -> u64 {
             n.deadline,
             n.duration,
             n.recurring || !n.repeat.is_none(),
+            (
+                n.content_modified_at,
+                n.last_accessed_at,
+                n.membership_changed_at,
+                n.completed,
+            ),
         )
             .hash(&mut h);
     }

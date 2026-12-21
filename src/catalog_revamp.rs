@@ -749,6 +749,7 @@ impl<'a> Builder<'a> {
     }
 
     fn smart_lists(&self) -> Vec<Vec<usize>> {
+        let recent = self.app.catalog.m5.recent.sanitized();
         let mut lists = vec![Vec::new(); Smart::ALL.len()];
         for (&node, members) in &self.index.groups {
             if !self.of_axis(node) || self.is_hidden(node) {
@@ -767,6 +768,7 @@ impl<'a> Builder<'a> {
                         bucket,
                         self.today,
                         self.is_open_window(id),
+                        recent,
                     );
                     if bits == 0 {
                         continue;
@@ -779,8 +781,28 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        for ids in &mut lists {
-            ids.sort_unstable_by_key(|&id| self.rank[id]);
+        for (k, ids) in lists.iter_mut().enumerate() {
+            // 최근 작업: newest first by their time (M5-4).
+            let notes = &self.app.data.notes;
+            let time: Option<fn(&Note) -> Option<chrono::NaiveDateTime>> = match Smart::ALL[k] {
+                Smart::RecentOpened => Some(|n| n.last_accessed_at),
+                Smart::RecentModified | Smart::Neglected => Some(|n| n.content_modified_at),
+                Smart::RecentClassified => Some(|n| n.membership_changed_at),
+                Smart::RecentCompleted => Some(|n| n.completed),
+                Smart::Unrecorded => Some(|n| Some(n.created)),
+                _ => None,
+            };
+            match time {
+                Some(time) => {
+                    ids.sort_unstable_by(|&a, &b| {
+                        time(&notes[b]).cmp(&time(&notes[a])).then(a.cmp(&b))
+                    });
+                    if Smart::ALL[k] == Smart::RecentOpened {
+                        ids.truncate(usize::from(recent.opened));
+                    }
+                }
+                None => ids.sort_unstable_by_key(|&id| self.rank[id]),
+            }
         }
         lists
     }
@@ -1080,8 +1102,9 @@ pub(super) struct ViewState {
     titles: Option<((u64, usize), u64)>,
     /// `ranks` for (index epoch, memo sort, titles when sorted by name).
     ranks: Option<(u64, Rc<Vec<u32>>)>,
-    /// `index::schedule_fingerprint` at a note revision and count.
-    schedules: Option<((u64, usize), u64)>,
+    /// `index::schedule_fingerprint` at a note revision, activity stamp
+    /// count (M5-4) and note count.
+    schedules: Option<((u64, u64, usize), u64)>,
     /// The hidden-folder dialog while it is open (folder view only).
     pub(super) hidden_dialog: Option<super::hidden::Dialog>,
     /// This frame's fonts, density and color display of the current view.
@@ -1103,6 +1126,11 @@ pub(super) struct ViewState {
     last_projection: Option<Rc<Projection>>,
     /// The folder deletion waiting for its confirmation.
     pub(super) delete_dialog: Option<super::panes::DeleteDialog>,
+    /// The memo the preview moved to by itself this frame (R03): not an
+    /// access by the user (M5-4).
+    auto_selected: Option<usize>,
+    /// The memo selected when the view last looked (M5-4).
+    seen_selected: Option<usize>,
     /// A selected user smart folder per view, shown instead of the selected
     /// group (M5-1).
     pub(super) mine: [Option<u64>; 2],
@@ -1175,6 +1203,8 @@ impl Default for ViewState {
             preview_key: None,
             last_projection: None,
             delete_dialog: None,
+            auto_selected: None,
+            seen_selected: None,
             mine: [None; 2],
             mine_cache: Default::default(),
             mine_editor: None,
@@ -1344,9 +1374,15 @@ impl App {
             || nav.starred
             || nav.sort == 3
             || mine_reads.schedules
+            || mine_reads.activity
             || sort_reads.1)
             .then(|| {
-                let revision = (self.data.notes.revision(), self.data.notes.len());
+                // Activity stamps do not count as list changes (M5-4).
+                let revision = (
+                    self.data.notes.revision(),
+                    self.catalog.activity.revision,
+                    self.data.notes.len(),
+                );
                 match state.schedules {
                     Some((at, hash)) if at == revision => hash,
                     _ => {
@@ -1368,7 +1404,8 @@ impl App {
                 open: &open,
                 titles,
                 schedules,
-                activity: None,
+                // The schedule fingerprint holds the activity times too.
+                activity: schedules,
             },
         );
         let key = crate::lists::key((
@@ -1545,6 +1582,7 @@ impl App {
             self.catalog.find_selection = None;
             if let Some(next) = next {
                 self.catalog.selected = Some(next);
+                self.catalog.revamp.auto_selected = Some(next);
                 self.catalog.revamp.scroll_to = Some(ScrollTo::Memo(next));
             } else {
                 self.catalog.selected = None;
@@ -1577,6 +1615,7 @@ impl App {
     fn catalog_revamp_view(&mut self, ui: &mut egui::Ui) {
         // Results from the all-memos search belong to its own view.
         self.catalog.results_open = false;
+        self.catalog.revamp.auto_selected = None;
         let tab = self.catalog.tab.min(1);
         let folder_view = tab == FOLDER_TAB;
         self.catalog.revamp.look = Rc::new(self.revamp_resolve_look(ui, tab));
@@ -1673,6 +1712,15 @@ impl App {
         let after = self.revamp_nav_live(tab);
         if after != before {
             self.revamp_store_nav(tab, &before, after);
+        }
+        // A memo the user selected (here or elsewhere since the last look)
+        // is an access (M5-4); not the one the preview moved to by itself.
+        let selected = self.catalog.selected;
+        if selected != self.catalog.revamp.seen_selected {
+            self.catalog.revamp.seen_selected = selected;
+            if let Some(id) = selected.filter(|&id| Some(id) != self.catalog.revamp.auto_selected) {
+                self.revamp_touch_access(id, Local::now().timestamp() as f64);
+            }
         }
     }
 

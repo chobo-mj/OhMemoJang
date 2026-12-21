@@ -709,9 +709,13 @@ pub(super) enum Activity {
 }
 
 /// When a memo was last changed, opened or classified; `None` when that was
-/// never recorded (M5-1: nothing is recorded yet).
-pub(super) fn activity_time(_note: &Note, _which: Activity) -> Option<chrono::NaiveDateTime> {
-    None
+/// never recorded (M5-4).
+pub(super) fn activity_time(note: &Note, which: Activity) -> Option<chrono::NaiveDateTime> {
+    match which {
+        Activity::Modified => note.content_modified_at,
+        Activity::Accessed => note.last_accessed_at,
+        Activity::Classified => note.membership_changed_at,
+    }
 }
 
 /// A recorded time against a day range; a time never recorded matches only

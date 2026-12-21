@@ -259,6 +259,11 @@ pub(super) enum NavAct {
     GroupOrder(super::sort::SortScope),
     /// The classification rules (M5-3).
     Rules,
+    /// 최근 작업 groups (M5-4): show or hide one, their periods.
+    RecentShow(u8),
+    RecentDays(u16),
+    RecentOpened(u16),
+    RecentStale(u16),
     SearchScope(u8),
     Builtin(usize),
     Preset(usize),
@@ -1357,6 +1362,49 @@ impl App {
                 {
                     act = Some(Act::Nav(NavAct::NewMine));
                 }
+                ui.menu_button("최근 작업 그룹", |ui| {
+                    let recent = self.catalog.m5.recent.sanitized();
+                    for (k, kind) in super::nav::Smart::RECENT.into_iter().enumerate() {
+                        if icons::menu_item(ui, kind.icon(), kind.title(), Some(recent.shows(k)))
+                            .on_hover_text(kind.rule())
+                            .clicked()
+                        {
+                            act = Some(Act::Nav(NavAct::RecentShow(k as u8)));
+                        }
+                    }
+                    ui.separator();
+                    for (label, days, current) in [
+                        ("기간 7일", 7, recent.days),
+                        ("기간 30일", 30, recent.days),
+                        ("기간 90일", 90, recent.days),
+                    ] {
+                        if Self::revamp_choice(ui, Icon::Calendar, label, current == days) {
+                            act = Some(Act::Nav(NavAct::RecentDays(days)));
+                        }
+                    }
+                    ui.separator();
+                    for count in [20, 50, 100] {
+                        if Self::revamp_choice(
+                            ui,
+                            Icon::History,
+                            &format!("최근 열어본 {count}개"),
+                            recent.opened == count,
+                        ) {
+                            act = Some(Act::Nav(NavAct::RecentOpened(count)));
+                        }
+                    }
+                    ui.separator();
+                    for days in [7, 30, 90] {
+                        if Self::revamp_choice(
+                            ui,
+                            Icon::Alarm,
+                            &format!("오래 방치: {days}일 넘게"),
+                            recent.stale == days,
+                        ) {
+                            act = Some(Act::Nav(NavAct::RecentStale(days)));
+                        }
+                    }
+                });
                 if icons::menu_item(ui, Icon::CircleCheck, "분류 규칙…", None)
                     .on_hover_text(
                         "미분류 메모의 분류를 제안할 규칙 — 추천 아이콘을 눌러야 제안됩니다",
@@ -1584,6 +1632,20 @@ impl App {
             NavAct::NewMine => self.revamp_new_mine(),
             NavAct::GroupOrder(scope) => self.revamp_open_sort(scope),
             NavAct::Rules => self.catalog.revamp.rules.manager = true,
+            NavAct::RecentShow(_)
+            | NavAct::RecentDays(_)
+            | NavAct::RecentOpened(_)
+            | NavAct::RecentStale(_) => {
+                if self.catalog.m5.set_recent(|r| match change {
+                    NavAct::RecentShow(k) => r.shown ^= 1 << k,
+                    NavAct::RecentDays(d) => r.days = d,
+                    NavAct::RecentOpened(n) => r.opened = n,
+                    NavAct::RecentStale(d) => r.stale = d,
+                    _ => {}
+                }) {
+                    self.saving.request();
+                }
+            }
             NavAct::DeletePreset(at) => {
                 let name = self
                     .catalog

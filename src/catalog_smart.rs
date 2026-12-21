@@ -133,9 +133,11 @@ fn candidates(app: &App, index: &Index, tab: usize) -> Vec<usize> {
 }
 
 impl App {
-    /// Whether recorded activity times are there to read (M5-4).
+    /// Whether recorded activity times are there to read (M5-4: they are
+    /// recorded from now on; older memos have none, which conditions on
+    /// them treat as unknown).
     pub(super) fn revamp_activity_recorded(&self) -> bool {
-        false
+        true
     }
 
     /// The user smart folders of the view with their memos. A result is

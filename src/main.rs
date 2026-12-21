@@ -483,6 +483,12 @@ impl App {
             self.ask_unlock(i, false);
             return;
         }
+        // Opened by the user (restoring a session does not come here).
+        #[cfg(feature = "catalog-revamp")]
+        {
+            let now = Local::now().timestamp() as f64;
+            self.revamp_touch_access(i, now);
+        }
         self.active = i;
         self.extra.edit_occurrence = self.data.notes[i]
             .occurrence_completed

@@ -596,6 +596,8 @@ impl App {
                 if !self.revamp_apply_folder_delete(deletion, forward) {
                     return false;
                 }
+                // Memos released from (or returned to) the folder were filed.
+                self.revamp_stamp_membership(deletion.released.iter().copied());
                 let name = self.catalog.folders[deletion.root].title.clone();
                 self.toast = match (forward, deletion.with_notes) {
                     (true, true) => format!(
@@ -627,6 +629,17 @@ impl App {
                 (changes.len(), "메모 색 변경")
             }
         };
+        // M5-4: memos filed elsewhere (also by undo and redo).
+        #[cfg(feature = "catalog-revamp")]
+        {
+            let moved: Vec<usize> = match edit {
+                Edit::Folder(changes) => changes.iter().map(|c| c.0).collect(),
+                Edit::Project(changes) => changes.iter().map(|c| c.0).collect(),
+                Edit::Classify(changes) => changes.iter().map(|c| c.id).collect(),
+                _ => Vec::new(),
+            };
+            self.revamp_stamp_membership(moved);
+        }
         self.toast = if count == 0 {
             verb.into()
         } else {

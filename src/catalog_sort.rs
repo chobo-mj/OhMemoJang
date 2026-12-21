@@ -375,7 +375,15 @@ impl App {
             if let Effective::Auto(keys) = e {
                 for k in keys {
                     reads.0 |= k.field == SortField::Title;
-                    reads.1 |= matches!(k.field, SortField::Schedule | SortField::Starred);
+                    reads.1 |= matches!(
+                        k.field,
+                        SortField::Schedule
+                            | SortField::Starred
+                            | SortField::Modified
+                            | SortField::Accessed
+                            | SortField::Classified
+                            | SortField::Completed
+                    );
                 }
             }
         };
