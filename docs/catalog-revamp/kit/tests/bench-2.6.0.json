@@ -1,0 +1,882 @@
+{
+  "folders 1500": {
+    "p50": 0.24,
+    "p95": 0.29,
+    "p95_runs": [
+      0.29,
+      0.34,
+      0.26,
+      0.29,
+      0.4
+    ]
+  },
+  "all memos 1500": {
+    "p50": 0.8,
+    "p95": 1.15,
+    "p95_runs": [
+      0.97,
+      1.17,
+      1.15,
+      0.95,
+      1.58
+    ]
+  },
+  "projects 1500": {
+    "p50": 0.13,
+    "p95": 0.24,
+    "p95_runs": [
+      0.38,
+      0.24,
+      0.24,
+      0.31,
+      0.13
+    ]
+  },
+  "folders 20000": {
+    "p50": 0.15,
+    "p95": 0.23,
+    "p95_runs": [
+      0.23,
+      0.29,
+      0.25,
+      0.18,
+      0.18
+    ]
+  },
+  "all memos 20000": {
+    "p50": 1.16,
+    "p95": 1.68,
+    "p95_runs": [
+      2.12,
+      1.58,
+      1.68,
+      1.58,
+      1.68
+    ]
+  },
+  "projects 20000": {
+    "p50": 0.13,
+    "p95": 0.21,
+    "p95_runs": [
+      0.12,
+      0.21,
+      0.3,
+      0.13,
+      0.54
+    ]
+  },
+  "expanded folders 20000 preview=false": {
+    "p50": 0.33,
+    "p95": 0.58,
+    "p95_runs": [
+      0.57,
+      0.93,
+      0.39,
+      0.58,
+      0.65
+    ]
+  },
+  "expanded folders 20000 preview=true": {
+    "p50": 0.89,
+    "p95": 1.77,
+    "p95_runs": [
+      1.54,
+      1.77,
+      2.1,
+      1.57,
+      1.79
+    ]
+  },
+  "expanded projects 20000 preview=false": {
+    "p50": 0.36,
+    "p95": 0.57,
+    "p95_runs": [
+      0.44,
+      0.59,
+      0.37,
+      0.77,
+      0.57
+    ]
+  },
+  "expanded projects 20000 preview=true": {
+    "p50": 0.8,
+    "p95": 1.71,
+    "p95_runs": [
+      2.16,
+      0.95,
+      1.71,
+      1.46,
+      1.76
+    ]
+  },
+  "expanded folders 20000 hidden=500": {
+    "p50": 0.37,
+    "p95": 0.74,
+    "p95_runs": [
+      0.74,
+      0.37,
+      0.53,
+      0.87,
+      0.74
+    ]
+  },
+  "expanded folders 20000 hide/reveal 20 every frame": {
+    "p50": 1.51,
+    "p95": 2.62,
+    "p95_runs": [
+      2.62,
+      2.15,
+      2.43,
+      2.79,
+      2.85
+    ]
+  },
+  "expanded folders 20000 three panes": {
+    "p50": 0.46,
+    "p95": 0.57,
+    "p95_runs": [
+      0.5,
+      0.57,
+      0.51,
+      0.7,
+      1.22
+    ]
+  },
+  "expanded folders 20000 smart groups open": {
+    "p50": 0.54,
+    "p95": 1.1,
+    "p95_runs": [
+      1.01,
+      1.1,
+      1.11,
+      1.14,
+      0.77
+    ]
+  },
+  "expanded folders 20000 smart groups open, hide/reveal every frame": {
+    "p50": 4.83,
+    "p95": 7.37,
+    "p95_runs": [
+      8.08,
+      6.86,
+      7.48,
+      7.37,
+      6.91
+    ]
+  },
+  "expanded folders 20000 search": {
+    "p50": 0.49,
+    "p95": 0.67,
+    "p95_runs": [
+      0.7,
+      0.59,
+      0.52,
+      0.67,
+      0.82
+    ]
+  },
+  "expanded folders 20000 search changed every frame": {
+    "p50": 5.55,
+    "p95": 8.29,
+    "p95_runs": [
+      8.29,
+      9.58,
+      8.32,
+      8.03,
+      7.76
+    ]
+  },
+  "expanded projects 20000 statuses + details": {
+    "p50": 0.35,
+    "p95": 0.6,
+    "p95_runs": [
+      0.36,
+      0.52,
+      0.6,
+      0.64,
+      0.87
+    ]
+  },
+  "m5-4 expanded folders 20000 smart groups open, 최근 작업 filled": {
+    "p50": 0.34,
+    "p95": 0.43,
+    "p95_runs": [
+      0.59,
+      0.37,
+      0.79,
+      0.37,
+      0.43
+    ]
+  },
+  "m5-0 folders 1500 idle": {
+    "p50": 0.14,
+    "p95": 0.17,
+    "p95_runs": [
+      0.3,
+      0.38,
+      0.17,
+      0.16,
+      0.15
+    ]
+  },
+  "m5-0 projects 1500 idle": {
+    "p50": 0.17,
+    "p95": 0.22,
+    "p95_runs": [
+      0.21,
+      0.22,
+      0.13,
+      0.3,
+      0.37
+    ]
+  },
+  "m5-0 folders 20000 idle": {
+    "p50": 0.21,
+    "p95": 0.31,
+    "p95_runs": [
+      0.38,
+      0.31,
+      0.39,
+      0.2,
+      0.17
+    ]
+  },
+  "m5-0 projects 20000 idle": {
+    "p50": 0.15,
+    "p95": 0.19,
+    "p95_runs": [
+      0.31,
+      0.19,
+      0.15,
+      0.34,
+      0.18
+    ]
+  },
+  "m5-0 expanded folders 20000 idle": {
+    "p50": 0.35,
+    "p95": 0.55,
+    "p95_runs": [
+      0.55,
+      0.74,
+      0.36,
+      0.79,
+      0.37
+    ]
+  },
+  "m5-0 expanded folders 20000 scroll": {
+    "p50": 0.35,
+    "p95": 0.64,
+    "p95_runs": [
+      0.64,
+      0.36,
+      0.9,
+      0.62,
+      0.71
+    ]
+  },
+  "m5-0 expanded folders 20000 selection change": {
+    "p50": 0.78,
+    "p95": 1.39,
+    "p95_runs": [
+      1.39,
+      1.67,
+      1.4,
+      1.17,
+      1.33
+    ]
+  },
+  "m5-0 expanded folders 20000 edit one memo": {
+    "p50": 0.81,
+    "p95": 1.69,
+    "p95_runs": [
+      1.69,
+      2.04,
+      2.1,
+      1.16,
+      1.16
+    ]
+  },
+  "m5-0 expanded folders 20000 classification change": {
+    "p50": 4.16,
+    "p95": 6.65,
+    "p95_runs": [
+      6.65,
+      5.94,
+      7.59,
+      6.73,
+      5.84
+    ]
+  },
+  "m5-0 expanded folders 20000 search": {
+    "p50": 0.34,
+    "p95": 0.41,
+    "p95_runs": [
+      0.37,
+      0.73,
+      0.37,
+      0.52,
+      0.41
+    ]
+  },
+  "m5-0 expanded folders 20000 중요 filter changed every frame": {
+    "p50": 1.67,
+    "p95": 3.13,
+    "p95_runs": [
+      3.13,
+      2.36,
+      2.8,
+      3.24,
+      3.22
+    ]
+  },
+  "m5-0 expanded folders 20000 30 memo windows open": {
+    "p50": 0.33,
+    "p95": 0.38,
+    "p95_runs": [
+      0.36,
+      0.35,
+      0.63,
+      1.42,
+      0.38
+    ]
+  },
+  "m5-0 expanded projects 20000 idle": {
+    "p50": 0.34,
+    "p95": 0.52,
+    "p95_runs": [
+      0.77,
+      0.72,
+      0.33,
+      0.44,
+      0.52
+    ]
+  },
+  "m5-0 expanded projects 20000 scroll": {
+    "p50": 0.33,
+    "p95": 0.49,
+    "p95_runs": [
+      0.8,
+      0.42,
+      0.54,
+      0.49,
+      0.4
+    ]
+  },
+  "m5-0 expanded projects 20000 selection change": {
+    "p50": 0.79,
+    "p95": 1.65,
+    "p95_runs": [
+      1.65,
+      1.93,
+      1.68,
+      1.33,
+      1.44
+    ]
+  },
+  "m5-0 expanded projects 20000 edit one memo": {
+    "p50": 0.8,
+    "p95": 1.66,
+    "p95_runs": [
+      1.82,
+      1.83,
+      1.18,
+      1.6,
+      1.66
+    ]
+  },
+  "m5-0 expanded projects 20000 classification change": {
+    "p50": 4.23,
+    "p95": 6.98,
+    "p95_runs": [
+      6.98,
+      6.9,
+      5.14,
+      7.51,
+      7.78
+    ]
+  },
+  "m5-0 expanded projects 20000 search": {
+    "p50": 0.33,
+    "p95": 0.39,
+    "p95_runs": [
+      0.39,
+      0.35,
+      0.42,
+      0.37,
+      0.71
+    ]
+  },
+  "m5-0 expanded projects 20000 중요 filter changed every frame": {
+    "p50": 1.23,
+    "p95": 2.54,
+    "p95_runs": [
+      2.89,
+      1.88,
+      2.54,
+      2.79,
+      2.5
+    ]
+  },
+  "m5-0 expanded projects 20000 30 memo windows open": {
+    "p50": 0.33,
+    "p95": 0.59,
+    "p95_runs": [
+      0.6,
+      0.35,
+      0.33,
+      0.59,
+      0.83
+    ]
+  },
+  "m5-5 cards 200 projects 20000 density 0 idle": {
+    "p50": 0.57,
+    "p95": 0.98,
+    "p95_runs": [
+      1.3,
+      1.08,
+      0.98,
+      0.66,
+      0.65
+    ]
+  },
+  "m5-5 cards 200 projects 20000 density 1 idle": {
+    "p50": 0.55,
+    "p95": 0.89,
+    "p95_runs": [
+      0.89,
+      0.99,
+      1.31,
+      0.6,
+      0.67
+    ]
+  },
+  "m5-5 cards 200 projects 20000 density 2 idle": {
+    "p50": 0.54,
+    "p95": 0.95,
+    "p95_runs": [
+      1.27,
+      0.64,
+      0.63,
+      0.95,
+      0.98
+    ]
+  },
+  "m5-5 cards 200 projects 20000 scroll": {
+    "p50": 0.64,
+    "p95": 1.39,
+    "p95_runs": [
+      1.44,
+      1.39,
+      0.75,
+      1.25,
+      1.42
+    ]
+  },
+  "m5-5 cards 200 projects 20000 edit one memo every frame": {
+    "p50": 1.46,
+    "p95": 2.58,
+    "p95_runs": [
+      2.58,
+      2.48,
+      2.97,
+      2.59,
+      2.21
+    ]
+  },
+  "m5-5 cards 1000 projects 20000 density 0 idle": {
+    "p50": 0.61,
+    "p95": 1.06,
+    "p95_runs": [
+      1.16,
+      1.06,
+      0.83,
+      1.09,
+      0.66
+    ]
+  },
+  "m5-5 cards 1000 projects 20000 density 1 idle": {
+    "p50": 0.61,
+    "p95": 1.07,
+    "p95_runs": [
+      0.62,
+      1.06,
+      1.07,
+      1.11,
+      1.08
+    ]
+  },
+  "m5-5 cards 1000 projects 20000 density 2 idle": {
+    "p50": 0.59,
+    "p95": 1.08,
+    "p95_runs": [
+      0.89,
+      1.16,
+      0.66,
+      1.08,
+      1.58
+    ]
+  },
+  "m5-5 cards 1000 projects 20000 scroll": {
+    "p50": 0.72,
+    "p95": 1.55,
+    "p95_runs": [
+      1.61,
+      1.21,
+      1.55,
+      1.59,
+      0.8
+    ]
+  },
+  "m5-5 cards 1000 projects 20000 edit one memo every frame": {
+    "p50": 2.02,
+    "p95": 3.5,
+    "p95_runs": [
+      2.84,
+      3.32,
+      3.85,
+      3.93,
+      3.5
+    ]
+  },
+  "m5-1 expanded folders 20000 smart folders 20×8 open": {
+    "p50": 0.43,
+    "p95": 0.85,
+    "p95_runs": [
+      0.88,
+      0.85,
+      0.57,
+      0.6,
+      0.91
+    ]
+  },
+  "m5-1 expanded folders 20000 smart folder 8 conditions selected, three panes": {
+    "p50": 0.5,
+    "p95": 1.0,
+    "p95_runs": [
+      1.17,
+      1.0,
+      1.01,
+      0.9,
+      0.77
+    ]
+  },
+  "m5-1 expanded projects 20000 smart folders 20×8 open": {
+    "p50": 0.34,
+    "p95": 0.43,
+    "p95_runs": [
+      0.38,
+      0.49,
+      0.4,
+      0.72,
+      0.43
+    ]
+  },
+  "m5-1 expanded projects 20000 smart folder 8 conditions selected, three panes": {
+    "p50": 0.47,
+    "p95": 0.73,
+    "p95_runs": [
+      1.02,
+      0.7,
+      0.73,
+      0.77,
+      0.69
+    ]
+  },
+  "m5-2 expanded folders 20000 every group sorted by 4 keys": {
+    "p50": 0.56,
+    "p95": 0.96,
+    "p95_runs": [
+      0.96,
+      0.77,
+      1.05,
+      0.65,
+      1.11
+    ]
+  },
+  "m5-2 expanded folders 20000 sorted groups, 중요 filter changed every frame": {
+    "p50": 3.49,
+    "p95": 5.8,
+    "p95_runs": [
+      4.62,
+      7.13,
+      5.8,
+      6.39,
+      4.29
+    ]
+  },
+  "m5-2 expanded projects 20000 every group sorted by 4 keys": {
+    "p50": 0.4,
+    "p95": 0.79,
+    "p95_runs": [
+      0.62,
+      0.86,
+      0.85,
+      0.58,
+      0.79
+    ]
+  },
+  "m5-2 expanded projects 20000 sorted groups, 중요 filter changed every frame": {
+    "p50": 4.03,
+    "p95": 9.0,
+    "p95_runs": [
+      7.94,
+      8.06,
+      9.84,
+      9.58,
+      9.0
+    ]
+  },
+  "m5-7 expanded folders 20000 summary on, idle": {
+    "p50": 0.4,
+    "p95": 0.54,
+    "p95_runs": [
+      0.52,
+      0.78,
+      0.54,
+      0.62,
+      0.44
+    ]
+  },
+  "m5-7 expanded folders 20000 summary on, edit one memo every frame": {
+    "p50": 5.09,
+    "p95": 7.83,
+    "p95_runs": [
+      9.1,
+      7.83,
+      6.69,
+      9.21,
+      7.06
+    ]
+  },
+  "m5-7 expanded folders 20000 summary off, edit one memo every frame": {
+    "p50": 4.92,
+    "p95": 7.22,
+    "p95_runs": [
+      7.6,
+      7.13,
+      7.91,
+      6.25,
+      7.22
+    ]
+  },
+  "m5-7 expanded projects 20000 summary on, idle": {
+    "p50": 0.42,
+    "p95": 0.75,
+    "p95_runs": [
+      0.52,
+      0.75,
+      0.96,
+      0.41,
+      1.15
+    ]
+  },
+  "m5-7 expanded projects 20000 summary on, edit one memo every frame": {
+    "p50": 4.81,
+    "p95": 7.24,
+    "p95_runs": [
+      8.76,
+      7.17,
+      6.83,
+      8.84,
+      7.24
+    ]
+  },
+  "m5-7 expanded projects 20000 summary off, edit one memo every frame": {
+    "p50": 4.07,
+    "p95": 7.45,
+    "p95_runs": [
+      6.43,
+      7.86,
+      8.03,
+      7.45,
+      7.2
+    ]
+  },
+  "m6 expanded folders 20000 idle": {
+    "p50": 0.35,
+    "p95": 0.41,
+    "p95_runs": [
+      0.5,
+      0.68,
+      0.36,
+      0.41,
+      0.38
+    ]
+  },
+  "m6 expanded folders 20000 every memo selected": {
+    "p50": 0.47,
+    "p95": 0.54,
+    "p95_runs": [
+      0.54,
+      0.46,
+      0.88,
+      0.89,
+      0.47
+    ]
+  },
+  "m6 expanded folders 20000 selection growing every frame": {
+    "p50": 0.37,
+    "p95": 0.57,
+    "p95_runs": [
+      0.86,
+      0.45,
+      0.46,
+      0.57,
+      0.81
+    ]
+  },
+  "m6 expanded folders 20000 move dialog typed every frame": {
+    "p50": 0.9,
+    "p95": 1.5,
+    "p95_runs": [
+      1.5,
+      1.47,
+      1.38,
+      1.78,
+      1.81
+    ]
+  },
+  "m6 expanded folders 20000 search by initials changed every frame": {
+    "p50": 6.88,
+    "p95": 11.37,
+    "p95_runs": [
+      11.45,
+      9.27,
+      11.37,
+      12.4,
+      8.9
+    ]
+  },
+  "m6 expanded projects 20000 idle": {
+    "p50": 0.31,
+    "p95": 0.38,
+    "p95_runs": [
+      0.38,
+      0.49,
+      0.72,
+      0.34,
+      0.34
+    ]
+  },
+  "m6 expanded projects 20000 every memo selected": {
+    "p50": 0.36,
+    "p95": 0.7,
+    "p95_runs": [
+      0.7,
+      0.72,
+      0.37,
+      0.61,
+      0.77
+    ]
+  },
+  "m6 expanded projects 20000 selection growing every frame": {
+    "p50": 0.37,
+    "p95": 0.61,
+    "p95_runs": [
+      0.49,
+      0.43,
+      0.68,
+      0.76,
+      0.61
+    ]
+  },
+  "m6 expanded projects 20000 move dialog typed every frame": {
+    "p50": 0.81,
+    "p95": 1.55,
+    "p95_runs": [
+      1.36,
+      0.95,
+      1.76,
+      2.05,
+      1.55
+    ]
+  },
+  "m6 expanded projects 20000 search by initials changed every frame": {
+    "p50": 7.29,
+    "p95": 10.96,
+    "p95_runs": [
+      10.73,
+      12.2,
+      10.96,
+      8.82,
+      11.18
+    ]
+  },
+  "wiki 50 memos": {
+    "p50": 0.08,
+    "p95": 0.1,
+    "p95_runs": [
+      0.1,
+      0.13,
+      0.11,
+      0.1,
+      0.06
+    ]
+  },
+  "calendar grid 50 memos": {
+    "p50": 0.1,
+    "p95": 0.14,
+    "p95_runs": [
+      0.12,
+      0.28,
+      0.19,
+      0.14,
+      0.14
+    ]
+  },
+  "calendar day detail 50 memos": {
+    "p50": 0.03,
+    "p95": 0.04,
+    "p95_runs": [
+      0.03,
+      0.04,
+      0.04,
+      0.06,
+      0.07
+    ]
+  },
+  "wiki 1500 memos": {
+    "p50": 0.09,
+    "p95": 0.11,
+    "p95_runs": [
+      0.1,
+      0.11,
+      0.13,
+      0.14,
+      0.09
+    ]
+  },
+  "calendar grid 1500 memos": {
+    "p50": 0.16,
+    "p95": 0.25,
+    "p95_runs": [
+      0.38,
+      0.25,
+      0.22,
+      0.25,
+      0.23
+    ]
+  },
+  "calendar day detail 1500 memos": {
+    "p50": 0.14,
+    "p95": 0.21,
+    "p95_runs": [
+      0.21,
+      0.31,
+      0.16,
+      0.22,
+      0.15
+    ]
+  },
+  "wiki, two memos open": {
+    "p50": 0.15,
+    "p95": 0.21,
+    "p95_runs": [
+      0.2,
+      0.14,
+      0.21,
+      0.25,
+      0.25
+    ]
+  }
+}

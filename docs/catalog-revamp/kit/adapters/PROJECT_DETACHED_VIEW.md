@@ -1,17 +1,22 @@
 # 어댑터 — 분리 프로젝트 목록 창 (PROJECT_DETACHED_VIEW)
 
-공개판에는 분리 프로젝트 목록 창이 없다. 대신 그 창이 쓸 수 있는 **호스트 경계**(`src/catalog_host.rs`)를 두고 mock으로 검증했다(M5-6, 테스트 D01–D04). 연결 방법의 원문은 [M5-6](../../M5-6.md) 2절이며, 여기에는 이식에 필요한 것만 추린다.
+공개판에는 분리 프로젝트 목록 창이 없다. 대신 그 창이 쓸 수 있는 **호스트 경계**(`src/catalog_host.rs`)를 두고 mock으로 검증했다(M5-6, 테스트 D01–D04). 연결 방법의 원문은 M5-6 2절이며, 여기에는 이식에 필요한 것만 추린다.
 
 ## 1. 연결 지점
 
 - 기존 분리 창이 egui 내용을 그리는 곳(그 창의 `show_viewport_*` 콜백 안)에서, 목록 모드가 `ListMode::Cards`일 때만 기존 목록 대신 다음을 부른다.
   ```rust
   if let Some(command) = app.revamp_card_host_ui(ui, &mut window.card_host, colors) {
-      let _ = app.revamp_host_command(&mut window.card_host, command);
-      ctx.request_repaint(); // 다른 창은 다음 프레임에 갱신
+      if let Err(reason) = app.revamp_host_command(&mut window.card_host, command) {
+          app.toast = format!("프로젝트 작업을 적용하지 못했습니다 ({reason:?})");
+      }
+      ctx.request_repaint();
+      ctx.request_repaint_of(egui::ViewportId::ROOT);
   }
   ```
 - `colors`: 사내 프로젝트 색 저장소의 `ProjectColors` 구현(`PROJECT_COLOR.md`), 없으면 `None`(작업공간 저장소). 메인 창과 같은 것을 넘긴다.
+
+- 다른 분리 창의 viewport ID를 알고 있으면 해당 창에도 request_repaint_of를 호출합니다. window 상태와 colors를 app에서 동시에 빌릴 수 없는 구조라면 기존 호스트 소유 상태를 분리하고 렌더링이 끝나면 명령을 처리합니다. 읽기 전용 정책을 렌더링과 실행 경로 모두에서 확인합니다.
 
 ## 2. 호스트 상태
 

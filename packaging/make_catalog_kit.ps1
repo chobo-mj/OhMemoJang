@@ -75,9 +75,22 @@ Export-Tracked 'base' $b $old
 Export-Tracked 'incoming' $e $old
 Export-Tracked 'modules' $e $added
 $docs = Join-Path $root 'docs\catalog-revamp'
-Copy-Item "$docs\kit\*" $stage -Recurse
-New-Item -ItemType Directory -Path "$stage\docs","$stage\baseline" | Out-Null
-Copy-Item "$docs\*.md" "$stage\docs"
+# Use tracked documentation only.
+$prefix = 'docs/catalog-revamp/'
+foreach ($file in (Invoke-Git ls-files -- docs/catalog-revamp)) {
+    $relative = $file.Substring($prefix.Length)
+    $destination = if ($relative.StartsWith('kit/')) { $relative.Substring(4) } else { "docs/$relative" }
+    $to = Join-Path $stage $destination
+    New-Item -ItemType Directory -Force -Path (Split-Path $to) | Out-Null
+    Copy-Item -LiteralPath $file -Destination $to
+}
+foreach ($item in $files) {
+    $card = "$stage\files\$($item.id).md"
+    if (!(Get-Content -LiteralPath $card -Encoding UTF8 -First 1).EndsWith($item.path)) {
+        throw "Stale guide for $($item.path)"
+    }
+}
+New-Item -ItemType Directory -Path "$stage\baseline" | Out-Null
 Copy-Item "$docs\M6.md" "$stage\baseline"
 foreach ($name in 'base','dev5-vs-base','dev5-vs-m50') {
     $summary = Join-Path $root "target\catalog-revamp-m6\$name.json"

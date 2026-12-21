@@ -70,11 +70,16 @@ if ($Mode -eq 'Slice') {
     if ($Start -lt 1) { throw 'Start at line 1 or higher.' }
     $path = switch ($Side) { patch {$patch} draft {$draft} incoming {$incoming} base {$base} host {$file} }
     $i = $Start
-    Get-Content -Encoding UTF8 -LiteralPath $path | Select-Object -Skip ($Start-1) -First 40 | ForEach-Object {
-        if ($_.Length -gt 240) { throw "Long line $i - inspect it in the local editor." }
-        "$i $_"
+    $remaining = 1800
+    $lines = @(Get-Content -Encoding UTF8 -LiteralPath $path | Select-Object -Skip ($Start-1) -First 40)
+    foreach ($line in $lines) {
+        if ($line.Length -gt 1800) { "Review long line $i locally."; return }
+        if ($line.Length -gt $remaining) { break }
+        "$i $line"
+        $remaining -= $line.Length
         $i++
     }
+    if ($i -eq $Start) { 'EOF' } else { "Next: -Start $i" }
     return
 }
 $branch = Invoke-Git branch --show-current
