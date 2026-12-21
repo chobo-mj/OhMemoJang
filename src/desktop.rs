@@ -53,6 +53,10 @@ pub struct Desktop {
     pub project_popup: bool,
     pub last_escape: std::collections::HashMap<egui::ViewportId, f64>,
     pub last_action: String,
+    /// The data location being typed in the settings, applied only by Enter
+    /// or 적용 (`None`: the field shows the applied one). Typing never moves
+    /// the data folder halfway through a path.
+    pub data_path_draft: Option<String>,
     pub focus_dialog: bool,
     pub schedule: Option<crate::schedule::ScheduleEdit>,
     /// Open memos as stickers; the editor is entered from the sticker's edit button.
@@ -151,6 +155,7 @@ impl Default for Desktop {
             project_popup: false,
             last_escape: Default::default(),
             last_action: String::new(),
+            data_path_draft: None,
             focus_dialog: false,
             schedule: None,
             always_sticker: true,
@@ -1125,6 +1130,68 @@ impl App {
             }
         }
     }
+    /// A typed data location differs from the applied one.
+    fn data_path_pending(&self) -> bool {
+        self.desktop
+            .data_path_draft
+            .as_deref()
+            .is_some_and(|draft| draft.trim() != self.prefs.data_path.trim())
+    }
+
+    /// The data location field: what is typed stays a draft until Enter or
+    /// 적용 (Esc drops it); a folder picked with 폴더 선택 is applied at once.
+    /// Only an applied location moves where the data is saved.
+    fn data_location_field(&mut self, ui: &mut egui::Ui) {
+        let mut apply = false;
+        ui.horizontal(|ui| {
+            let draft = self
+                .desktop
+                .data_path_draft
+                .get_or_insert_with(|| self.prefs.data_path.clone());
+            let field = ui.add(
+                egui::TextEdit::singleline(draft)
+                    .id(egui::Id::new("data_location_field"))
+                    .desired_width((ui.available_width() - 170.).max(120.))
+                    .margin(egui::Margin::symmetric(8, 5))
+                    .hint_text("데이터 저장 폴더"),
+            );
+            let (enter, escape) = ui.input(|i| {
+                (
+                    i.key_pressed(egui::Key::Enter),
+                    i.key_pressed(egui::Key::Escape),
+                )
+            });
+            if field.lost_focus() && escape {
+                self.desktop.data_path_draft = None;
+            } else if field.lost_focus() && enter {
+                apply = true;
+            }
+            let pending = self.data_path_pending();
+            if ui
+                .add_enabled(pending, egui::Button::new("적용"))
+                .on_hover_text("입력한 폴더를 데이터 위치로 씁니다 (Enter)")
+                .clicked()
+            {
+                apply = true;
+            }
+            if ui.button("폴더 선택").clicked() {
+                if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                    self.desktop.data_path_draft = Some(path.display().to_string());
+                    apply = true;
+                }
+            }
+        });
+        if apply {
+            if let Some(draft) = self.desktop.data_path_draft.take() {
+                self.prefs.data_path = draft.trim().to_string();
+            }
+        }
+        // Shown as applied again when nothing differs.
+        if !self.data_path_pending() {
+            self.desktop.data_path_draft = None;
+        }
+    }
+
     pub fn ppt_settings(&mut self, ui: &mut egui::Ui) {
         use crate::icons::Icon;
         #[allow(unused_mut)]
@@ -1696,26 +1763,21 @@ impl App {
             crate::catalog::VIEW_SETTINGS_TAB => self.catalog_view_settings(ui),
             6 => {
                 section(ui, "데이터 위치");
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.prefs.data_path)
-                            .desired_width(ui.available_width() - 90.)
-                            .margin(egui::Margin::symmetric(8, 5))
-                            .hint_text("데이터 저장 폴더"),
-                    );
-                    if ui.button("폴더 선택").clicked() {
-                        if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                            self.prefs.data_path = path.display().to_string();
-                        }
-                    }
-                });
+                self.data_location_field(ui);
                 let dir = crate::storage::data_dir(&self.prefs.data_path);
                 hint(
                     ui,
-                    format!(
-                        "메모·위키·설정은 자동으로 저장됩니다 · 지금 위치: {}",
-                        dir.display()
-                    ),
+                    if self.data_path_pending() {
+                        format!(
+                            "입력한 위치는 Enter나 ‘적용’을 눌러야 바뀝니다 · 지금 위치: {}",
+                            dir.display()
+                        )
+                    } else {
+                        format!(
+                            "메모·위키·설정은 자동으로 저장됩니다 · 지금 위치: {}",
+                            dir.display()
+                        )
+                    },
                 );
                 if !self.saving.error.is_empty() {
                     ui.colored_label(crate::ui::accent(ui), &self.saving.error);
@@ -2055,6 +2117,92 @@ mod tests {
         assert!(second.y > first.y + 5.);
         assert!(second.x < 850.);
     }
+    #[test]
+    fn a_typed_data_location_applies_only_with_enter_or_the_button() {
+        let mut app = App::sample(Local::now().date_naive());
+        app.desktop.settings_tab = 6;
+        app.prefs.data_path = "C:\\원래".into();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let run = |app: &mut App, events: Vec<egui::Event>| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(1000., 760.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| app.ppt_settings(ui));
+                },
+            )
+        };
+        let key = |key| {
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        let field = egui::Id::new("data_location_field");
+        let type_in = |app: &mut App, text: &str| {
+            run(app, vec![]);
+            ctx.memory_mut(|m| m.request_focus(field));
+            run(app, vec![]);
+            run(app, vec![egui::Event::Text(text.into())]);
+        };
+        // Typing moves nothing: the setting waits for Enter or 적용.
+        type_in(&mut app, "새");
+        assert_eq!(app.prefs.data_path, "C:\\원래", "typing applies nothing");
+        assert!(app
+            .desktop
+            .data_path_draft
+            .as_deref()
+            .is_some_and(|d| d.contains('새')));
+        // Esc drops what was typed.
+        run(&mut app, key(egui::Key::Escape));
+        run(&mut app, vec![]);
+        assert_eq!(app.prefs.data_path, "C:\\원래");
+        assert!(
+            app.desktop.data_path_draft.is_none(),
+            "shown as applied again"
+        );
+        // Enter applies it.
+        type_in(&mut app, "2");
+        run(&mut app, key(egui::Key::Enter));
+        assert!(app.prefs.data_path.contains('2'), "{}", app.prefs.data_path);
+        // So does 적용.
+        let applied = app.prefs.data_path.clone();
+        type_in(&mut app, "3");
+        let out = run(&mut app, vec![]);
+        let at = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label().is_some_and(|l| l == "적용"))
+            .and_then(|(_, n)| n.bounds())
+            .map(|b| egui::pos2((b.x0 + b.x1) as f32 / 2., (b.y0 + b.y1) as f32 / 2.))
+            .expect("the 적용 button");
+        assert_eq!(app.prefs.data_path, applied);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(&mut app, vec![egui::Event::PointerMoved(at), press(true)]);
+        run(&mut app, vec![press(false)]);
+        assert!(app.prefs.data_path.contains('3'), "{}", app.prefs.data_path);
+        assert!(app.desktop.data_path_draft.is_none());
+    }
+
     #[test]
     fn settings_show_inside_the_main_window_and_close_when_another_page_is_chosen() {
         let mut app = App::sample(Local::now().date_naive());
