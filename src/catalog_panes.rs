@@ -1800,6 +1800,9 @@ impl App {
     /// selected and shown, otherwise unfiled (a smart group never forces a
     /// state on it).
     pub(super) fn revamp_new_folder_memo(&mut self) -> usize {
+        if let Some(id) = self.revamp_new_smart_memo() {
+            return id;
+        }
         let hidden = self.catalog_hidden_mask();
         let target = self
             .catalog

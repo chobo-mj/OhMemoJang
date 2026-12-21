@@ -20,6 +20,7 @@ pub(super) struct Options {
     open_status: HashSet<GroupKey>,
     closed_status: HashSet<GroupKey>,
     closed_dates: HashSet<GroupKey>,
+    search_closed: HashSet<GroupKey>,
     open_smart: HashSet<GroupKey>,
 }
 
@@ -94,6 +95,7 @@ impl Options {
             set_key(&self.open_status),
             set_key(&self.closed_status),
             set_key(&self.closed_dates),
+            set_key(&self.search_closed),
             set_key(&self.open_smart),
         ))
     }
@@ -672,10 +674,14 @@ impl<'a> Builder<'a> {
             return;
         }
         self.push(list, Row::Group(key, depth, ids.len()));
-        if self.options.open(key, self.nav)
-            || (!self.local.query.is_empty()
-                && matches!(key, GroupKey::Status(..) | GroupKey::Date(..)))
+        let open = if !self.local.query.is_empty()
+            && matches!(key, GroupKey::Status(..) | GroupKey::Date(..))
         {
+            !self.options.search_closed.contains(&key)
+        } else {
+            self.options.open(key, self.nav)
+        };
+        if open {
             self.push_memos(list, ids, depth + 1, None);
         }
     }
@@ -1460,6 +1466,9 @@ impl App {
         let tab = self.catalog.tab.min(1);
         let nav = self.catalog.nav.views[tab].sanitized();
         let query = state.query[tab].trim().to_lowercase();
+        if query.is_empty() {
+            state.options[tab].search_closed.clear();
+        }
         let open: Vec<usize> = self.studio.windows.keys().copied().collect();
         let dragging_folder = matches!(self.catalog.dragging, Some((FolderDrag::Folder(_), _)));
         let names = (nav.group_sort == 1 || !query.is_empty()).then(|| {
@@ -1759,7 +1768,7 @@ impl App {
     /// folded: a folder, a project (folder) or the unfiled memos (two panes;
     /// the lists of three panes never fold memos away). The completed and
     /// wiki sections are not groups: a memo gone into one closes as before.
-    fn revamp_folded_away(&self, id: usize) -> bool {
+    pub(super) fn revamp_folded_away(&self, id: usize) -> bool {
         let tab = self.revamp_tab();
         if self.revamp_cards_shown() {
             return self.catalog.revamp.card_preview == Some(id)
@@ -1891,6 +1900,7 @@ impl App {
         let old_nav = self.catalog.nav.views[tab].clone();
         let previous_folder = self.catalog.folder_selected;
         self.revamp_search_key(ui);
+        self.revamp_automation_bar(ui);
         self.revamp_toolbar(ui);
         self.revamp_summary_bar(ui);
         if previous_folder != self.catalog.folder_selected {
@@ -2158,8 +2168,14 @@ impl App {
                 };
                 let look = self.catalog.revamp.look.clone();
                 let nav = self.catalog.nav.views[tab].sanitized();
-                let open =
-                    self.revamp_searching() || self.catalog.revamp.options[tab].open(key, &nav);
+                let searching = self.revamp_searching();
+                let open = if searching {
+                    !self.catalog.revamp.options[tab]
+                        .search_closed
+                        .contains(&key)
+                } else {
+                    self.catalog.revamp.options[tab].open(key, &nav)
+                };
                 let clicked = ui
                     .horizontal(|ui| {
                         ui.add_space(self.revamp_indent(ui, depth));
@@ -2177,7 +2193,16 @@ impl App {
                     })
                     .inner;
                 if clicked {
-                    self.catalog.revamp.options[tab].toggle(key, &nav);
+                    let opts = &mut self.catalog.revamp.options[tab];
+                    if searching {
+                        if open {
+                            opts.search_closed.insert(key);
+                        } else {
+                            opts.search_closed.remove(&key);
+                        }
+                    } else {
+                        opts.toggle(key, &nav);
+                    }
                 }
             }
             Row::Memo(id, depth, pinned) => {

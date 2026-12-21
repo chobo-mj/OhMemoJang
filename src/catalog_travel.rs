@@ -155,6 +155,7 @@ impl App {
             self.catalog.revamp.query[v.tab] = v.query;
             let n = self.revamp_nav_mut();
             n.layout = v.prefs.layout;
+            n.kanban = v.prefs.kanban;
             n.status = v.prefs.status;
             n.period = v.prefs.period;
             n.kind = v.prefs.kind;
@@ -190,13 +191,18 @@ impl App {
 
     pub(super) fn revamp_travel_bar(&mut self, ui: &mut egui::Ui, order: &[usize]) {
         let tab = self.revamp_tab();
+        let offscreen = self
+            .catalog
+            .selected
+            .filter(|id| !order.contains(id) && self.revamp_folded_away(*id));
+        let cards = self.revamp_cards_shown();
         let t = &mut self.catalog.revamp.travel;
         if let Some(id) = t.created.take() {
             if !order.contains(&id) {
                 t.created = Some(id);
             }
         }
-        if t.back.is_empty() && t.forward.is_empty() && t.created.is_none() {
+        if t.back.is_empty() && t.forward.is_empty() && t.created.is_none() && offscreen.is_none() {
             return;
         }
         ui.horizontal_wrapped(|ui| {
@@ -206,6 +212,16 @@ impl App {
             ] {
                 if available && ui.small_button(label).clicked() {
                     t.history = Some(back);
+                }
+            }
+            if let Some(id) = offscreen.filter(|_| t.created.is_none()) {
+                ui.label(if cards {
+                    "미리보기 메모가 카드 표시 범위 밖에 있습니다"
+                } else {
+                    "소속 그룹이 접혀 미리보기만 표시합니다"
+                });
+                if ui.small_button("위치 보기").clicked() {
+                    t.jump = Some((tab, id));
                 }
             }
             if let Some(id) = t.created {

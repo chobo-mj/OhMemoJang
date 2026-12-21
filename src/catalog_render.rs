@@ -255,6 +255,7 @@ pub(super) enum CardChange {
 /// A change of what the view remembers, asked from a toolbar menu.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum NavAct {
+    Kanban,
     BodySearch,
     Descendants,
     SkipArchive,
@@ -695,7 +696,9 @@ impl App {
             Tool::NewMemo,
             Icon::StickyPlus,
             "새 메모",
-            if folder_view {
+            if self.revamp_smart_defaults().is_some() {
+                "새 메모 — 명확한 폴더·프로젝트와 중요 조건을 적용합니다".into()
+            } else if folder_view {
                 match self
                     .catalog
                     .folder_selected
@@ -1572,11 +1575,25 @@ impl App {
                         continue;
                     }
                     let icon = [Icon::SplitView, Icon::Grid, Icon::Sidebar, Icon::Cards][k];
-                    if Self::revamp_choice(ui, icon, name, nav.layout as usize == k) {
+                    if Self::revamp_choice(
+                        ui,
+                        icon,
+                        name,
+                        nav.layout as usize == k
+                            && !(k == usize::from(super::nav::LAYOUT_CARDS) && nav.kanban),
+                    ) {
                         act = Some(Act::Nav(NavAct::Layout(k as u8)));
                     }
                 }
                 if tab == PROJECT_TAB {
+                    if Self::revamp_choice(
+                        ui,
+                        Icon::Cards,
+                        "프로젝트 칸반",
+                        nav.layout == super::nav::LAYOUT_CARDS && nav.kanban,
+                    ) {
+                        act = Some(Act::Nav(NavAct::Kanban));
+                    }
                     ui.menu_button("카드 설정", |ui| {
                         let cards = self.catalog.m5.cards.sanitized();
                         for (k, density) in super::cards::Density::ALL.into_iter().enumerate() {
@@ -1953,7 +1970,18 @@ impl App {
                         nav.schedule = 0;
                         nav.starred = false;
                     }
-                    NavAct::Layout(k) => nav.layout = k,
+                    NavAct::Kanban => {
+                        nav.kanban = true;
+                        nav.layout = super::nav::LAYOUT_CARDS;
+                        nav.both_unfiled = false;
+                    }
+                    NavAct::Layout(k) => {
+                        nav.layout = k;
+                        nav.kanban = false;
+                        if k == super::nav::LAYOUT_CARDS {
+                            nav.both_unfiled = false;
+                        }
+                    }
                     NavAct::Details => nav.details = !nav.details,
                     NavAct::Empty => nav.show_empty = !nav.show_empty,
                     NavAct::Smart => nav.smart = !nav.smart,
@@ -1970,7 +1998,7 @@ impl App {
                     self.catalog.revamp.folder_unfiled_open = true;
                     self.catalog.project_expanded.insert(ProjectBranch::Unfiled);
                 }
-                if matches!(other, NavAct::Layout(_)) {
+                if matches!(other, NavAct::Layout(_) | NavAct::Kanban) {
                     self.catalog.revamp.peek = false;
                     self.catalog.revamp.card_return = false;
                 }
@@ -2104,7 +2132,10 @@ impl App {
     }
 
     pub(super) fn revamp_new_project_memo(&mut self) -> usize {
-        // A smart group never forces a place on a new memo: unfiled.
+        if let Some(id) = self.revamp_new_smart_memo() {
+            return id;
+        }
+        // An ambiguous smart group has no destination.
         let target = if self.catalog.revamp.smart[PROJECT_TAB].is_some()
             || self.catalog.revamp.mine[PROJECT_TAB].is_some()
         {

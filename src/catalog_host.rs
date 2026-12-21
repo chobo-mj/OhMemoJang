@@ -147,6 +147,7 @@ impl App {
         let inputs = CardInputs {
             nav: &nav,
             query: &query,
+            branch: host.selected_project.map(ProjectBranch::Project),
             settings: host.settings.sanitized(),
         };
         let key = self.revamp_card_key(today, &inputs);

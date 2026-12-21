@@ -847,6 +847,26 @@ mod tests {
     }
 
     #[test]
+    fn m8_archive_exclusion_agrees_with_move_and_work_counts() {
+        let mut a = app();
+        let today = Local::now().date_naive();
+        a.catalog
+            .nav
+            .set_status(0, super::super::nav::ProjectStatus::Archived);
+        let before = a.revamp_summary(today).active;
+        a.revamp_nav_act(super::super::render::NavAct::SkipArchive);
+        let after = a.revamp_summary(today).active;
+        assert_eq!(before - after, 2);
+        let entries = a.revamp_move_entries(FOLDER_TAB, &[5]);
+        assert!(!entries
+            .iter()
+            .any(|e| matches!(e.dest,Dest::Place(p) if p.project==Some(0))));
+        a.catalog.revamp.three[FOLDER_TAB] = true;
+        a.catalog.revamp.smart[FOLDER_TAB] = Some(super::super::nav::Smart::Active);
+        assert_eq!(a.revamp_projection(today).1.order.len(), after);
+    }
+
+    #[test]
     fn m8_body_search_obeys_lock_and_updates_when_edited() {
         let mut a = app();
         a.catalog.nav.views[FOLDER_TAB].body_search = true;

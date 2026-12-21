@@ -42,10 +42,33 @@ impl Target {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum RunMode {
+    #[default]
+    Manual,
+    Suggest,
+    Confirm,
+    Auto,
+}
+
+impl RunMode {
+    const ALL: [Self; 4] = [Self::Manual, Self::Suggest, Self::Confirm, Self::Auto];
+    fn label(self) -> &'static str {
+        match self {
+            Self::Manual => "수동",
+            Self::Suggest => "추천 알림",
+            Self::Confirm => "확인 후 적용",
+            Self::Auto => "자동 적용",
+        }
+    }
+}
+
 /// A classification rule.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct RuleDef {
+    pub mode: RunMode,
     pub id: u64,
     pub name: String,
     pub enabled: bool,
@@ -61,6 +84,7 @@ impl Default for RuleDef {
             id: 0,
             name: String::new(),
             enabled: true,
+            mode: RunMode::Manual,
             query: QueryDef::default(),
             target: Target::default(),
             other: Map::new(),
@@ -245,6 +269,7 @@ pub(super) enum Range {
 
 /// The suggestions on screen, with what they were worked out from.
 pub(super) struct Preview {
+    triggered: bool,
     pub tab: usize,
     pub range: Range,
     pub rows: Vec<Suggestion>,
@@ -311,6 +336,7 @@ impl App {
         };
         let rows = self.revamp_suggest_rows(&candidates);
         Preview {
+            triggered: false,
             tab,
             range,
             looked: candidates.len(),
@@ -323,11 +349,21 @@ impl App {
 
     /// The enabled rules' suggestions for these candidates, by memo.
     fn revamp_suggest_rows(&self, candidates: &[usize]) -> Vec<Suggestion> {
+        self.revamp_match_rules(candidates, false)
+    }
+
+    fn revamp_match_rules(&self, candidates: &[usize], automatic: bool) -> Vec<Suggestion> {
         let today = Local::now().date_naive();
         let open: Vec<usize> = self.studio.windows.keys().copied().collect();
         let mut rows: Vec<Suggestion> = Vec::new();
         let mut at: HashMap<usize, usize> = HashMap::new();
-        for rule in self.catalog.m5.rules.iter().filter(|r| r.enabled) {
+        for rule in self
+            .catalog
+            .m5
+            .rules
+            .iter()
+            .filter(|r| r.enabled && (!automatic || r.mode != RunMode::Manual))
+        {
             if !self.revamp_rule_problems(rule).is_empty() {
                 continue;
             }
@@ -414,6 +450,28 @@ impl App {
                         row.was.1.project.is_some() || !self.revamp_rule_place_ok(place)
                     })
             });
+        let ids: Vec<_> = chosen.iter().map(|r| r.id).collect();
+        let stale = stale || {
+            let fresh = self.revamp_match_rules(&ids, preview.triggered);
+            let same = |row: &&Suggestion| {
+                fresh
+                    .binary_search_by_key(&row.id, |r| r.id)
+                    .ok()
+                    .is_some_and(|k| {
+                        let r = &fresh[k];
+                        let mut old = (*row).clone();
+                        old.selected = r.selected;
+                        if let Proposal::Conflict(_, v) = &mut old.folder {
+                            *v = None;
+                        }
+                        if let Proposal::Conflict(_, v) = &mut old.project {
+                            *v = None;
+                        }
+                        r == &old
+                    })
+            };
+            !chosen.iter().all(same)
+        };
         if stale {
             self.toast = "메모나 규칙이 바뀌어 추천을 다시 계산했습니다. 다시 확인하세요".into();
             return false;
@@ -427,8 +485,14 @@ impl App {
             })
             .collect();
         let count = changes.len();
+        let before = self.catalog.revamp.edits;
         self.catalog_apply_new(Edit::Classify(changes));
-        self.toast = format!("메모 {count}개 분류 완료 · 메모 내용은 그대로 · Ctrl+Z로 되돌리기");
+        if before == self.catalog.revamp.edits {
+            return false;
+        }
+        self.revamp_retoast(format!(
+            "메모 {count}개 분류 완료 · 메모 내용은 그대로 · Ctrl+Z로 되돌리기"
+        ));
         true
     }
 
@@ -490,6 +554,10 @@ use crate::icons::{self, Icon};
 /// What the classification dialogs show.
 #[derive(Default)]
 pub(super) struct RuleDialogs {
+    pending: std::collections::BTreeSet<usize>,
+    queued_rules: Option<(u64, u64)>,
+    suggested: Vec<usize>,
+    log: std::collections::VecDeque<String>,
     /// The rule list.
     pub manager: bool,
     /// A rule being made or changed.
@@ -507,6 +575,7 @@ impl RuleDialogs {
 /// A rule being made or changed: its conditions in the shared editor, its
 /// target, whether it is on.
 pub(super) struct RuleEditor {
+    mode: RunMode,
     pub id: Option<u64>,
     pub query: Editor,
     pub target: Target,
@@ -535,6 +604,7 @@ impl RuleEditor {
             id: rule.map(|r| r.id),
             query,
             target: rule.map(|r| r.target.clone()).unwrap_or_default(),
+            mode: rule.map_or(RunMode::Manual, |r| r.mode),
             enabled: rule.is_none_or(|r| r.enabled),
         }
     }
@@ -544,6 +614,7 @@ impl RuleEditor {
             id: self.id.unwrap_or(0),
             name: super::m5::shorten_name(&self.query.draft.name),
             enabled: self.enabled,
+            mode: self.mode,
             query: self.query.draft.query.clone(),
             target: self.target.clone(),
             other: Map::new(),
@@ -596,7 +667,10 @@ impl App {
 
     /// Save a rule (checked once more).
     fn revamp_save_rule(&mut self, editor: &RuleEditor) -> bool {
-        let rule = editor.rule();
+        let mut rule = editor.rule();
+        if let Some(previous) = self.catalog.m5.rule(rule.id) {
+            rule.other.clone_from(&previous.other);
+        }
         if rule.name.is_empty() || !self.revamp_rule_problems(&rule).is_empty() {
             self.toast = "규칙을 저장하지 못했습니다: 조건과 분류할 곳을 확인하세요".into();
             return false;
@@ -606,7 +680,7 @@ impl App {
             None => self.catalog.m5.add_rule(rule).is_some(),
         };
         if saved {
-            self.toast = "규칙을 저장했습니다 · 추천 아이콘을 눌러야 분류가 제안됩니다".into();
+            self.toast = "분류 규칙과 실행 방식을 저장했습니다".into();
             self.saving.request();
         } else {
             self.toast = format!("분류 규칙은 {RULE_LIMIT}개까지 만들 수 있습니다");
@@ -652,6 +726,153 @@ impl App {
     }
 
     /// The rule list, a rule's editor and the suggestions.
+    /// Record content changes only. A move or its undo does not enqueue a second run.
+    pub(super) fn revamp_queue_rule_check(&mut self, id: usize) {
+        if self
+            .catalog
+            .m5
+            .rules
+            .iter()
+            .any(|r| r.enabled && r.mode != RunMode::Manual)
+        {
+            let rules = &mut self.catalog.revamp.rules;
+            let rev = self.catalog.m5.revision;
+            if rules.queued_rules.is_none_or(|(at, _)| at != rev) {
+                let hash = self.catalog.m5.rules_revision();
+                if rules
+                    .queued_rules
+                    .is_some_and(|(_, previous)| previous != hash)
+                {
+                    rules.pending.clear();
+                }
+                rules.queued_rules = Some((rev, hash));
+            }
+            rules.pending.insert(id);
+        }
+    }
+
+    fn triggered_preview(&self, rows: Vec<Suggestion>) -> Preview {
+        Preview {
+            triggered: true,
+            tab: self.revamp_tab(),
+            range: Range::All,
+            looked: rows.len(),
+            unfiled: rows.len(),
+            rows,
+            rules: self.catalog.m5.rules_revision(),
+            filtered: false,
+        }
+    }
+
+    fn triggered_rows(&self, ids: &[usize]) -> Vec<Suggestion> {
+        let ids: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|&id| {
+                (self.revamp_rule_candidate(FOLDER_TAB, id)
+                    || self.revamp_rule_candidate(PROJECT_TAB, id))
+                    && self
+                        .catalog
+                        .assignments
+                        .get(&id)
+                        .is_none_or(|&f| self.revamp_rule_folder_ok(f))
+            })
+            .collect();
+        self.revamp_match_rules(&ids, true)
+    }
+
+    fn revamp_run_changed_rules(&mut self) {
+        if self.catalog.revamp.rules.pending.is_empty()
+            || self.catalog_modal_open()
+            || self.catalog.dragging.is_some()
+            || self.catalog.selection.active
+            || self.catalog.m5.read_only()
+        {
+            return;
+        }
+        let pending = std::mem::take(&mut self.catalog.revamp.rules.pending);
+        if self
+            .catalog
+            .revamp
+            .rules
+            .queued_rules
+            .take()
+            .is_none_or(|(_, hash)| hash != self.catalog.m5.rules_revision())
+        {
+            return;
+        }
+        let ids: Vec<_> = pending.into_iter().collect();
+        let rows = self.triggered_rows(&ids);
+        let (mut auto, mut confirm) = (Vec::new(), Vec::new());
+        for row in rows {
+            let modes: Vec<_> = row
+                .folder
+                .rules()
+                .into_iter()
+                .chain(row.project.rules())
+                .filter_map(|id| self.catalog.m5.rule(id).map(|r| r.mode))
+                .collect();
+            if row.ready() && !modes.is_empty() && modes.iter().all(|m| *m == RunMode::Auto) {
+                auto.push(row);
+            } else if modes.contains(&RunMode::Confirm) || modes.contains(&RunMode::Auto) {
+                confirm.push(row);
+            } else {
+                let list = &mut self.catalog.revamp.rules.suggested;
+                if !list.contains(&row.id) {
+                    list.push(row.id);
+                }
+            }
+        }
+        if !auto.is_empty() {
+            let preview = self.triggered_preview(auto);
+            if self.revamp_apply_suggestions(&preview) {
+                for row in &preview.rows {
+                    let reasons = row
+                        .folder
+                        .rules()
+                        .into_iter()
+                        .chain(row.project.rules())
+                        .filter_map(|id| self.catalog.m5.rule(id).map(|r| r.name.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let log = &mut self.catalog.revamp.rules.log;
+                    log.push_front(format!(
+                        "{} · 메모 #{} · {}",
+                        Local::now().format("%H:%M:%S"),
+                        row.id + 1,
+                        reasons
+                    ));
+                    log.truncate(50);
+                }
+                self.revamp_retoast(format!(
+                    "규칙으로 메모 {}개 자동 분류 · Ctrl+Z로 되돌리기",
+                    preview.rows.len()
+                ));
+            }
+        }
+        if !confirm.is_empty() {
+            self.catalog.revamp.rules.preview = Some(self.triggered_preview(confirm));
+        }
+    }
+
+    pub(super) fn revamp_automation_bar(&mut self, ui: &mut egui::Ui) {
+        self.revamp_run_changed_rules();
+        let n = self.catalog.revamp.rules.suggested.len();
+        if n == 0 {
+            return;
+        }
+        ui.horizontal(|ui| {
+            if ui.small_button(format!("분류 추천 {n}건 검토")).clicked() {
+                let ids = std::mem::take(&mut self.catalog.revamp.rules.suggested);
+                self.catalog.revamp.rules.preview =
+                    Some(self.triggered_preview(self.triggered_rows(&ids)));
+            }
+            if ui.small_button("무시").clicked() {
+                self.catalog.revamp.rules.suggested.clear();
+            }
+        });
+    }
+
     pub(super) fn revamp_rule_dialogs(&mut self, ctx: &egui::Context) {
         self.revamp_rule_manager(ctx);
         self.revamp_rule_editor(ctx);
@@ -676,7 +897,7 @@ impl App {
                     r.id,
                     r.name.clone(),
                     r.enabled,
-                    self.revamp_rule_line(r),
+                    format!("[{}] {}", r.mode.label(), self.revamp_rule_line(r)),
                     self.revamp_rule_problems(r).is_empty(),
                 )
             })
@@ -695,8 +916,20 @@ impl App {
                 }
                 ui::hint(
                 ui,
-                "규칙은 만들어 두기만 합니다. 미분류 메모의 추천 아이콘을 눌러야 제안되고, 확인한 것만 분류됩니다",
+                "기본은 수동입니다. 자동 실행은 변경 내용이 저장된 뒤 프로젝트·폴더 보기에서 처리합니다.",
             );
+                if !self.catalog.revamp.rules.log.is_empty() {
+                    ui.collapsing("이번 세션 자동 분류 기록 (최근 50건)", |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("catalog_rule_log")
+                            .max_height(100.)
+                            .show(ui, |ui| {
+                                for line in &self.catalog.revamp.rules.log {
+                                    ui.label(line);
+                                }
+                            });
+                    });
+                }
                 ui.add_space(4.);
                 egui::ScrollArea::vertical()
                     .max_height(280.)
@@ -822,6 +1055,21 @@ impl App {
                     );
                     ui.checkbox(&mut editor.enabled, "켜기");
                 });
+                ui.horizontal(|ui| {
+                    ui.label("실행");
+                    for mode in RunMode::ALL {
+                        ui.radio_value(&mut editor.mode, mode, mode.label());
+                    }
+                });
+                if editor.mode != RunMode::Manual {
+                    ui::hint(ui,"새로 작성하거나 내용을 고친 미완료 메모의 빈 소속만 채웁니다. 충돌하면 확인이 필요합니다.");
+                    if editor.mode == RunMode::Auto {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            "자동 적용 시 확인 없이 이동합니다. Ctrl+Z로 되돌릴 수 있습니다.",
+                        );
+                    }
+                }
                 ui.horizontal(|ui| {
                     ui.label("결합");
                     let q = &mut editor.query.draft.query;
@@ -1155,8 +1403,12 @@ impl App {
             Some(true) => {
                 if !self.revamp_apply_suggestions(&preview) {
                     // Something changed: worked out again, the dialog stays.
-                    self.catalog.revamp.rules.preview =
-                        Some(self.revamp_suggest(preview.tab, preview.range));
+                    if !preview.triggered {
+                        self.catalog.revamp.rules.preview =
+                            Some(self.revamp_suggest(preview.tab, preview.range));
+                    } else {
+                        self.toast="메모 또는 규칙이 바뀌어 분류를 중단했습니다. 수동 추천으로 다시 확인하세요.".into();
+                    }
                 }
             }
             Some(false) => {}
@@ -1299,6 +1551,101 @@ mod tests {
 
     fn ids(preview: &Preview) -> Vec<usize> {
         preview.rows.iter().map(|r| r.id).collect()
+    }
+
+    #[test]
+    fn m9_saved_content_triggers_once_and_undo_does_not_requeue() {
+        let mut a = app();
+        a.revamp_activity_loaded();
+        let id = rule(&mut a, "분류", vec![title("새 제목")], to_folder(1));
+        assert_eq!(a.catalog.m5.rule(id).unwrap().mode, RunMode::Manual);
+        a.revamp_queue_rule_check(5);
+        assert!(a.catalog.revamp.rules.pending.is_empty());
+        a.catalog.m5.rules[0].mode = RunMode::Auto;
+        a.data.notes[5].title = "새 제목".into();
+        let rec = crate::storage::note_record(&a.data.notes[5]);
+        assert!(a.revamp_stamp_content(5, &rec));
+        a.catalog.m5.set_cards(|c| c.width = 320);
+        a.revamp_run_changed_rules();
+        assert_eq!(a.catalog.assignments.get(&5), Some(&1));
+        assert_eq!(a.catalog.revamp.rules.log.len(), 1);
+        a.catalog_history(false);
+        let rec = crate::storage::note_record(&a.data.notes[5]);
+        assert!(!a.revamp_stamp_content(5, &rec));
+        a.revamp_run_changed_rules();
+        assert!(!a.catalog.assignments.contains_key(&5));
+        let saved = a.snapshot(&std::env::temp_dir());
+        let mut b = app();
+        b.restore(&saved);
+        assert_eq!(b.catalog.m5.rule(id).unwrap().mode, RunMode::Auto);
+        assert!(b.catalog.revamp.rules.pending.is_empty());
+    }
+
+    #[test]
+    fn m9_conflicting_auto_needs_review_and_stale_titles_are_refused() {
+        let mut a = app();
+        a.data.notes[5].title = "초안".into();
+        for f in [0, 1] {
+            rule(&mut a, "분류", vec![title("초안")], to_folder(f));
+        }
+        for r in &mut a.catalog.m5.rules {
+            r.mode = RunMode::Auto;
+        }
+        a.revamp_queue_rule_check(5);
+        a.revamp_run_changed_rules();
+        let preview = a.catalog.revamp.rules.preview.take().unwrap();
+        assert!(!preview.rows[0].ready());
+        assert!(!a.catalog.assignments.contains_key(&5));
+        a.catalog.m5.rules[1].mode = RunMode::Manual;
+        a.catalog.m5.rules[0].mode = RunMode::Suggest;
+        a.revamp_queue_rule_check(5);
+        a.revamp_run_changed_rules();
+        assert_eq!(a.catalog.revamp.rules.suggested, [5]);
+        a.catalog.m5.rules[0].mode = RunMode::Confirm;
+        a.revamp_queue_rule_check(5);
+        a.revamp_run_changed_rules();
+        let preview = a.catalog.revamp.rules.preview.take().unwrap();
+        assert!(preview.rows[0].ready());
+        a.data.notes[5].title = "확정".into();
+        assert!(!a.revamp_apply_suggestions(&preview));
+        assert!(!a.catalog.assignments.contains_key(&5));
+    }
+
+    #[test]
+    fn m9_smart_creation_exact_constraints_only() {
+        let mut a = app();
+        let def = super::super::m5::SmartDef {
+            name: "테스트".into(),
+            query: QueryDef {
+                combine: query::Combine::All,
+                conditions: vec![
+                    Condition::Project { project: Some(0) },
+                    Condition::ProjectFolder {
+                        folder: 0,
+                        below: false,
+                    },
+                    Condition::Folder {
+                        folder: Some(2),
+                        below: false,
+                    },
+                    Condition::Starred { starred: true },
+                ],
+            },
+            ..Default::default()
+        };
+        let id = a.catalog.m5.add_smart(def.clone()).unwrap();
+        a.catalog.revamp.mine[FOLDER_TAB] = Some(id);
+        let memo = a.revamp_new_folder_memo();
+        assert_eq!(a.catalog.assignments.get(&memo), Some(&2));
+        assert_eq!(a.project_note_location(memo).folder, Some(0));
+        assert!(a.data.notes[memo].starred);
+        a.catalog.hidden_folders.insert(1);
+        assert!(a.revamp_smart_defaults().is_none());
+        a.catalog.hidden_folders.clear();
+        let mut or = def;
+        or.query.combine = query::Combine::Any;
+        a.catalog.revamp.mine[FOLDER_TAB] = a.catalog.m5.add_smart(or);
+        assert!(a.revamp_smart_defaults().is_none());
     }
 
     #[test]

@@ -412,6 +412,7 @@ pub(super) struct NavPrefs {
     pub labels: bool,
     pub hide_extra: bool,
     pub both_unfiled: bool,
+    pub kanban: bool,
 
     /// `LAYOUTS` index.
     pub layout: u8,
@@ -490,6 +491,7 @@ impl Default for NavPrefs {
             labels: false,
             hide_extra: false,
             both_unfiled: false,
+            kanban: false,
             layout: 0,
             sort: 0,
             group_sort: 0,
