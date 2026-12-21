@@ -237,6 +237,16 @@ impl Spec {
     }
 }
 
+/// A change of the project cards' settings (M5-5).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum CardChange {
+    /// `cards::Density::ALL` index.
+    Density(u8),
+    Width(u16),
+    Rows(u8),
+    Description,
+}
+
 /// A change of what the view remembers, asked from a toolbar menu.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum NavAct {
@@ -259,6 +269,8 @@ pub(super) enum NavAct {
     GroupOrder(super::sort::SortScope),
     /// The classification rules (M5-3).
     Rules,
+    /// Project card settings (M5-5).
+    Card(CardChange),
     /// 최근 작업 groups (M5-4): show or hide one, their periods.
     RecentShow(u8),
     RecentDays(u16),
@@ -1334,10 +1346,61 @@ impl App {
             }
             Tool::View => {
                 for (k, name) in LAYOUTS.iter().enumerate() {
-                    let icon = [Icon::SplitView, Icon::Grid, Icon::Sidebar][k];
+                    if k == usize::from(super::nav::LAYOUT_CARDS) && tab != PROJECT_TAB {
+                        continue;
+                    }
+                    let icon = [Icon::SplitView, Icon::Grid, Icon::Sidebar, Icon::Cards][k];
                     if Self::revamp_choice(ui, icon, name, nav.layout as usize == k) {
                         act = Some(Act::Nav(NavAct::Layout(k as u8)));
                     }
+                }
+                if tab == PROJECT_TAB {
+                    ui.menu_button("카드 설정", |ui| {
+                        let cards = self.catalog.m5.cards.sanitized();
+                        for (k, density) in super::cards::Density::ALL.into_iter().enumerate() {
+                            if Self::revamp_choice(
+                                ui,
+                                Icon::Cards,
+                                density.title(),
+                                cards.density == density,
+                            ) {
+                                act = Some(Act::Nav(NavAct::Card(CardChange::Density(k as u8))));
+                            }
+                        }
+                        ui.separator();
+                        for width in [180, 240, 280, 320, 400] {
+                            if Self::revamp_choice(
+                                ui,
+                                Icon::SplitView,
+                                &format!("최소 폭 {width}pt"),
+                                cards.width == width,
+                            ) {
+                                act = Some(Act::Nav(NavAct::Card(CardChange::Width(width))));
+                            }
+                        }
+                        ui.separator();
+                        for rows in [5, 7, 10] {
+                            if Self::revamp_choice(
+                                ui,
+                                Icon::Notes,
+                                &format!("상세형 메모 {rows}개"),
+                                cards.detail_rows == rows,
+                            ) {
+                                act = Some(Act::Nav(NavAct::Card(CardChange::Rows(rows))));
+                            }
+                        }
+                        if icons::menu_item(
+                            ui,
+                            Icon::Edit,
+                            "상세형 설명 표시",
+                            Some(cards.description),
+                        )
+                        .on_hover_text("프로젝트 설명(그룹 메모) 두 줄")
+                        .clicked()
+                        {
+                            act = Some(Act::Nav(NavAct::Card(CardChange::Description)));
+                        }
+                    });
                 }
                 ui.separator();
                 for (icon, name, on, what) in [
@@ -1632,6 +1695,18 @@ impl App {
             NavAct::NewMine => self.revamp_new_mine(),
             NavAct::GroupOrder(scope) => self.revamp_open_sort(scope),
             NavAct::Rules => self.catalog.revamp.rules.manager = true,
+            NavAct::Card(change) => {
+                if self.catalog.m5.set_cards(|c| match change {
+                    CardChange::Density(k) => {
+                        c.density = super::cards::Density::ALL[usize::from(k).min(2)];
+                    }
+                    CardChange::Width(w) => c.width = w,
+                    CardChange::Rows(n) => c.detail_rows = n,
+                    CardChange::Description => c.description = !c.description,
+                }) {
+                    self.saving.request();
+                }
+            }
             NavAct::RecentShow(_)
             | NavAct::RecentDays(_)
             | NavAct::RecentOpened(_)
@@ -1684,6 +1759,7 @@ impl App {
                 }
                 if matches!(other, NavAct::Layout(_)) {
                     self.catalog.revamp.peek = false;
+                    self.catalog.revamp.card_return = false;
                 }
             }
         }

@@ -35,6 +35,39 @@ pub(super) enum Split {
     Tree,
     Groups,
     List,
+    /// Project cards and the preview (M5-5).
+    Cards,
+}
+
+/// Project cards keep at least one narrow card.
+pub(super) const CARDS_MIN: f32 = 220.;
+const CARDS_SHARE: f32 = 0.64;
+
+/// The card layout (M5-5): the cards and, when it fits, the preview.
+pub(super) fn card_geometry(full: Rect, panes: &CatalogPanes) -> Geometry {
+    let w = full.width();
+    let mut g = Geometry::default();
+    if w >= CARDS_MIN + GAP + PREVIEW_MIN {
+        let stored = if panes.cards > 0. {
+            panes.cards
+        } else {
+            (w * CARDS_SHARE).round()
+        };
+        let cards = stored.clamp(CARDS_MIN, w - GAP - PREVIEW_MIN);
+        let x0 = full.left();
+        let column =
+            |x0: f32, x1: f32| Rect::from_min_max(pos2(x0, full.top()), pos2(x1, full.bottom()));
+        g.tree = Some(column(x0, x0 + cards));
+        g.borders
+            .push((Split::Cards, column(x0 + cards, x0 + cards + GAP)));
+        g.preview = Some(column(x0 + cards + GAP, full.right()));
+        g.tree_width = cards;
+    } else {
+        g.tree = Some(full);
+        g.tree_width = w;
+        g.folded = true;
+    }
+    g
 }
 
 /// Where the panes go in a view `full` wide.
@@ -130,6 +163,9 @@ pub(super) fn dragged(split: Split, g: &Geometry, w: f32, dx: f32) -> f32 {
             LIST_MIN,
             (w - 2. * GAP - g.groups_width - PREVIEW_MIN).max(LIST_MIN),
         ),
+        Split::Cards => {
+            (g.tree_width + dx).clamp(CARDS_MIN, (w - GAP - PREVIEW_MIN).max(CARDS_MIN))
+        }
     }
 }
 
@@ -598,6 +634,13 @@ impl App {
         );
         crumbs.set_clip_rect(left.intersect(ui.clip_rect()));
         crumbs.spacing_mut().item_spacing.x = 2.;
+        // Opened from a card (M5-5): back to the cards where they were.
+        if self.catalog.tab == PROJECT_TAB
+            && self.catalog.revamp.card_return
+            && icons::small_icon(&mut crumbs, Icon::ChevronLeft, "카드로 돌아가기").clicked()
+        {
+            self.revamp_back_to_cards();
+        }
         let all = self.revamp_crumbs();
         let last = all.len() - 1;
         let mut go = None;
@@ -679,10 +722,17 @@ impl App {
         } else {
             match self.catalog.nav.views[tab].sanitized().layout {
                 nav::LAYOUT_THREE => nav::LAYOUT_TWO,
+                // Cards are the project view's (M5-5).
+                nav::LAYOUT_CARDS if tab != PROJECT_TAB => nav::LAYOUT_TWO,
                 other => other,
             }
         };
-        let geo = geometry(full, layout, &self.catalog.panes, tab);
+        let cards = layout == nav::LAYOUT_CARDS;
+        let geo = if cards {
+            card_geometry(full, &self.catalog.panes)
+        } else {
+            geometry(full, layout, &self.catalog.panes, tab)
+        };
         if geo.folded && self.catalog.revamp.peek && self.catalog.selected.is_some() {
             // The preview over the list while it does not fit beside it.
             let mut pane = ui.new_child(
@@ -702,7 +752,11 @@ impl App {
         self.catalog.revamp.peek = false;
         let scroll = self.catalog.revamp.scroll_to.take();
         if let Some(rect) = geo.tree {
-            self.revamp_tree_pane(ui, rect, projection, geo.list.is_none(), geo.folded, scroll);
+            if cards {
+                self.revamp_card_area(ui, rect, geo.folded);
+            } else {
+                self.revamp_tree_pane(ui, rect, projection, geo.list.is_none(), geo.folded, scroll);
+            }
         }
         if let Some(rect) = geo.list {
             let mut pane = ui.new_child(
@@ -880,6 +934,7 @@ impl App {
             Split::Tree => &mut self.catalog.panes.tree[tab],
             Split::Groups => &mut self.catalog.panes.groups[tab],
             Split::List => &mut self.catalog.panes.list[tab],
+            Split::Cards => &mut self.catalog.panes.cards,
         };
         if r.double_clicked() {
             *slot = 0.;

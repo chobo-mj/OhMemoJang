@@ -49,6 +49,8 @@ pub struct CatalogPanes {
     /// Folder view, two panes: the folder tree's share of the height above
     /// the unfiled memos (0–1).
     pub folder_share: f32,
+    /// Project cards (M5-5): the cards' width beside the preview.
+    pub cards: f32,
 }
 
 impl CatalogPanes {
@@ -72,6 +74,7 @@ impl CatalogPanes {
             } else {
                 0.
             },
+            cards: width(self.cards),
         }
     }
 }

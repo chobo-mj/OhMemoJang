@@ -95,6 +95,9 @@ struct Rec {
     /// Which 최근 작업 groups show, and their periods (M5-4).
     #[serde(skip_serializing_if = "Option::is_none")]
     recent: Option<super::activity::Recent>,
+    /// How project cards look (M5-5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cards: Option<super::cards::CardSettings>,
     #[serde(flatten)]
     other: Map,
 }
@@ -122,6 +125,8 @@ pub(crate) struct M5Store {
     next_rule: u64,
     /// The 최근 작업 groups' settings (M5-4).
     pub(super) recent: super::activity::Recent,
+    /// The project cards' settings (M5-5).
+    pub(super) cards: super::cards::CardSettings,
     /// Fields of the section this version does not know.
     other: Map,
     /// A section of a later schema, or not an object: kept as it was.
@@ -183,6 +188,7 @@ impl M5Store {
         let highest = store.rules.iter().map(|r| r.id + 1).max().unwrap_or(1);
         store.next_rule = rec.next_rule_id.max(highest).max(1);
         store.recent = rec.recent.unwrap_or_default();
+        store.cards = rec.cards.unwrap_or_default().sanitized();
         store.other = rec.other;
         store
     }
@@ -238,6 +244,7 @@ impl M5Store {
                 0
             },
             recent: (self.recent != Default::default()).then_some(self.recent),
+            cards: (self.cards != Default::default()).then_some(self.cards),
             other: self.other.clone(),
         };
         if let Ok(value) = serde_json::to_value(rec) {
@@ -258,6 +265,7 @@ impl M5Store {
             && self.raw_rules.is_empty()
             && self.next_rule <= 1
             && self.recent == super::activity::Recent::default()
+            && self.cards == super::cards::CardSettings::default()
             && self.other.is_empty()
     }
 
@@ -406,6 +414,20 @@ impl M5Store {
             self.smart.swap(shown[at], shown[other]);
             self.bump();
         }
+    }
+
+    /// Change the project cards' settings.
+    pub(super) fn set_cards(
+        &mut self,
+        change: impl FnOnce(&mut super::cards::CardSettings),
+    ) -> bool {
+        if self.read_only() {
+            return false;
+        }
+        change(&mut self.cards);
+        self.cards = self.cards.sanitized();
+        self.bump();
+        true
     }
 
     /// Change the 최근 작업 settings.

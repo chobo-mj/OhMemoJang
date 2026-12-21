@@ -87,6 +87,9 @@ pub enum Icon {
     /// View presets: stacked layers.
     #[cfg_attr(not(feature = "catalog-revamp"), allow(dead_code))]
     Preset,
+    /// Project cards: two cards with a color edge and lines.
+    #[cfg_attr(not(feature = "catalog-revamp"), allow(dead_code))]
+    Cards,
 }
 
 /// An icon-only control with a consistent hit area, keyboard focus and a spoken label.
@@ -832,6 +835,14 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             closed(&[(12., 4.), (20., 8.5), (12., 13.), (4., 8.5)]);
             path(&[(4., 12.5), (12., 17.), (20., 12.5)]);
             path(&[(4., 16.), (12., 20.5), (20., 16.)]);
+        }
+        Icon::Cards => {
+            for x in [3.5, 12.5] {
+                rounded((x, 5.), (x + 8., 19.), 1.8);
+                line((x + 2.5, 9.), (x + 6., 9.));
+                line((x + 2.5, 12.5), (x + 6., 12.5));
+                line((x + 2.5, 16.), (x + 4.5, 16.));
+            }
         }
     }
 }

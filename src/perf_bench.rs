@@ -541,6 +541,70 @@ fn m5_sort_frame_costs() {
     }
 }
 
+/// M5-5: project cards — 200 and 1,000 projects over 20,000 memos, idle,
+/// scrolling, every density, an edit every frame (the grid worked out
+/// again), and the first grid.
+#[cfg(feature = "catalog-revamp")]
+#[test]
+#[ignore]
+fn m5_card_frame_costs() {
+    use crate::catalog::PROJECT_TAB;
+    for projects in [200, 1000] {
+        let mut app = expanded_app();
+        app.catalog.tab = PROJECT_TAB;
+        if projects > 200 {
+            app.data.projects = (0..projects).map(|id| format!("프로젝트 {id}")).collect();
+            for (id, n) in app.data.notes.untracked_mut().iter_mut().enumerate() {
+                n.project = (id % 3 != 0).then_some(id % projects);
+            }
+            app.expand_benchmark_projects();
+        }
+        app.bench_view(crate::catalog::bench_cards_layout(), false, "");
+        let start = Instant::now();
+        app.bench_card_grid();
+        println!(
+            "m5-5 cards {projects} projects 20000 memos: first grid {:.1} ms",
+            start.elapsed().as_secs_f64() * 1000.
+        );
+        for density in 0..3 {
+            app.bench_card_density(density);
+            frames(
+                &format!("m5-5 cards {projects} projects 20000 density {density} idle"),
+                &mut app,
+                40,
+                |a, ui| a.catalog_ui(ui),
+            );
+        }
+        app.bench_card_density(1);
+        frames_with(
+            &format!("m5-5 cards {projects} projects 20000 scroll"),
+            &mut app,
+            40,
+            |_, i| {
+                vec![
+                    egui::Event::PointerMoved(egui::pos2(300., 400.)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0., if i % 20 < 10 { -120. } else { 120. }),
+                        modifiers: Default::default(),
+                    },
+                ]
+            },
+            |a, ui| a.catalog_ui(ui),
+        );
+        frames_with(
+            &format!("m5-5 cards {projects} projects 20000 edit one memo every frame"),
+            &mut app,
+            40,
+            |a, i| {
+                a.data.notes[1].title = format!("메모 1 · {i}");
+                Vec::new()
+            },
+            |a, ui| a.catalog_ui(ui),
+        );
+    }
+}
+
 /// M5-3: suggestions for the unfiled memos of 20,000 with 50 rules (the
 /// first run after the icon; SPEC goal 200 ms).
 #[cfg(feature = "catalog-revamp")]

@@ -344,14 +344,18 @@ impl ProjectStatus {
     }
 }
 
-pub(super) const LAYOUTS: [&str; 3] = [
+pub(super) const LAYOUTS: [&str; 4] = [
     "2분할 — 트리와 미리보기",
     "3분할 — 그룹, 메모 목록, 미리보기",
     "트리만 — 미리보기 접기",
+    "카드 — 프로젝트 카드와 미리보기",
 ];
 pub(super) const LAYOUT_TWO: u8 = 0;
 pub(super) const LAYOUT_THREE: u8 = 1;
 pub(super) const LAYOUT_TREE: u8 = 2;
+/// Project cards (M5-5; the project view only — the folder view draws it
+/// as two panes).
+pub(super) const LAYOUT_CARDS: u8 = 3;
 pub(super) const SORTS: [&str; 4] = ["최근순", "오래된순", "이름순", "일정순"];
 pub(super) const GROUP_SORTS: [&str; 4] = ["만든 순서", "이름순", "메모 많은 순", "진행률 낮은 순"];
 pub(super) const STATUS_FILTERS: [&str; 4] = ["전체 상태", "미완료만", "완료만", "위키만"];

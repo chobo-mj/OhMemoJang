@@ -18,7 +18,12 @@ pub(crate) use projects::ProjectFolder;
 #[path = "catalog_activity.rs"]
 mod activity;
 #[cfg(feature = "catalog-revamp")]
+#[path = "catalog_cards.rs"]
+mod cards;
+#[cfg(feature = "catalog-revamp")]
 pub(crate) use activity::content_print;
+#[cfg(all(test, feature = "catalog-revamp"))]
+pub(crate) use cards::bench_cards_layout;
 #[cfg(feature = "catalog-revamp")]
 #[path = "catalog_appearance.rs"]
 mod appearance;

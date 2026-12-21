@@ -1131,6 +1131,18 @@ pub(super) struct ViewState {
     auto_selected: Option<usize>,
     /// The memo selected when the view last looked (M5-4).
     seen_selected: Option<usize>,
+    /// The project cards (M5-5) for their inputs.
+    pub(super) cards: Option<(u64, Rc<super::cards::Grid>)>,
+    /// The view's projection in the card layout, for its grid.
+    pub(super) card_projection: Option<(Rc<super::cards::Grid>, Rc<Projection>)>,
+    /// A project was opened from its card: the path line goes back.
+    pub(super) card_return: bool,
+    /// Cards drawn (tests: only the rows in view are).
+    #[cfg(test)]
+    pub(super) cards_drawn: usize,
+    /// Where each drawn card was this frame (tests).
+    #[cfg(test)]
+    pub(super) card_rects: Vec<(usize, egui::Rect)>,
     /// A selected user smart folder per view, shown instead of the selected
     /// group (M5-1).
     pub(super) mine: [Option<u64>; 2],
@@ -1205,6 +1217,13 @@ impl Default for ViewState {
             delete_dialog: None,
             auto_selected: None,
             seen_selected: None,
+            cards: None,
+            card_projection: None,
+            card_return: false,
+            #[cfg(test)]
+            cards_drawn: 0,
+            #[cfg(test)]
+            card_rects: Vec::new(),
             mine: [None; 2],
             mine_cache: Default::default(),
             mine_editor: None,
@@ -1616,6 +1635,11 @@ impl App {
         // Results from the all-memos search belong to its own view.
         self.catalog.results_open = false;
         self.catalog.revamp.auto_selected = None;
+        #[cfg(test)]
+        {
+            self.catalog.revamp.cards_drawn = 0;
+            self.catalog.revamp.card_rects.clear();
+        }
         let tab = self.catalog.tab.min(1);
         let folder_view = tab == FOLDER_TAB;
         self.catalog.revamp.look = Rc::new(self.revamp_resolve_look(ui, tab));
@@ -1655,7 +1679,7 @@ impl App {
         self.catalog.revamp.three[tab] = layout == super::nav::LAYOUT_THREE
             && ui.available_width() >= super::panes::TREE_MIN + super::panes::LIST_MIN + 8.;
         let today = Local::now().date_naive();
-        let (index, projection) = self.revamp_projection(today);
+        let (index, projection) = self.revamp_view_projection(today);
         if folder_view {
             // A folder hidden by an undo, a restore or another window.
             let hidden = |f: usize| projection.hidden_mask.get(f) == Some(&true);
@@ -1699,7 +1723,7 @@ impl App {
                 .is_none_or(|note| note.project != project || index::bucket(note) != bucket)
         });
         if preview_changed || ui.input(|input| !input.events.is_empty()) {
-            let (_, current) = self.revamp_projection(today);
+            let (_, current) = self.revamp_view_projection(today);
             if !Rc::ptr_eq(&projection, &current) {
                 self.revamp_retain_visible(&current);
                 self.catalog.selection_order = current.order.clone();
