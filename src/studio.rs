@@ -3209,23 +3209,77 @@ pub fn project_button(ui: &mut egui::Ui, name: &str, selected: bool) -> egui::Re
         egui::FontId::proportional(14.),
         if selected { accent_color } else { tone.faint },
     );
-    let galley = ui.painter().layout(
-        name.into(),
-        egui::FontId::proportional(13.5),
-        if selected { accent_color } else { tone.ink },
-        rect.width() - 44.,
+    // One line, cut with "…": a long name never runs into the next row;
+    // the whole name shows on hover.
+    let galley = egui::WidgetText::from(egui::RichText::new(name).size(13.5).color(if selected {
+        accent_color
+    } else {
+        tone.ink
+    }))
+    .into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        (rect.width() - 44.).max(10.),
+        egui::TextStyle::Body,
     );
+    let elided = galley.elided;
     ui.painter().galley(
         egui::pos2(rect.left() + 34., rect.center().y - galley.size().y / 2.),
         galley,
         tone.ink,
     );
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+    let r = if elided { r.on_hover_text(name) } else { r };
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_long_project_name_stays_on_its_own_row() {
+        let ctx = egui::Context::default();
+        let long = "웹사이트 개편 — 디자인 시스템과 랜딩 페이지 전면 재작업";
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(186., 400.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::SidePanel::left("projects")
+                    .exact_width(160.)
+                    .show(ctx, |ui| {
+                        project_button(ui, long, false);
+                        project_button(ui, "분기 보고서", true);
+                    });
+            },
+        );
+        // (lines, cut, where) of each name.
+        let rows: Vec<(usize, bool, egui::Rect)> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text != "#" => Some((
+                    t.galley.rows.len(),
+                    t.galley.elided,
+                    t.visual_bounding_rect(),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let (first, second) = (rows[0], rows[1]);
+        assert_eq!((first.0, first.1), (1, true), "one line, cut with …");
+        assert!(
+            first.2.bottom() <= second.2.top(),
+            "no overlap: {:?} {:?}",
+            first.2,
+            second.2
+        );
+        assert_eq!((second.0, second.1), (1, false), "a short name is whole");
+    }
     #[test]
     fn only_a_floating_area_keeps_a_window_built() {
         let ctx = egui::Context::default();
