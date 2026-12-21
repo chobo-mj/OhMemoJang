@@ -73,6 +73,9 @@ impl App {
             }
             for &id in members.ids(Bucket::Active) {
                 let note = &self.data.notes[id];
+                if self.catalog.nav.skip_work(tab, note) {
+                    continue;
+                }
                 debug_assert_eq!(bucket(note), Some(Bucket::Active));
                 s.active += 1;
                 s.overdue += usize::from(super::nav::overdue(note, today));
@@ -107,6 +110,7 @@ impl App {
         nav.period = 0;
         nav.kind = 0;
         nav.schedule = 0;
+        nav.both_unfiled = false;
         nav.starred = false;
         match figure {
             Figure::Projects => {

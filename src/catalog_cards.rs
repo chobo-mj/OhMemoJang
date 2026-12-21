@@ -277,7 +277,12 @@ impl App {
                 self.catalog.nav.revision,
             ),
             &self.catalog.nav.views[PROJECT_TAB].favorites,
-            (nav.group_sort, &nav.fold_status),
+            (
+                nav.group_sort,
+                &nav.fold_status,
+                nav.body_search,
+                nav.both_unfiled,
+            ),
             (
                 nav.period,
                 nav.kind,
@@ -352,7 +357,7 @@ impl App {
             // the titles of its memos (then only those are listed).
             let name_hit =
                 query.is_empty() || pattern.matches(&self.data.projects[p].to_lowercase());
-            let title_hit = |id: usize| pattern.matches(&self.data.notes[id].title.to_lowercase());
+            let title_hit = |id: usize| pattern.matches_note(&self.data.notes[id], nav.body_search);
             if !name_hit && !ids.iter().any(|&id| title_hit(id)) {
                 continue;
             }
@@ -376,6 +381,7 @@ impl App {
                 );
                 if in_bucket
                     && (!filters || nav.passes(n, today, open.contains(&id)))
+                    && !nav.both_unfiled
                     && (name_hit || title_hit(id))
                 {
                     active.push(id);
@@ -465,6 +471,7 @@ impl App {
 
 /// What a card asked for this frame.
 enum CardAct {
+    List(usize, Option<u8>),
     Open(usize),
     Favorite(usize),
     /// ＋: the card's line for new memos opens (M5.6).
@@ -624,6 +631,16 @@ impl App {
             }
         });
         match act {
+            Some(CardAct::List(p, status)) => {
+                self.revamp_remember();
+                self.revamp_open_card(p);
+                self.revamp_nav_mut().descendants = true;
+                if let Some(status) = status {
+                    self.catalog.revamp.query[PROJECT_TAB].clear();
+                    self.revamp_nav_act(super::render::NavAct::ClearFilters);
+                    self.revamp_nav_mut().status = status;
+                }
+            }
             Some(CardAct::Open(p)) => self.revamp_open_card(p),
             Some(CardAct::Favorite(p)) => self.revamp_toggle_favorite(NodeKey::Project(p)),
             Some(CardAct::NewMemo(p)) => {
@@ -1030,17 +1047,25 @@ impl App {
                 }
             });
         }
-        let counts = if settings.density == Density::Compact {
-            format!("{percent} · 미완료 {} · 완료 {}", card.active, card.done)
-        } else {
-            format!(
-                "미완료 {} · 완료 {} · 위키 {}",
-                card.active, card.done, card.wiki
-            )
-        };
-        ui.label(RichText::new(counts).small()).on_hover_text(
-            "프로젝트 전체(내부 폴더 포함) — 완료율은 위키를 뺀 미완료·완료 중 완료",
-        );
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            if settings.density == Density::Compact {
+                ui.label(RichText::new(&percent).small());
+            }
+            for (name, count, status) in [
+                ("미완료", card.active, 1),
+                ("완료", card.done, 2),
+                ("위키", card.wiki, 3),
+            ] {
+                if ui
+                    .link(RichText::new(format!("{name} {count}")).small())
+                    .on_hover_text("내부 폴더를 포함한 전체 목록 열기")
+                    .clicked()
+                {
+                    act = Some(CardAct::List(p, Some(status)));
+                }
+            }
+        });
         ui.label(
             RichText::new(format!("기한 초과 {}", card.overdue))
                 .small()
@@ -1109,12 +1134,17 @@ impl App {
                     if card.narrowed {
                         text = format!("{text} 표시 범위").trim().to_string();
                     }
-                    ui.label(RichText::new(text).small().color(tone.muted))
+                    if ui
+                        .link(RichText::new(text).small().color(tone.muted))
                         .on_hover_text(if card.narrowed {
                             "필터·검색에 맞는 메모만 나열합니다 (위 숫자는 프로젝트 전체)"
                         } else {
-                            "카드에 보이지 않는 미완료 메모 — 프로젝트를 열면 모두 보입니다"
-                        });
+                            "카드에 보이지 않는 메모까지 목록으로 보기"
+                        })
+                        .clicked()
+                    {
+                        act = Some(CardAct::List(p, None));
+                    }
                 });
             }
         }

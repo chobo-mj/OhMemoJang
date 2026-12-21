@@ -351,6 +351,23 @@ impl<'a> Builder<'a> {
                 .filter(|&id| self.memo_ok(id, node))
                 .collect()
         });
+        if self.local.three && self.nav.descendants && self.scope_node() == Some(node) {
+            let mut stack = self.children(node).to_vec();
+            while let Some(child) = stack.pop() {
+                if self.is_hidden(child) {
+                    continue;
+                }
+                if let Some(m) = self.members(child) {
+                    ids.extend(
+                        m.ids(bucket)
+                            .iter()
+                            .copied()
+                            .filter(|&id| self.memo_ok(id, child)),
+                    );
+                }
+                stack.extend_from_slice(self.children(child));
+            }
+        }
         if !(self.folder_view && self.app.catalog.folder_manual) {
             ids.sort_unstable_by_key(|&id| self.rank[id]);
         }
@@ -417,8 +434,14 @@ impl<'a> Builder<'a> {
                     if filters {
                         self.pass[id] = self.nav.passes(note, self.today, self.is_open_window(id));
                     }
+                    if self.nav.both_unfiled
+                        && (note.project.is_some()
+                            || self.app.catalog.assignments.contains_key(&id))
+                    {
+                        self.pass[id] = false;
+                    }
                     if !query.is_empty() {
-                        self.hit[id] = pattern.matches(&note.title.to_lowercase());
+                        self.hit[id] = pattern.matches_note(note, self.nav.body_search);
                         self.p.search_hits += usize::from(self.hit[id]);
                     }
                 }
@@ -649,7 +672,10 @@ impl<'a> Builder<'a> {
             return;
         }
         self.push(list, Row::Group(key, depth, ids.len()));
-        if self.options.open(key, self.nav) {
+        if self.options.open(key, self.nav)
+            || (!self.local.query.is_empty()
+                && matches!(key, GroupKey::Status(..) | GroupKey::Date(..)))
+        {
             self.push_memos(list, ids, depth + 1, None);
         }
     }
@@ -783,7 +809,13 @@ impl<'a> Builder<'a> {
                     continue;
                 }
                 for &id in members.ids(bucket) {
-                    if !self.memo_ok(id, node) {
+                    if !self.memo_ok(id, node)
+                        || self
+                            .app
+                            .catalog
+                            .nav
+                            .skip_work(usize::from(self.folder_view), &self.app.data.notes[id])
+                    {
                         continue;
                     }
                     let bits = super::nav::kinds(
@@ -1120,6 +1152,7 @@ pub(super) enum ScrollTo {
 }
 
 pub(super) struct ViewState {
+    pub(super) travel: super::travel::Travel,
     index: IndexCache,
     pub(super) options: [Options; 2],
     pub(super) folder_unfiled_open: bool,
@@ -1176,7 +1209,7 @@ pub(super) struct ViewState {
     pub(super) delete_dialog: Option<super::panes::DeleteDialog>,
     /// The memo the preview moved to by itself this frame (R03): not an
     /// access by the user (M5-4).
-    auto_selected: Option<usize>,
+    pub(super) auto_selected: Option<usize>,
     /// The memo selected when the view last looked (M5-4).
     seen_selected: Option<usize>,
     /// The project cards (M5-5) for their inputs.
@@ -1263,6 +1296,7 @@ impl Default for ViewState {
             projection: None,
             smart: [None; 2],
             applied: [false; 2],
+            travel: Default::default(),
             query: Default::default(),
             search_open: false,
             three: [false; 2],
@@ -1554,6 +1588,14 @@ impl App {
                         nav.fold_smart,
                         nav.fold_mine,
                     ],
+                    (
+                        nav.both_unfiled,
+                        nav.skip_archive,
+                        nav.descendants,
+                        nav.body_search,
+                        (nav.body_search && !state.query[tab].trim().is_empty())
+                            .then(|| self.data.notes.revision()),
+                    ),
                     &nav.fold_status,
                     &nav.favorites,
                     &nav.recent,
@@ -1872,6 +1914,7 @@ impl App {
             }
         }
         self.revamp_retain_visible(&projection);
+        self.revamp_travel_bar(ui, &projection.order);
         self.revamp_refresh_folder_colors(&index);
         self.catalog_selection_bar_with(ui, projection.order.clone(), false);
         // Before ↑/↓: egui takes Shift+↓ for ↓ (M5.6 keys).
@@ -1894,7 +1937,11 @@ impl App {
             );
         }
         let query = self.catalog.revamp.query[tab].trim().to_string();
-        if !query.is_empty() && projection.search_hits == 0 && !self.revamp_cards_shown() {
+        if !query.is_empty()
+            && projection.search_hits == 0
+            && !self.catalog.nav.views[tab].body_search
+            && !self.revamp_cards_shown()
+        {
             self.revamp_body_search_hint(ui, &query);
         }
         self.revamp_panes(ui, &projection);
@@ -1930,6 +1977,11 @@ impl App {
         // A memo the user selected (here or elsewhere since the last look)
         // is an access (M5-4); not the one the preview moved to by itself.
         let selected = self.catalog.selected;
+        if self.catalog.nav.views[tab].last_memo != selected {
+            self.catalog.nav.views[tab].last_memo = selected;
+            self.catalog.nav.revision = self.catalog.nav.revision.wrapping_add(1);
+            self.saving.request();
+        }
         if selected != self.catalog.revamp.seen_selected {
             self.catalog.revamp.seen_selected = selected;
             if let Some(id) = selected.filter(|&id| Some(id) != self.catalog.revamp.auto_selected) {
@@ -1954,7 +2006,9 @@ impl App {
         let row_height = look.row;
         // Memos listed away from their group say where they belong (M5.6):
         // the sections' rows, and a smart scope's list.
-        let mixed_list = id == "list" && !matches!(self.revamp_scope(), Scope::Group(_));
+        let mixed_list = id == "list"
+            && (self.catalog.nav.views[self.revamp_tab()].descendants
+                || !matches!(self.revamp_scope(), Scope::Group(_)));
         ui.scope(|ui| {
             // show_rows steps by row height plus item spacing: the gap.
             ui.spacing_mut().item_spacing.y = look.gap;
@@ -1980,7 +2034,13 @@ impl App {
                             } else {
                                 first + at < own
                             };
-                            self.revamp_row(ui, *row, row_height, first + at >= own, origin)
+                            self.revamp_row(
+                                ui,
+                                *row,
+                                row_height,
+                                first + at >= own && !mixed_list,
+                                origin,
+                            )
                         },
                     );
                     if look.view.dividers
@@ -2098,7 +2158,8 @@ impl App {
                 };
                 let look = self.catalog.revamp.look.clone();
                 let nav = self.catalog.nav.views[tab].sanitized();
-                let open = self.catalog.revamp.options[tab].open(key, &nav);
+                let open =
+                    self.revamp_searching() || self.catalog.revamp.options[tab].open(key, &nav);
                 let clicked = ui
                     .horizontal(|ui| {
                         ui.add_space(self.revamp_indent(ui, depth));

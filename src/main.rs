@@ -900,6 +900,7 @@ impl App {
         if self.page != page {
             self.catalog.selection.clear();
             self.catalog.selection_ui = false;
+            #[cfg(not(feature = "catalog-revamp"))]
             if page == 4 {
                 self.catalog.tab = crate::catalog::PROJECT_TAB;
             }

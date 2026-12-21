@@ -817,6 +817,8 @@ impl App {
                             self.open_note(id);
                             ui.close_menu();
                         }
+                        #[cfg(feature = "catalog-revamp")]
+                        self.revamp_origin_menu(ui, id);
                         // Any folder or project, found by typing (M5.6).
                         #[cfg(feature = "catalog-revamp")]
                         if crate::icons::menu_item(

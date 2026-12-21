@@ -255,6 +255,12 @@ pub(super) enum CardChange {
 /// A change of what the view remembers, asked from a toolbar menu.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum NavAct {
+    BodySearch,
+    Descendants,
+    SkipArchive,
+    Labels,
+    HideExtra,
+    BothUnfiled,
     Sort(u8),
     GroupSort(u8),
     Status(u8),
@@ -665,6 +671,9 @@ impl App {
         }
         if nav.schedule != 0 {
             parts.push(SCHEDULES[nav.schedule as usize]);
+        }
+        if nav.both_unfiled {
+            parts.push("모두 미지정");
         }
         if nav.starred {
             parts.push("중요만");
@@ -1089,9 +1098,24 @@ impl App {
                 self.revamp_search_field(ui, &mut edits, w);
             });
         } else {
-            let tools = self.revamp_tools();
+            let mut tools = self.revamp_tools();
+            let nav = &self.catalog.nav.views[tab];
+            let extra = |s: &Spec| {
+                nav.hide_extra
+                    && matches!(s.tool, Tool::ExpandAll | Tool::CollapseAll | Tool::Favorite)
+            };
+            tools.sort_by_key(extra);
+            let main = tools.iter().take_while(|s| !extra(s)).count();
+            if nav.labels {
+                for s in &mut tools {
+                    if matches!(s.tool, Tool::NewMemo | Tool::NewFolder | Tool::Manage) {
+                        s.kind = Kind::Labeled;
+                    }
+                }
+            }
             let widths: Vec<f32> = tools.iter().map(|spec| spec.width(ui)).collect();
-            let shown = Self::revamp_tools_fit(&widths, total - eye_w - search_w - TOOL_SPACING);
+            let shown =
+                Self::revamp_tools_fit(&widths, total - eye_w - search_w - TOOL_SPACING).min(main);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = TOOL_SPACING;
                 for spec in &tools[..shown] {
@@ -1199,7 +1223,9 @@ impl App {
     }
 
     fn revamp_search_field(&self, ui: &mut egui::Ui, edits: &mut Edits, width: f32) {
-        let hint = if self.catalog.tab == FOLDER_TAB {
+        let hint = if self.catalog.nav.views[self.revamp_tab()].body_search {
+            "이름·제목·본문 검색"
+        } else if self.catalog.tab == FOLDER_TAB {
             "폴더·메모 제목 검색"
         } else {
             "프로젝트·메모 제목 검색"
@@ -1211,7 +1237,7 @@ impl App {
             hint,
             width,
         )
-        .on_hover_text("제목·그룹 이름에서 찾습니다 · 초성(ㄱㄱ)도 됩니다 · 단축키 /");
+        .on_hover_text("필터에서 본문 검색 설정 · 초성(ㄱㄱ) 지원 · 단축키 /");
         if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             edits.query.clear();
         }
@@ -1504,6 +1530,27 @@ impl App {
                         nav.search_scope,
                         NavAct::SearchScope,
                     ));
+                for (name, on, toggle) in [
+                    (
+                        "잠기지 않은 메모 본문도 검색",
+                        nav.body_search,
+                        NavAct::BodySearch,
+                    ),
+                    (
+                        "폴더·프로젝트 모두 미지정만",
+                        nav.both_unfiled,
+                        NavAct::BothUnfiled,
+                    ),
+                    (
+                        "업무 요약·기본 스마트 그룹·이동에서 보관 제외",
+                        nav.skip_archive,
+                        NavAct::SkipArchive,
+                    ),
+                ] {
+                    if icons::menu_item(ui, Icon::Filter, name, Some(on)).clicked() {
+                        act = Some(Act::Nav(toggle));
+                    }
+                }
                 if icons::menu_item(ui, Icon::Star, "중요 메모만", Some(nav.starred)).clicked()
                 {
                     act = Some(Act::Nav(NavAct::Starred));
@@ -1584,6 +1631,24 @@ impl App {
                         "세부 통계 표시",
                         nav.details,
                         NavAct::Details,
+                    ),
+                    (
+                        Icon::Folder,
+                        "3단 목록에 하위 폴더 포함",
+                        nav.descendants,
+                        NavAct::Descendants,
+                    ),
+                    (
+                        Icon::Notes,
+                        "주요 도구 이름 표시",
+                        nav.labels,
+                        NavAct::Labels,
+                    ),
+                    (
+                        Icon::Grid,
+                        "접기·펼치기·즐겨찾기는 더보기로",
+                        nav.hide_extra,
+                        NavAct::HideExtra,
                     ),
                     (Icon::Folder, "빈 폴더 표시", nav.show_empty, NavAct::Empty),
                     (Icon::Filter, "스마트 그룹 표시", nav.smart, NavAct::Smart),
@@ -1868,8 +1933,20 @@ impl App {
                     NavAct::Kind(k) => nav.kind = k,
                     NavAct::Schedule(k) => nav.schedule = k,
                     NavAct::SearchScope(k) => nav.search_scope = k,
+                    NavAct::BodySearch => nav.body_search = !nav.body_search,
+                    NavAct::Descendants => nav.descendants = !nav.descendants,
+                    NavAct::SkipArchive => nav.skip_archive = !nav.skip_archive,
+                    NavAct::Labels => nav.labels = !nav.labels,
+                    NavAct::HideExtra => nav.hide_extra = !nav.hide_extra,
+                    NavAct::BothUnfiled => {
+                        nav.both_unfiled = !nav.both_unfiled;
+                        if nav.both_unfiled && nav.layout == super::nav::LAYOUT_CARDS {
+                            nav.layout = super::nav::LAYOUT_THREE;
+                        }
+                    }
                     NavAct::Starred => nav.starred = !nav.starred,
                     NavAct::ClearFilters => {
+                        nav.both_unfiled = false;
                         nav.status = 0;
                         nav.period = 0;
                         nav.kind = 0;
@@ -1882,6 +1959,16 @@ impl App {
                     NavAct::Smart => nav.smart = !nav.smart,
                     NavAct::Dates => nav.dates = !nav.dates,
                     _ => {}
+                }
+                if matches!(other, NavAct::BothUnfiled) && nav.both_unfiled {
+                    let node = if self.revamp_tab() == FOLDER_TAB {
+                        super::index::Location::Folder(None)
+                    } else {
+                        super::index::Location::Project(ProjectBranch::Unfiled)
+                    };
+                    self.revamp_select(node, true);
+                    self.catalog.revamp.folder_unfiled_open = true;
+                    self.catalog.project_expanded.insert(ProjectBranch::Unfiled);
                 }
                 if matches!(other, NavAct::Layout(_)) {
                     self.catalog.revamp.peek = false;
@@ -1897,11 +1984,12 @@ impl App {
         let tab = self.catalog.tab.min(1);
         match tool {
             Tool::NewMemo => {
-                if tab == FOLDER_TAB {
-                    self.revamp_new_folder_memo();
+                let id = if tab == FOLDER_TAB {
+                    self.revamp_new_folder_memo()
                 } else {
-                    self.revamp_new_project_memo();
-                }
+                    self.revamp_new_project_memo()
+                };
+                self.catalog.revamp.travel.created = Some(id);
             }
             Tool::NewFolder => {
                 if self.catalog.tab == FOLDER_TAB {

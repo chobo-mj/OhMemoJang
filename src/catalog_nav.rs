@@ -404,6 +404,15 @@ fn lenient_key<'de, D: Deserializer<'de>>(d: D) -> Result<Option<NodeKey>, D::Er
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct NavPrefs {
+    pub last_tab: usize,
+    pub last_memo: Option<usize>,
+    pub body_search: bool,
+    pub descendants: bool,
+    pub skip_archive: bool,
+    pub labels: bool,
+    pub hide_extra: bool,
+    pub both_unfiled: bool,
+
     /// `LAYOUTS` index.
     pub layout: u8,
     /// `SORTS` index (memos in every group).
@@ -473,6 +482,14 @@ pub(super) const PRESET_LIMIT: usize = 20;
 impl Default for NavPrefs {
     fn default() -> Self {
         Self {
+            last_tab: 0,
+            last_memo: None,
+            body_search: false,
+            descendants: false,
+            skip_archive: false,
+            labels: false,
+            hide_extra: false,
+            both_unfiled: false,
             layout: 0,
             sort: 0,
             group_sort: 0,
@@ -525,6 +542,8 @@ impl NavPrefs {
     fn settled(&self) -> Self {
         let d = Self::default();
         Self {
+            last_tab: 0,
+            last_memo: None,
             selected: d.selected,
             smart_scope: d.smart_scope,
             mine_scope: d.mine_scope,
@@ -562,7 +581,12 @@ impl NavPrefs {
 
     /// Any of the period, kind, schedule, importance or status filters.
     pub(super) fn filtering(&self) -> bool {
-        self.period != 0 || self.kind != 0 || self.schedule != 0 || self.starred || self.status != 0
+        self.both_unfiled
+            || self.period != 0
+            || self.kind != 0
+            || self.schedule != 0
+            || self.starred
+            || self.status != 0
     }
 
     /// Whether a memo passes the period, kind, schedule and importance
@@ -947,6 +971,13 @@ impl NavStore {
                 map.insert(RECENT_TARGETS.into(), value);
             }
         }
+    }
+
+    pub(super) fn skip_work(&self, tab: usize, note: &Note) -> bool {
+        self.views[tab].skip_archive
+            && note
+                .project
+                .is_some_and(|p| self.status(p) == ProjectStatus::Archived)
     }
 
     pub(super) fn status(&self, project: usize) -> ProjectStatus {

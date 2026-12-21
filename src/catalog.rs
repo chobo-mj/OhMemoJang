@@ -78,6 +78,9 @@ mod sort;
 #[path = "catalog_style.rs"]
 pub(crate) mod style;
 #[cfg(feature = "catalog-revamp")]
+#[path = "catalog_travel.rs"]
+mod travel;
+#[cfg(feature = "catalog-revamp")]
 #[path = "catalog_undo.rs"]
 mod undo;
 #[cfg(feature = "catalog-revamp")]
@@ -613,6 +616,7 @@ impl Catalog {
             let nav_revision = self.nav.revision.wrapping_add(1);
             self.nav = nav::NavStore::default();
             self.nav.revision = nav_revision;
+            self.tab = PROJECT_TAB;
             let m5_revision = self.m5.revision.wrapping_add(1);
             self.m5 = m5::M5Store::default();
             self.m5.revision = m5_revision;
@@ -643,6 +647,7 @@ impl Catalog {
                         },
                     );
                     self.nav.revision = nav_revision;
+                    self.tab = self.nav.views[PROJECT_TAB].last_tab.min(BOARD_TAB);
                     let m5_revision = self.m5.revision;
                     self.m5 = m5::M5Store::read(&mut self.view_extra);
                     self.m5.revision = m5_revision;
@@ -773,6 +778,8 @@ impl App {
         self.catalog.drag_sources.clear();
         self.catalog.drag_targets.clear();
         self.catalog.batch_targets.clear();
+        #[cfg(feature = "catalog-revamp")]
+        self.revamp_travel_pending();
         let previous_tab = self.catalog.tab;
         use crate::icons::Icon;
         ui::workspace_tabs(
@@ -789,6 +796,12 @@ impl App {
         if self.catalog.tab != previous_tab {
             self.catalog.selection.clear();
             self.catalog.dragging = None;
+        }
+        #[cfg(feature = "catalog-revamp")]
+        if self.catalog.tab != previous_tab {
+            self.catalog.nav.views[PROJECT_TAB].last_tab = self.catalog.tab;
+            self.catalog.nav.revision = self.catalog.nav.revision.wrapping_add(1);
+            self.saving.request();
         }
         if self.catalog.tab == BOARD_TAB {
             self.board(ui);
@@ -3010,6 +3023,8 @@ impl App {
                     self.open_note(i);
                     ui.close_menu();
                 }
+                #[cfg(feature = "catalog-revamp")]
+                self.revamp_origin_menu(ui, i);
                 // Any folder or project, found by typing (M5.6).
                 #[cfg(feature = "catalog-revamp")]
                 if icons::menu_item(ui, icons::Icon::MoveFolder, "이동… (M)", None).clicked() {

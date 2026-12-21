@@ -314,6 +314,13 @@ impl App {
         }
         self.catalog.revamp.applied[tab] = true;
         let view = self.catalog.nav.views[tab].sanitized();
+        if self.catalog.selected.is_none() {
+            if let Some(id) = view.last_memo.filter(|&id| self.catalog_actionable(id)) {
+                self.catalog.selected = Some(id);
+                self.catalog.revamp.auto_selected = Some(id);
+                self.catalog.revamp.scroll_to = Some(ScrollTo::Memo(id));
+            }
+        }
         if self.catalog.revamp.smart[tab].is_none() {
             self.catalog.revamp.smart[tab] = view.smart_scope();
         }
@@ -862,6 +869,9 @@ impl App {
                 SCHEDULES[nav.schedule as usize].to_string(),
                 NavAct::Schedule(0),
             ));
+        }
+        if nav.both_unfiled {
+            out.push(("모두 미지정".into(), NavAct::BothUnfiled));
         }
         if nav.starred {
             out.push(("중요만".to_string(), NavAct::Starred));
