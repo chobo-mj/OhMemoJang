@@ -40,6 +40,9 @@ mod hidden;
 #[path = "catalog_index.rs"]
 mod index;
 #[cfg(feature = "catalog-revamp")]
+#[path = "catalog_keys.rs"]
+mod keys;
+#[cfg(feature = "catalog-revamp")]
 #[path = "catalog_m5.rs"]
 mod m5;
 #[cfg(feature = "catalog-revamp")]

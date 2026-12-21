@@ -1125,7 +1125,8 @@ impl App {
                 catalog_list_focus(),
                 egui::EventFilter {
                     tab: false,
-                    horizontal_arrows: false,
+                    // ← and → fold and unfold groups (M5.6).
+                    horizontal_arrows: true,
                     vertical_arrows: true,
                     escape: false,
                 },
@@ -2481,10 +2482,18 @@ pub(super) mod tests {
         assert_eq!(app.catalog.selected, Some(order[2]));
         run(&mut app, &ctx, 1200., key(egui::Key::ArrowUp));
         assert_eq!(app.catalog.selected, Some(order[1]));
-        // Not while selecting several: the keys are the selection's.
+        // While selecting several the keys are the selection's: since
+        // M5.6 (M4.5 U16) ↓ moves its cursor (shown by the preview) and
+        // never changes what is selected; Space and Shift do that.
         app.catalog.selection.active = true;
+        app.catalog.selection.items.insert(order[0]);
         run(&mut app, &ctx, 1200., key(egui::Key::ArrowDown));
-        assert_eq!(app.catalog.selected, Some(order[1]));
+        assert_eq!(app.catalog.selected, Some(order[2]));
+        assert_eq!(
+            app.catalog.selection.items,
+            HashSet::from([order[0]]),
+            "the selection stays"
+        );
     }
 
     #[test]

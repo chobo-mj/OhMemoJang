@@ -137,7 +137,7 @@ impl App {
         self.saving.request();
     }
 
-    fn rename_project_folder(&mut self, id: usize) {
+    pub(super) fn rename_project_folder(&mut self, id: usize) {
         self.catalog.project_folder_rename =
             Some((id, self.catalog.project_folders[id].title.clone(), true));
     }

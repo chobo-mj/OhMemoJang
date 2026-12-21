@@ -1761,6 +1761,8 @@ impl App {
         self.revamp_retain_visible(&projection);
         self.revamp_refresh_folder_colors(&index);
         self.catalog_selection_bar_with(ui, projection.order.clone(), false);
+        // Before ↑/↓: egui takes Shift+↓ for ↓ (M5.6 keys).
+        self.revamp_view_keys(ui.ctx(), &projection);
         self.revamp_arrow_keys(ui, &projection.order);
         self.revamp_move_key(ui.ctx());
         let preview_fields = self.catalog.selected.and_then(|id| {
