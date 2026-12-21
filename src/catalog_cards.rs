@@ -180,7 +180,7 @@ impl Grid {
             || self
                 .sections
                 .first()
-                .is_some_and(|(s, _, _)| *s != ProjectStatus::Active)
+                .is_some_and(|(s, _, folded)| *folded || *s != ProjectStatus::Active)
     }
 
     /// The cards drawn (not in a folded status), in grid order.
@@ -192,21 +192,9 @@ impl Grid {
             .flat_map(|(_, cards, _)| cards)
     }
 
-    /// The memos on the cards drawn, card by card: what selection, Shift
-    /// and the arrow keys walk in the card layout. `keep`: a memo of a
-    /// project shown here that is selected but not listed (a new memo, one
-    /// beyond the card's first ones) stays, after its card's memos.
-    pub(super) fn order(&self, keep: Option<(usize, usize)>) -> Vec<usize> {
-        let mut order = Vec::new();
-        for card in self.shown() {
-            order.extend(card.top.iter().copied());
-            if let Some((project, id)) = keep {
-                if card.project == project && !card.top.contains(&id) {
-                    order.push(id);
-                }
-            }
-        }
-        order
+    /// Only actually listed rows are eligible for range and bulk actions.
+    pub(super) fn order(&self) -> Vec<usize> {
+        self.shown().flat_map(|c| c.top.iter().copied()).collect()
     }
 }
 
@@ -290,7 +278,14 @@ impl App {
             ),
             &self.catalog.nav.views[PROJECT_TAB].favorites,
             (nav.group_sort, &nav.fold_status),
-            (nav.period, nav.kind, nav.schedule, nav.starred),
+            (
+                nav.period,
+                nav.kind,
+                nav.schedule,
+                nav.starred,
+                nav.status,
+                nav.sort,
+            ),
             // Open memo windows matter to the 스티커 filter only.
             (nav.kind != 0).then(|| self.studio.windows.keys().copied().collect::<Vec<_>>()),
             &self.data.projects,
@@ -317,7 +312,7 @@ impl App {
         // Hangul initials find names too (M5.6).
         let pattern = super::picker::Pattern::new(query);
         let rows = inputs.settings.rows();
-        let filters = nav.period != 0 || nav.kind != 0 || nav.schedule != 0 || nav.starred;
+        let filters = nav.filtering();
         let open: HashSet<usize> = self.studio.windows.keys().copied().collect();
         let projects: Vec<usize> = index
             .project_roots
@@ -370,15 +365,20 @@ impl App {
                         if super::nav::overdue(n, today) {
                             overdue += 1;
                         }
-                        if (!filters || nav.passes(n, today, open.contains(&id)))
-                            && (name_hit || title_hit(id))
-                        {
-                            active.push(id);
-                        }
                     }
                     Some(Bucket::Completed) => done += 1,
                     Some(Bucket::Wiki) => wiki += 1,
-                    None => {}
+                    None => continue,
+                }
+                let in_bucket = nav.only().map_or_else(
+                    || bucket(n) == Some(Bucket::Active) || !name_hit,
+                    |b| bucket(n) == Some(b),
+                );
+                if in_bucket
+                    && (!filters || nav.passes(n, today, open.contains(&id)))
+                    && (name_hit || title_hit(id))
+                {
+                    active.push(id);
                 }
             }
             match self.revamp_effective_sort(SortScope::Project(p)) {
@@ -627,9 +627,15 @@ impl App {
             Some(CardAct::Open(p)) => self.revamp_open_card(p),
             Some(CardAct::Favorite(p)) => self.revamp_toggle_favorite(NodeKey::Project(p)),
             Some(CardAct::NewMemo(p)) => {
-                self.catalog.revamp.card_add = Some(CardAdd {
+                let state = &mut self.catalog.revamp;
+                if let Some(prev) = state.card_add.take() {
+                    if !prev.text.is_empty() {
+                        state.card_drafts.insert(prev.project, prev.text);
+                    }
+                }
+                state.card_add = Some(CardAdd {
                     project: p,
-                    text: String::new(),
+                    text: state.card_drafts.remove(&p).unwrap_or_default(),
                     focus: true,
                 });
             }
@@ -654,6 +660,7 @@ impl App {
                     .unwrap_or_default();
                 self.revamp_pick_project(p);
                 let id = self.revamp_new_project_memo();
+                self.catalog.revamp.card_preview = Some(id);
                 if !title.is_empty() {
                     self.data.notes[id].title = title;
                 }
@@ -782,27 +789,16 @@ impl App {
             return (index, projection);
         }
         let grid = self.revamp_card_grid(today);
-        // The selected memo stays while it is an active memo of a shown
-        // project (made with ＋, or beyond the card's first memos).
-        let keep = self.catalog.selected.and_then(|id| {
-            let active = self
-                .data
-                .notes
-                .get(id)
-                .is_some_and(|n| bucket(n) == Some(Bucket::Active) && self.visible(id));
-            let place = self.project_note_location(id);
-            place.project.filter(|_| active).map(|p| (p, id))
-        });
-        if let Some((seen, kept, p)) = &self.catalog.revamp.card_projection {
-            if Rc::ptr_eq(seen, &grid) && *kept == keep {
+        if let Some((seen, p)) = &self.catalog.revamp.card_projection {
+            if Rc::ptr_eq(seen, &grid) {
                 return (index, p.clone());
             }
         }
         let p = Rc::new(super::revamp::Projection {
-            order: grid.order(keep),
+            order: grid.order(),
             ..Default::default()
         });
-        self.catalog.revamp.card_projection = Some((grid, keep, p.clone()));
+        self.catalog.revamp.card_projection = Some((grid, p.clone()));
         (index, p)
     }
 
@@ -1115,7 +1111,7 @@ impl App {
                     }
                     ui.label(RichText::new(text).small().color(tone.muted))
                         .on_hover_text(if card.narrowed {
-                            "필터·검색에 맞는 미완료 메모만 나열합니다 (위 숫자는 프로젝트 전체)"
+                            "필터·검색에 맞는 메모만 나열합니다 (위 숫자는 프로젝트 전체)"
                         } else {
                             "카드에 보이지 않는 미완료 메모 — 프로젝트를 열면 모두 보입니다"
                         });
@@ -2176,5 +2172,70 @@ mod tests {
             "{} vs {scrolled}",
             top(&app)
         );
+    }
+    #[test]
+    fn m7_card_sections_fold_and_reopen_without_changing_tree() {
+        let mut a = fixture();
+        let before = a.catalog.project_expanded.clone();
+        a.revamp_expand_all(false);
+        assert!(a.revamp_card_grid(today()).order().is_empty());
+        a.revamp_expand_all(true);
+        assert!(!a.revamp_card_grid(today()).order().is_empty());
+        assert_eq!(a.catalog.project_expanded, before);
+    }
+    #[test]
+    fn m7_filter_never_selects_an_invisible_preview() {
+        let mut a = fixture();
+        let (ctx, out) = started(&mut a, 1300.);
+        let r = on_card(&a, &out, 0, "메모 1");
+        click(&mut a, &ctx, 1300., r.center());
+        assert_eq!(a.catalog.selected, Some(1));
+        a.catalog.nav.views[PROJECT_TAB].starred = true;
+        run(&mut a, &ctx, 1300., vec![]);
+        assert_eq!(card(&mut a, 0).top, vec![0]);
+        ctx.memory_mut(|m| m.request_focus(super::super::catalog_list_focus()));
+        run(
+            &mut a,
+            &ctx,
+            1300.,
+            vec![key_event(egui::Key::A, egui::Modifiers::CTRL)],
+        );
+        assert_eq!(a.catalog_batch_ids(), vec![0]);
+    }
+    #[test]
+    fn m7_card_draft_survives_switch() {
+        let mut a = fixture();
+        let (ctx, out) = started(&mut a, 1300.);
+        let r = on_card(&a, &out, 0, "이 프로젝트에 새 메모");
+        click(&mut a, &ctx, 1300., r.center());
+        let out = run(
+            &mut a,
+            &ctx,
+            1300.,
+            vec![egui::Event::Text("제안서 초안".into())],
+        );
+        assert_eq!(
+            a.catalog.revamp.card_add.as_ref().unwrap().text,
+            "제안서 초안"
+        );
+        let r = on_card(&a, &out, 1, "이 프로젝트에 새 메모");
+        let out = click(&mut a, &ctx, 1300., r.center());
+        let r = on_card(&a, &out, 0, "이 프로젝트에 새 메모");
+        click(&mut a, &ctx, 1300., r.center());
+        assert_eq!(
+            a.catalog.revamp.card_add.as_ref().unwrap().text,
+            "제안서 초안"
+        );
+    }
+    #[test]
+    fn m7_card_bucket_filter_and_search() {
+        let mut a = fixture();
+        a.catalog.nav.views[PROJECT_TAB].status = 2;
+        let _ = started(&mut a, 1300.);
+        let c = card(&mut a, 0);
+        assert_eq!(c.top.len(), 2);
+        assert!(c.top.iter().all(|&id| a.data.notes[id].done));
+        a.catalog.revamp.query[PROJECT_TAB] = "끝난 0".into();
+        assert_eq!(card(&mut a, 0).top.len(), 1);
     }
 }

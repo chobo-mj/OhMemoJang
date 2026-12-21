@@ -222,13 +222,7 @@ pub(super) struct HostView<'a> {
     pub sorts: Option<&'a HashMap<Location, super::sort::Effective>>,
 }
 
-/// The card layout's projection (M5-5) for its grid and the selected memo
-/// it keeps (project, memo).
-pub(super) type CardProjection = (
-    Rc<super::cards::Grid>,
-    Option<(usize, usize)>,
-    Rc<Projection>,
-);
+pub(super) type CardProjection = (Rc<super::cards::Grid>, Rc<Projection>);
 
 #[derive(Default)]
 pub(super) struct Projection {
@@ -550,7 +544,7 @@ impl<'a> Builder<'a> {
                 // Moved elsewhere or gone: released. A memo only hidden by
                 // its project keeps the mark.
                 self.p.stale_pins.push(*key);
-            } else if self.app.data.notes[id].deleted || self.app.data.notes[id].purged {
+            } else if self.app.data.notes[id].purged {
                 self.p.stale_pins.push(*key);
             }
         }
@@ -1228,6 +1222,8 @@ pub(super) struct ViewState {
     /// inputs (M5.6).
     pub(super) glance: Option<(u64, Rc<super::glance::Glance>)>,
     /// A card's line for new memos while it is open (M5.6).
+    pub(super) card_drafts: HashMap<usize, String>,
+    pub(super) card_preview: Option<usize>,
     pub(super) card_add: Option<super::cards::CardAdd>,
     /// Folders made this session (M4.5 R07).
     pub(super) fresh_folders: BTreeSet<usize>,
@@ -1312,6 +1308,8 @@ impl Default for ViewState {
             toast_action: None,
             row_origin: false,
             glance: None,
+            card_drafts: Default::default(),
+            card_preview: None,
             card_add: None,
             fresh_folders: BTreeSet::new(),
             rename_text: None,
@@ -1721,7 +1719,18 @@ impl App {
     /// wiki sections are not groups: a memo gone into one closes as before.
     fn revamp_folded_away(&self, id: usize) -> bool {
         let tab = self.revamp_tab();
-        if self.catalog.revamp.three[tab] || self.revamp_cards_shown() {
+        if self.revamp_cards_shown() {
+            return self.catalog.revamp.card_preview == Some(id)
+                && self.catalog_actionable(id)
+                && self.data.notes[id].project.is_some_and(|project| {
+                    self.catalog
+                        .revamp
+                        .cards
+                        .as_ref()
+                        .is_some_and(|(_, g)| g.shown().any(|c| c.project == project))
+                });
+        }
+        if self.catalog.revamp.three[tab] {
             return false;
         }
         let Some(note) = self.data.notes.get(id) else {
@@ -1832,6 +1841,9 @@ impl App {
                 self.catalog.project_branch = None;
                 self.catalog.project_folder_rename = None;
             }
+        }
+        if self.catalog.revamp.card_preview != self.catalog.selected || !self.revamp_cards_shown() {
+            self.catalog.revamp.card_preview = None;
         }
         let before = self.revamp_nav_live(tab);
         let old_nav = self.catalog.nav.views[tab].clone();

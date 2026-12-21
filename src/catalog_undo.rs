@@ -36,6 +36,7 @@ pub(super) enum ViewUndo {
         tab: usize,
         folders: Vec<bool>,
         projects: HashSet<ProjectBranch>,
+        statuses: Vec<u8>,
         completed: bool,
         wiki: bool,
         options: Box<Options>,
@@ -130,6 +131,7 @@ impl App {
             tab,
             folders: self.catalog.folders.iter().map(|f| f.open).collect(),
             projects: self.catalog.project_expanded.clone(),
+            statuses: nav.fold_status.clone(),
             completed: nav.completed,
             wiki: nav.wiki,
             options: Box::new(self.catalog.revamp.options[tab].clone()),
@@ -161,6 +163,7 @@ impl App {
                 tab,
                 folders,
                 projects,
+                statuses,
                 completed,
                 wiki,
                 options,
@@ -171,6 +174,7 @@ impl App {
                 self.catalog.project_expanded = projects;
                 if !read_only {
                     let nav = &mut self.catalog.nav.views[tab];
+                    nav.fold_status = statuses;
                     nav.completed = completed;
                     nav.wiki = wiki;
                     self.catalog.nav.revision = self.catalog.nav.revision.wrapping_add(1);
