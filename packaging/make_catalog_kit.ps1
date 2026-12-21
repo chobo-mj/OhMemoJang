@@ -15,11 +15,27 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+# git writes UTF-8 (commit subjects are partly Korean).
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 
+# Runs git and returns what it printed on stdout. Only the exit code decides:
+# Windows PowerShell 5.1 turns a native program's stderr into error records,
+# and under 'Stop' a progress line such as "Preparing worktree ..." would end
+# the script. Stderr is kept out of the output so it never reads as data.
 function Invoke-Git {
-    $output = & git @args 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "git $($args -join ' ') failed: $output" }
-    $output
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $all = & git @args 2>&1
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+    if ($LASTEXITCODE -ne 0) {
+        $said = ($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } |
+            ForEach-Object { "$_" }) -join ' '
+        throw "git $($args -join ' ') failed (exit $LASTEXITCODE): $said"
+    }
+    $all | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }
 }
 
 $root = (Invoke-Git rev-parse --show-toplevel).Trim()
@@ -47,9 +63,12 @@ Invoke-Git worktree add --detach $check $baseSha | Out-Null
 try {
     Push-Location $check
     $patches = Get-ChildItem $patchDir -Filter *.patch | Sort-Object Name
-    & git -c user.name=kit -c user.email=kit@localhost am --quiet --3way @($patches.FullName) 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'The patches do not apply on the base.' }
-    $tree = (& git rev-parse 'HEAD^{tree}').Trim()
+    try {
+        Invoke-Git -c user.name=kit -c user.email=kit@localhost am --quiet --3way @($patches.FullName) | Out-Null
+    } catch {
+        throw "The patches do not apply on the base: $_"
+    }
+    $tree = (Invoke-Git rev-parse 'HEAD^{tree}').Trim()
     Pop-Location
 } finally {
     if ((Get-Location).Path -eq $check) { Pop-Location }
@@ -96,7 +115,7 @@ $summaries = Get-ChildItem (Join-Path $root 'target\catalog-revamp-m6') -Filter 
 foreach ($s in @($summaries)) {
     if ($null -eq $s) { continue }
     $text = Get-Content -Raw -Encoding UTF8 $s.FullName
-    if ($text -match '(?i)[a-z]:\\\\?users\\\\?') { throw "$($s.Name) names a user folder." }
+    if ($text -match '(?i)[a-z]:(\\\\?|/)users(\\\\?|/)') { throw "$($s.Name) names a user folder." }
     Copy-Item $s.FullName $baseline
 }
 
@@ -123,10 +142,13 @@ $manifest = [ordered]@{
     files = @($files)
     conflict_prone = @($files | Where-Object { $_.conflict_prone } | ForEach-Object { $_.path })
 }
-$manifest | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 (Join-Path $stage 'manifest.json')
+# UTF-8 without a byte order mark, which some JSON readers refuse.
+[System.IO.File]::WriteAllText((Join-Path $stage 'manifest.json'),
+    ($manifest | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding $false))
 
 $zip = Join-Path $outDir 'ohmemojang_catalog_revamp_kit.zip'
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
 $size = [math]::Round((Get-Item $zip).Length / 1KB)
-"kit: $zip ($size KiB) · base $($baseSha.Substring(0, 7)) · end $($endSha.Substring(0, 7)) · patches $(@($patchList).Count) · files $(@($files).Count) · patched tree matches the end"
+# ASCII only: the calling console may not read UTF-8.
+"kit: $zip ($size KiB), base $($baseSha.Substring(0, 7)), end $($endSha.Substring(0, 7)), patches $(@($patchList).Count), files $(@($files).Count), patched tree matches the end"
