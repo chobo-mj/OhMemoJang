@@ -1902,7 +1902,9 @@ impl App {
             }
             Tool::NewFolder => {
                 if self.catalog.tab == FOLDER_TAB {
-                    self.catalog.create_folder();
+                    // Shown while empty this session (M4.5 R07).
+                    let id = self.catalog.create_folder();
+                    self.catalog.revamp.fresh_folders.insert(id);
                 } else if let Some(target) = self.revamp_project_target() {
                     if target.project.is_some() {
                         self.create_project_folder(target);

@@ -506,6 +506,60 @@ impl App {
         }
     }
 
+    /// A folder's name being changed (M4.5 R05): typed into a copy, so Esc
+    /// leaves the name as it was and an empty name is refused.
+    pub(super) fn revamp_folder_rename(&mut self, ui: &mut egui::Ui, f: usize) -> egui::Response {
+        if self
+            .catalog
+            .revamp
+            .rename_text
+            .as_ref()
+            .is_none_or(|(id, _)| *id != f)
+        {
+            self.catalog.revamp.rename_text = Some((f, self.catalog.folders[f].title.clone()));
+        }
+        let (escape, enter) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::Escape),
+                i.key_pressed(egui::Key::Enter),
+            )
+        });
+        let mut done = None;
+        let response = ui
+            .horizontal(|ui| {
+                let Some((_, text)) = self.catalog.revamp.rename_text.as_mut() else {
+                    return;
+                };
+                let r = ui.add(
+                    egui::TextEdit::singleline(text)
+                        .desired_width((ui.available_width() - 10.).max(80.)),
+                );
+                if self.catalog.rename_focus {
+                    r.request_focus();
+                    self.catalog.rename_focus = false;
+                }
+                let active = r.has_focus() || r.lost_focus();
+                if escape && active {
+                    done = Some(false);
+                } else if r.lost_focus() || (enter && r.has_focus()) {
+                    done = Some(true);
+                }
+            })
+            .response;
+        if let Some(keep) = done {
+            let typed = self.catalog.revamp.rename_text.take().map(|(_, t)| t);
+            self.catalog.rename = None;
+            let name = typed.as_deref().map(str::trim).unwrap_or_default();
+            if keep && name.is_empty() {
+                self.toast = "폴더 이름은 비울 수 없습니다 · 이름을 그대로 둡니다".into();
+            } else if keep && name != self.catalog.folders[f].title {
+                self.catalog.folders[f].title = name.to_string();
+                self.saving.request();
+            }
+        }
+        response
+    }
+
     /// Where a memo belongs in the view (M5.6): its group's own name, cut
     /// short, and the whole path.
     pub(super) fn revamp_memo_origin(&self, id: usize) -> (String, String) {
@@ -1561,7 +1615,13 @@ impl App {
             }
             GroupAct::Duplicate => {
                 if let Location::Folder(Some(f)) = node {
+                    let before = self.catalog.folders.len();
                     if let Some(copy) = self.catalog.duplicate_folder(f) {
+                        // Empty copies stay shown this session (M4.5 R07).
+                        self.catalog
+                            .revamp
+                            .fresh_folders
+                            .extend(before..self.catalog.folders.len());
                         self.revamp_select(Location::Folder(Some(copy)), true);
                         self.toast = "폴더 구조를 복제했습니다 · 메모는 복제하지 않았습니다".into();
                         self.saving.request();
@@ -3106,6 +3166,7 @@ pub(super) mod tests {
         let build = |app: &App, index: &Index, host: &HostView| {
             Projection::build(app, index, &nav, &options, host, &BTreeSet::new(), today())
         };
+        let none = BTreeSet::new();
         let main = HostView {
             tab: PROJECT_TAB,
             scope: Scope::Group(Location::Project(ProjectBranch::Project(0))),
@@ -3115,6 +3176,7 @@ pub(super) mod tests {
             three: true,
             dragging_folder: false,
             keep: None,
+            fresh: &none,
             open: &[],
             ranks: None,
             mine: &[],
@@ -3129,6 +3191,7 @@ pub(super) mod tests {
             three: false,
             dragging_folder: false,
             keep: None,
+            fresh: &none,
             open: &[],
             ranks: None,
             mine: &[],
@@ -3235,13 +3298,14 @@ pub(super) mod tests {
         app.catalog_batch_action(vec![3], BatchAction::Trash);
         app.revamp_shown(today());
         assert_eq!(app.catalog.selected, None);
-        // A collapse (nothing about the memo changed) closes it as before.
+        // A collapse (nothing about the memo changed): since M5.6 (M4.5
+        // R06) the memo is still being read, so the preview stays.
         app.catalog_history(false);
         app.catalog.selected = Some(3);
         app.revamp_shown(today());
         app.catalog.revamp.folder_unfiled_open = false;
         app.revamp_shown(today());
-        assert_eq!(app.catalog.selected, None);
+        assert_eq!(app.catalog.selected, Some(3));
     }
 
     #[test]
@@ -3395,5 +3459,106 @@ pub(super) mod tests {
         assert_eq!(saved(&dir), Some(NodeKey::Folder(0)), "on exit");
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn m56_r05_renaming_a_folder_cancels_with_escape_and_refuses_an_empty_name() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let rename = |app: &mut App| {
+            app.catalog.rename = Some(0);
+            app.catalog.rename_focus = true;
+            run(app, &ctx, 1200., vec![]);
+            run(app, &ctx, 1200., vec![]);
+        };
+        // Typed, then Esc: the name is as it was.
+        rename(&mut app);
+        run(
+            &mut app,
+            &ctx,
+            1200.,
+            vec![egui::Event::Text("바뀜".into())],
+        );
+        assert_eq!(
+            app.catalog.folders[0].title, "A",
+            "nothing before it is confirmed"
+        );
+        run(&mut app, &ctx, 1200., key(egui::Key::Escape));
+        assert_eq!(app.catalog.rename, None);
+        assert_eq!(app.catalog.folders[0].title, "A");
+        // Emptied, then Enter: refused.
+        rename(&mut app);
+        run(&mut app, &ctx, 1200., key(egui::Key::Backspace));
+        run(&mut app, &ctx, 1200., key(egui::Key::Enter));
+        assert_eq!(app.catalog.rename, None);
+        assert_eq!(app.catalog.folders[0].title, "A");
+        assert!(app.toast.contains("비울 수 없습니다"), "{}", app.toast);
+        // A name, trimmed.
+        rename(&mut app);
+        run(
+            &mut app,
+            &ctx,
+            1200.,
+            vec![egui::Event::Text(" 자료 ".into())],
+        );
+        run(&mut app, &ctx, 1200., key(egui::Key::Enter));
+        let title = &app.catalog.folders[0].title;
+        assert!(
+            title.contains("자료") && title.contains('A') && title.trim() == title,
+            "typed and trimmed: {title:?}"
+        );
+    }
+
+    #[test]
+    fn m56_r06_folding_the_group_keeps_the_memo_being_read() {
+        let mut app = app();
+        for f in &mut app.catalog.folders {
+            f.open = true;
+        }
+        app.catalog.selected = Some(2);
+        app.revamp_shown(today());
+        // B (above B1, memo 2's folder) folds: memo 2 is still read.
+        app.catalog.folders[1].open = false;
+        let (_, order, ..) = app.revamp_shown(today());
+        assert!(!order.contains(&2));
+        assert_eq!(app.catalog.selected, Some(2), "still in the preview");
+        // A filter, not a fold, closes it as before.
+        app.catalog.folders[1].open = true;
+        app.catalog.nav.views[FOLDER_TAB].status = 2;
+        app.revamp_shown(today());
+        assert_eq!(app.catalog.selected, None);
+        // The project view: 알파 folded with memo 1 (알파 / 알파 하위).
+        app.catalog.nav.views[FOLDER_TAB].status = 0;
+        app.catalog.tab = PROJECT_TAB;
+        app.catalog
+            .project_expanded
+            .extend([ProjectBranch::Project(0), ProjectBranch::Folder(0)]);
+        app.catalog.selected = Some(1);
+        app.revamp_shown(today());
+        assert_eq!(app.catalog.selected, Some(1));
+        app.catalog
+            .project_expanded
+            .remove(&ProjectBranch::Project(0));
+        app.revamp_shown(today());
+        assert_eq!(app.catalog.selected, Some(1), "folded away, still read");
+    }
+
+    #[test]
+    fn m56_r07_a_new_folder_stays_while_empty_folders_hide() {
+        let mut app = app();
+        app.catalog.nav.views[FOLDER_TAB].show_empty = false;
+        let old = app.catalog.create_folder();
+        app.catalog.rename = None;
+        app.revamp_act(super::super::render::Act::Tool(
+            super::super::render::Tool::NewFolder,
+        ));
+        let new = app.catalog.folders.len() - 1;
+        app.catalog.rename = None;
+        let (folders, ..) = app.revamp_shown(today());
+        assert!(
+            folders.contains(&new),
+            "made here this session: shown while empty"
+        );
+        assert!(!folders.contains(&old), "another empty folder still hides");
     }
 }

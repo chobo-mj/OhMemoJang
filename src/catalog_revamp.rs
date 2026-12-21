@@ -208,6 +208,8 @@ pub(super) struct HostView<'a> {
     pub dragging_folder: bool,
     /// A folder kept visible (being renamed).
     pub keep: Option<usize>,
+    /// Folders made this session: shown even while empty (M4.5 R07).
+    pub fresh: &'a BTreeSet<usize>,
     /// Memos with an open window, sorted.
     pub open: &'a [usize],
     /// Every memo's place in the view's order, shared between builds while
@@ -565,7 +567,9 @@ impl<'a> Builder<'a> {
         if !self.local.query.is_empty() {
             return content > 0;
         }
-        if self.nav.show_empty {
+        if self.nav.show_empty
+            || matches!(node, Location::Folder(Some(f)) if self.local.fresh.contains(&f))
+        {
             return true;
         }
         match node {
@@ -1225,6 +1229,10 @@ pub(super) struct ViewState {
     pub(super) glance: Option<(u64, Rc<super::glance::Glance>)>,
     /// A card's line for new memos while it is open (M5.6).
     pub(super) card_add: Option<super::cards::CardAdd>,
+    /// Folders made this session (M4.5 R07).
+    pub(super) fresh_folders: BTreeSet<usize>,
+    /// A folder's name as typed while it is renamed (M4.5 R05).
+    pub(super) rename_text: Option<(usize, String)>,
     #[cfg(test)]
     pub(super) hidden_button: Option<egui::Rect>,
     /// Projections built so far (benchmarks).
@@ -1305,6 +1313,8 @@ impl Default for ViewState {
             row_origin: false,
             glance: None,
             card_add: None,
+            fresh_folders: BTreeSet::new(),
+            rename_text: None,
             #[cfg(test)]
             hidden_button: None,
             #[cfg(test)]
@@ -1568,7 +1578,7 @@ impl App {
                 (nav.smart || nav.kind != 0).then_some(&open),
                 names,
                 dragging_folder,
-                self.catalog.rename,
+                (self.catalog.rename, &state.fresh_folders),
             ),
         ));
         let projection =
@@ -1606,6 +1616,7 @@ impl App {
                     three: state.three[tab],
                     dragging_folder,
                     keep: self.catalog.rename,
+                    fresh: &state.fresh_folders,
                     open: &open,
                     ranks: Some(&ranks),
                     mine: &mine,
@@ -1671,13 +1682,18 @@ impl App {
                 .as_ref()
                 .filter(|_| moved)
                 .and_then(|before| next_kept(&before.order, id, &projection.order));
-            self.catalog.selected_day = None;
-            self.catalog.find_selection = None;
             if let Some(next) = next {
+                self.catalog.selected_day = None;
+                self.catalog.find_selection = None;
                 self.catalog.selected = Some(next);
                 self.catalog.revamp.auto_selected = Some(next);
                 self.catalog.revamp.scroll_to = Some(ScrollTo::Memo(next));
+            } else if !moved && self.revamp_folded_away(id) {
+                // Folded away (M4.5 R06): still being read; only its row
+                // and its highlight are gone.
             } else {
+                self.catalog.selected_day = None;
+                self.catalog.find_selection = None;
                 self.catalog.selected = None;
                 self.catalog.revamp.peek = false;
             }
@@ -1696,6 +1712,84 @@ impl App {
                     self.catalog.hover_folder = None;
                 }
             }
+        }
+    }
+
+    /// Whether a memo is out of the tree only because a group above it is
+    /// folded: a folder, a project (folder) or the unfiled memos (two panes;
+    /// the lists of three panes never fold memos away). The completed and
+    /// wiki sections are not groups: a memo gone into one closes as before.
+    fn revamp_folded_away(&self, id: usize) -> bool {
+        let tab = self.revamp_tab();
+        if self.catalog.revamp.three[tab] || self.revamp_cards_shown() {
+            return false;
+        }
+        let Some(note) = self.data.notes.get(id) else {
+            return false;
+        };
+        if note.purged || !self.visible(id) {
+            return false;
+        }
+        if index::bucket(note) != Some(Bucket::Active) {
+            return false;
+        }
+        if tab == FOLDER_TAB {
+            let folders = &self.catalog.folders;
+            let Some(mut f) = self
+                .catalog
+                .assignments
+                .get(&id)
+                .copied()
+                .filter(|&f| folders.get(f).is_some_and(|x| !x.deleted))
+            else {
+                return !self.catalog.revamp.folder_unfiled_open;
+            };
+            for _ in 0..folders.len() {
+                if !folders[f].open {
+                    return true;
+                }
+                match folders[f].parent.filter(|&p| folders.get(p).is_some()) {
+                    Some(p) => f = p,
+                    None => break,
+                }
+            }
+            false
+        } else {
+            let place = self.project_note_location(id);
+            let mut branch = place.folder.map_or(
+                place
+                    .project
+                    .map_or(ProjectBranch::Unfiled, ProjectBranch::Project),
+                ProjectBranch::Folder,
+            );
+            for _ in 0..=self.catalog.project_folders.len() {
+                if !self.catalog.project_expanded.contains(&branch) {
+                    return true;
+                }
+                branch = match branch {
+                    ProjectBranch::Folder(f) => {
+                        let Some(folder) = self.catalog.project_folders.get(f) else {
+                            break;
+                        };
+                        folder
+                            .parent
+                            .filter(|&p| {
+                                p < f
+                                    && self
+                                        .catalog
+                                        .project_folders
+                                        .get(p)
+                                        .is_some_and(|x| x.project == folder.project)
+                            })
+                            .map_or(
+                                ProjectBranch::Project(folder.project),
+                                ProjectBranch::Folder,
+                            )
+                    }
+                    _ => break,
+                };
+            }
+            false
         }
     }
 
@@ -2181,6 +2275,7 @@ mod tests {
                 three: false,
                 dragging_folder: false,
                 keep: None,
+                fresh: &BTreeSet::new(),
                 open: &[],
                 ranks: None,
                 mine: &[],

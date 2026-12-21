@@ -2585,20 +2585,27 @@ impl App {
         #[cfg(feature = "catalog-revamp")]
         let mut group_act = None;
         let inner = if self.catalog.rename == Some(f) {
-            ui.horizontal(|ui| {
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.catalog.folders[f].title)
-                        .desired_width((ui.available_width() - 10.).max(80.)),
-                );
-                if self.catalog.rename_focus {
-                    r.request_focus();
-                    self.catalog.rename_focus = false;
-                }
-                if r.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    self.catalog.rename = None;
-                }
-            })
-            .response
+            // Typed into a copy: Esc keeps the name, an empty one is
+            // refused (M4.5 R05).
+            #[cfg(feature = "catalog-revamp")]
+            let r = self.revamp_folder_rename(ui, f);
+            #[cfg(not(feature = "catalog-revamp"))]
+            let r = ui
+                .horizontal(|ui| {
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut self.catalog.folders[f].title)
+                            .desired_width((ui.available_width() - 10.).max(80.)),
+                    );
+                    if self.catalog.rename_focus {
+                        r.request_focus();
+                        self.catalog.rename_focus = false;
+                    }
+                    if r.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        self.catalog.rename = None;
+                    }
+                })
+                .response;
+            r
         } else {
             #[cfg(not(feature = "catalog-revamp"))]
             let (r, chevron) = self.catalog_folder_row(ui, f, selected, count);
