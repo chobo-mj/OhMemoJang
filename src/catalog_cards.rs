@@ -193,9 +193,20 @@ impl Grid {
     }
 
     /// The memos on the cards drawn, card by card: what selection, Shift
-    /// and the arrow keys walk in the card layout.
-    pub(super) fn order(&self) -> Vec<usize> {
-        self.shown().flat_map(|c| c.top.iter().copied()).collect()
+    /// and the arrow keys walk in the card layout. `keep`: a memo of a
+    /// project shown here that is selected but not listed (a new memo, one
+    /// beyond the card's first ones) stays, after its card's memos.
+    pub(super) fn order(&self, keep: Option<(usize, usize)>) -> Vec<usize> {
+        let mut order = Vec::new();
+        for card in self.shown() {
+            order.extend(card.top.iter().copied());
+            if let Some((project, id)) = keep {
+                if card.project == project && !card.top.contains(&id) {
+                    order.push(id);
+                }
+            }
+        }
+        order
     }
 }
 
@@ -286,6 +297,8 @@ impl App {
             inputs.settings,
             inputs.query,
             today,
+            // A group's own order may read activity times (M5-2, M5-4).
+            (!self.catalog.m5.sort.is_empty()).then_some(self.catalog.activity.revision),
         ))
     }
 
@@ -457,8 +470,15 @@ enum CardAct {
 }
 
 impl App {
-    /// The card layout's left pane: a header and the grid.
-    pub(super) fn revamp_card_area(&mut self, ui: &mut egui::Ui, rect: egui::Rect, folded: bool) {
+    /// The card layout's left pane: a header and the grid. `scroll`: bring
+    /// a memo's card into view (arrow keys, search).
+    pub(super) fn revamp_card_area(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        folded: bool,
+        scroll: Option<super::revamp::ScrollTo>,
+    ) {
         let mut pane = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt("catalog_card_pane")
@@ -484,12 +504,18 @@ impl App {
             }
         });
         let rest = rect.bottom() - pane.cursor().min.y;
-        self.revamp_card_pane(&mut pane, &grid, rest);
+        self.revamp_card_pane(&mut pane, &grid, rest, scroll);
     }
 
     /// The card grid: only the rows in view are drawn. A card's title (or
     /// its ↗) opens the project's list; "←" in the path line comes back.
-    pub(super) fn revamp_card_pane(&mut self, ui: &mut egui::Ui, grid: &Grid, height: f32) {
+    pub(super) fn revamp_card_pane(
+        &mut self,
+        ui: &mut egui::Ui,
+        grid: &Grid,
+        height: f32,
+        scroll: Option<super::revamp::ScrollTo>,
+    ) {
         #[cfg(test)]
         {
             self.catalog.revamp.cards_drawn = 0;
@@ -508,47 +534,70 @@ impl App {
         let rows = grid_rows(grid, cols, card_h);
         let total = rows.last().map_or(0., |(_, y, h)| y + h);
         let mut act = None;
-        egui::ScrollArea::vertical()
+        let mut area = egui::ScrollArea::vertical()
             .id_salt("catalog_cards")
             .max_height(height.max(0.))
-            .auto_shrink([false, false])
-            .show_viewport(ui, |ui, view| {
-                self.catalog_drag_scroll(ui);
-                let origin = ui.min_rect().min;
-                ui.set_height(total);
-                for &(grid_row, y, h) in &rows {
-                    if y + h < view.min.y || y > view.max.y {
-                        continue;
-                    }
-                    let top = origin + Vec2::new(0., y);
-                    match grid_row {
-                        GridRow::Header(k) => {
-                            let (status, cards, folded) = &grid.sections[k];
-                            let rect = egui::Rect::from_min_size(top, Vec2::new(width, HEADER_ROW));
-                            if Self::revamp_card_header(ui, rect, *status, cards.len(), *folded) {
-                                act = Some(CardAct::Fold(*status));
-                            }
+            .auto_shrink([false, false]);
+        // The card of a memo asked for, when it is out of view.
+        if let Some(super::revamp::ScrollTo::Memo(id)) = scroll {
+            let target = rows.iter().find_map(|&(row, y, h)| match row {
+                GridRow::Cards(k, first) => grid.sections[k]
+                    .1
+                    .iter()
+                    .skip(first)
+                    .take(cols)
+                    .any(|c| c.top.contains(&id))
+                    .then_some((y, h)),
+                GridRow::Header(_) => None,
+            });
+            let state = egui::scroll_area::State::load(
+                ui.ctx(),
+                ui.make_persistent_id(egui::Id::new("catalog_cards")),
+            );
+            let offset = state.map_or(0., |s| s.offset.y);
+            if let Some((y, h)) = target {
+                if y < offset || y + h > offset + height {
+                    area = area.vertical_scroll_offset((y - height / 3.).max(0.));
+                }
+            }
+        }
+        area.show_viewport(ui, |ui, view| {
+            self.catalog_drag_scroll(ui);
+            let origin = ui.min_rect().min;
+            ui.set_height(total);
+            for &(grid_row, y, h) in &rows {
+                if y + h < view.min.y || y > view.max.y {
+                    continue;
+                }
+                let top = origin + Vec2::new(0., y);
+                match grid_row {
+                    GridRow::Header(k) => {
+                        let (status, cards, folded) = &grid.sections[k];
+                        let rect = egui::Rect::from_min_size(top, Vec2::new(width, HEADER_ROW));
+                        if Self::revamp_card_header(ui, rect, *status, cards.len(), *folded) {
+                            act = Some(CardAct::Fold(*status));
                         }
-                        GridRow::Cards(k, first) => {
-                            let cards = &grid.sections[k].1;
-                            for (c, card) in cards.iter().skip(first).take(cols).enumerate() {
-                                let rect = egui::Rect::from_min_size(
-                                    top + Vec2::new(c as f32 * (card_w + CARD_GAP), 0.),
-                                    Vec2::new(card_w, card_h),
-                                );
-                                #[cfg(test)]
-                                {
-                                    self.catalog.revamp.cards_drawn += 1;
-                                    self.catalog.revamp.card_rects.push((card.project, rect));
-                                }
-                                if let Some(a) = self.revamp_card(ui, rect, card, &settings) {
-                                    act = Some(a);
-                                }
+                    }
+                    GridRow::Cards(k, first) => {
+                        let cards = &grid.sections[k].1;
+                        for (c, card) in cards.iter().skip(first).take(cols).enumerate() {
+                            let rect = egui::Rect::from_min_size(
+                                top + Vec2::new(c as f32 * (card_w + CARD_GAP), 0.),
+                                Vec2::new(card_w, card_h),
+                            );
+                            #[cfg(test)]
+                            {
+                                self.catalog.revamp.cards_drawn += 1;
+                                self.catalog.revamp.card_rects.push((card.project, rect));
+                            }
+                            if let Some(a) = self.revamp_card(ui, rect, card, &settings) {
+                                act = Some(a);
                             }
                         }
                     }
                 }
-            });
+            }
+        });
         match act {
             Some(CardAct::Open(p)) => self.revamp_open_card(p),
             Some(CardAct::Favorite(p)) => self.revamp_toggle_favorite(NodeKey::Project(p)),
@@ -651,8 +700,9 @@ impl App {
 
     /// The project view shows cards.
     pub(super) fn revamp_cards_shown(&self) -> bool {
+        // No copy of the view settings: an unknown layout is never cards.
         self.catalog.tab == PROJECT_TAB
-            && self.catalog.nav.views[PROJECT_TAB].sanitized().layout == super::nav::LAYOUT_CARDS
+            && self.catalog.nav.views[PROJECT_TAB].layout == super::nav::LAYOUT_CARDS
     }
 
     /// What the view works on: in the card layout, the cards' memos are
@@ -666,16 +716,27 @@ impl App {
             return (index, projection);
         }
         let grid = self.revamp_card_grid(today);
-        if let Some((seen, p)) = &self.catalog.revamp.card_projection {
-            if Rc::ptr_eq(seen, &grid) {
+        // The selected memo stays while it is an active memo of a shown
+        // project (made with ＋, or beyond the card's first memos).
+        let keep = self.catalog.selected.and_then(|id| {
+            let active = self
+                .data
+                .notes
+                .get(id)
+                .is_some_and(|n| bucket(n) == Some(Bucket::Active) && self.visible(id));
+            let place = self.project_note_location(id);
+            place.project.filter(|_| active).map(|p| (p, id))
+        });
+        if let Some((seen, kept, p)) = &self.catalog.revamp.card_projection {
+            if Rc::ptr_eq(seen, &grid) && *kept == keep {
                 return (index, p.clone());
             }
         }
         let p = Rc::new(super::revamp::Projection {
-            order: grid.order(),
+            order: grid.order(keep),
             ..Default::default()
         });
-        self.catalog.revamp.card_projection = Some((grid, p.clone()));
+        self.catalog.revamp.card_projection = Some((grid, keep, p.clone()));
         (index, p)
     }
 
@@ -697,9 +758,12 @@ impl App {
     }
 
     /// Back to the cards (their scroll is kept by the grid's scroll area).
+    /// A smart scope chosen meanwhile is let go: cards show projects.
     pub(super) fn revamp_back_to_cards(&mut self) {
         self.catalog.revamp.card_return = false;
         self.catalog.revamp.peek = false;
+        self.catalog.revamp.smart[PROJECT_TAB] = None;
+        self.catalog.revamp.mine[PROJECT_TAB] = None;
         self.revamp_nav_mut().layout = super::nav::LAYOUT_CARDS;
     }
 
@@ -720,7 +784,16 @@ impl App {
     ) -> Option<CardAct> {
         let p = card.project;
         let tone = ui::t(ui);
-        let selected = self.catalog.project_branch == Some(ProjectBranch::Project(p));
+        // The project or one of its folders is the selected group.
+        let selected = match self.catalog.project_branch {
+            Some(ProjectBranch::Project(q)) => q == p,
+            Some(ProjectBranch::Folder(f)) => self
+                .catalog
+                .project_folders
+                .get(f)
+                .is_some_and(|x| x.project == p),
+            _ => false,
+        };
         let mut act = None;
         ui.painter().rect(
             rect,
@@ -1183,6 +1256,86 @@ mod tests {
         app.prefs.data_path = std::path::PathBuf::from(dir).display().to_string();
         app.autosave(0., true);
         assert!(app.saving.error.is_empty(), "{}", app.saving.error);
+    }
+
+    #[test]
+    fn m55_r1_a_new_memo_from_a_card_keeps_the_preview() {
+        let mut app = fixture();
+        let (ctx, out) = started(&mut app, 1300.);
+        let plus = on_card(&app, &out, 0, "이 프로젝트에 새 메모");
+        let count = app.data.notes.len();
+        click(&mut app, &ctx, 1300., plus.center());
+        run(&mut app, &ctx, 1300., vec![]);
+        assert_eq!(
+            app.catalog.selected,
+            Some(count),
+            "the new memo keeps the preview"
+        );
+    }
+
+    #[test]
+    fn m55_r2_cards_ordered_by_access_follow_an_access() {
+        let mut app = fixture();
+        app.catalog.m5.set_policy(
+            SortScope::Project(0),
+            SortPolicy::Auto {
+                keys: vec![SortKey {
+                    field: SortField::Accessed,
+                    descending: true,
+                }],
+            },
+        );
+        let before = card(&mut app, 0).top;
+        app.revamp_touch_access(1, 0.);
+        let after = card(&mut app, 0).top;
+        assert_eq!(after.first(), Some(&1), "{before:?} → {after:?}");
+    }
+
+    #[test]
+    fn m55_r3_the_grid_scrolls_to_a_memo_asked_for() {
+        let mut app = fixture();
+        let mut far = 0;
+        for k in 0..30 {
+            let p = app.data.projects.len();
+            app.data.projects.push(format!("더 {k:02}"));
+            far = add(
+                &mut app,
+                &format!("먼 메모 {k}"),
+                ProjectLocation::root(Some(p)),
+                |_| {},
+            );
+        }
+        let (ctx, _) = started(&mut app, 1300.);
+        let last = app.data.projects.len() - 1;
+        assert!(
+            !app.catalog
+                .revamp
+                .card_rects
+                .iter()
+                .any(|(p, _)| *p == last),
+            "out of view"
+        );
+        app.catalog.selected = Some(far);
+        app.catalog.revamp.scroll_to = Some(super::super::revamp::ScrollTo::Memo(far));
+        for _ in 0..3 {
+            run(&mut app, &ctx, 1300., vec![]);
+        }
+        let rect = app
+            .catalog
+            .revamp
+            .card_rects
+            .iter()
+            .find(|(p, _)| *p == last)
+            .map(|(_, r)| *r)
+            .expect("scrolled into view");
+        assert!(rect.top() >= 0. && rect.bottom() <= 800.);
+        assert_eq!(app.catalog.selected, Some(far));
+        // A memo of a project folder lights its project's card.
+        app.catalog.project_branch = Some(ProjectBranch::Folder(0));
+        let ctx = egui::Context::default();
+        run(&mut app, &ctx, 1300., vec![]);
+        run(&mut app, &ctx, 1300., vec![]);
+        assert!(app.catalog.revamp.card_rects.iter().any(|(p, _)| *p == 0));
     }
 
     #[test]

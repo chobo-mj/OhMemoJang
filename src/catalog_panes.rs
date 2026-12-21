@@ -753,7 +753,7 @@ impl App {
         let scroll = self.catalog.revamp.scroll_to.take();
         if let Some(rect) = geo.tree {
             if cards {
-                self.revamp_card_area(ui, rect, geo.folded);
+                self.revamp_card_area(ui, rect, geo.folded, scroll);
             } else {
                 self.revamp_tree_pane(ui, rect, projection, geo.list.is_none(), geo.folded, scroll);
             }

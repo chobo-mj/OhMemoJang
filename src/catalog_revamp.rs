@@ -220,6 +220,14 @@ pub(super) struct HostView<'a> {
     pub sorts: Option<&'a HashMap<Location, super::sort::Effective>>,
 }
 
+/// The card layout's projection (M5-5) for its grid and the selected memo
+/// it keeps (project, memo).
+pub(super) type CardProjection = (
+    Rc<super::cards::Grid>,
+    Option<(usize, usize)>,
+    Rc<Projection>,
+);
+
 #[derive(Default)]
 pub(super) struct Projection {
     pub(super) rows: Vec<Row>,
@@ -1170,8 +1178,9 @@ pub(super) struct ViewState {
     pub(super) cards: Option<(u64, Rc<super::cards::Grid>)>,
     /// The work summary (M5-7) for its inputs.
     pub(super) summary: Option<(u64, super::summary::Summary)>,
-    /// The view's projection in the card layout, for its grid.
-    pub(super) card_projection: Option<(Rc<super::cards::Grid>, Rc<Projection>)>,
+    /// The view's projection in the card layout, for its grid and the
+    /// selected memo it keeps.
+    pub(super) card_projection: Option<CardProjection>,
     /// A project was opened from its card: the path line goes back.
     pub(super) card_return: bool,
     /// Cards drawn (tests: only the rows in view are).

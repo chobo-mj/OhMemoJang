@@ -86,8 +86,17 @@ impl App {
     /// Go to the list a number counts. Filters and the search that would
     /// hide part of it are set aside first (a toast says so).
     pub(super) fn revamp_summary_open(&mut self, figure: Figure) {
-        if figure == Figure::Projects {
+        if figure == Figure::Projects && self.catalog.tab != PROJECT_TAB {
+            // As the view tabs do.
             self.catalog.tab = PROJECT_TAB;
+            self.catalog.selection.clear();
+            self.catalog.dragging = None;
+        }
+        // Cards show no memo list: a memo figure opens the list (three
+        // panes), and the path line leads back to the cards.
+        if figure != Figure::Projects && self.revamp_cards_shown() {
+            self.revamp_nav_mut().layout = super::nav::LAYOUT_THREE;
+            self.catalog.revamp.card_return = true;
         }
         let tab = self.revamp_tab();
         let searching = !self.catalog.revamp.query[tab].trim().is_empty();
@@ -320,6 +329,30 @@ mod tests {
                 .fold_status
                 .contains(&ProjectStatus::Active.code()));
         }
+    }
+
+    #[test]
+    fn m55_r5_from_cards_a_memo_number_opens_its_list_and_leads_back() {
+        let mut app = fixture();
+        app.catalog.tab = FOLDER_TAB;
+        app.catalog.selection.active = true;
+        app.catalog.selection.items.insert(5);
+        // 진행 프로젝트 from the folder view: the project tab, as its tab does.
+        app.revamp_summary_open(Figure::Projects);
+        assert_eq!(app.catalog.tab, PROJECT_TAB);
+        assert!(app.catalog.selection.items.is_empty());
+        // In cards, 미완료 shows its list in three panes; back to the cards
+        // lets the scope go.
+        app.catalog.nav.views[PROJECT_TAB].layout = super::super::nav::LAYOUT_CARDS;
+        let s = app.revamp_summary(today());
+        app.revamp_summary_open(Figure::Active);
+        assert_eq!(app.catalog.nav.views[PROJECT_TAB].layout, LAYOUT_THREE);
+        assert!(app.catalog.revamp.card_return);
+        app.catalog.revamp.three[PROJECT_TAB] = true;
+        assert_eq!(listed(&mut app, Smart::Active), s.active);
+        app.revamp_back_to_cards();
+        assert_eq!(app.catalog.revamp.smart[PROJECT_TAB], None);
+        assert!(app.revamp_cards_shown());
     }
 
     #[test]

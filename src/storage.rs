@@ -149,13 +149,32 @@ pub struct NoteRec {
     pub has_link: bool,
     pub pos: [f32; 2],
     /// Recorded activity times (M5-4); absent when never recorded, so older
-    /// records read and write as they were.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// records read and write as they were. A value that cannot be read is
+    /// "not recorded", never a memo that cannot be read.
+    #[serde(
+        default,
+        deserialize_with = "lenient_time",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub content_modified_at: Option<NaiveDateTime>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient_time",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub last_accessed_at: Option<NaiveDateTime>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient_time",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub membership_changed_at: Option<NaiveDateTime>,
+}
+
+/// An activity time as saved, or none when it is missing or unreadable.
+fn lenient_time<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<NaiveDateTime>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
@@ -1312,6 +1331,18 @@ impl App {
             }
         }
         self.active = 0;
+        // M5-4: what was just read is the content seen, so the next save
+        // never stamps a memo for differing from the workspace before.
+        #[cfg(feature = "catalog-revamp")]
+        {
+            let content = self
+                .data
+                .notes
+                .iter()
+                .map(|n| crate::catalog::content_print(&note_rec(n)))
+                .collect();
+            self.revamp_activity_seen(content);
+        }
     }
     /// Save what changed: after user input at most every two seconds, once a
     /// minute regardless, or now when `force` (e.g. on exit).

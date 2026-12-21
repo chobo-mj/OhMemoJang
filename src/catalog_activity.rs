@@ -22,6 +22,9 @@ pub(crate) struct Tracker {
     /// Counts stamps: the times are written past the memo list's own
     /// change count, so caches of what reads them include this.
     pub(super) revision: u64,
+    /// The workspace's memos have been seen (read or saved in full): a memo
+    /// without a print since then is new.
+    ready: bool,
 }
 
 /// The content of a memo as saved: title, body, its tabs (text, formatting,
@@ -38,18 +41,22 @@ pub(crate) fn content_print(rec: &crate::storage::NoteRec) -> u64 {
 
 impl App {
     /// A save looked at memo `i` (as `rec`): its content changed since the
-    /// last look stamps it. The first look of a memo only remembers it.
-    /// Returns whether it was stamped (the record then has to be made
-    /// again).
+    /// last look stamps it. A memo made since the workspace was read (no
+    /// look yet) is new content and stamped too; one that was read is
+    /// stamped only when it changes. Returns whether it was stamped (the
+    /// record then has to be made again).
     pub(crate) fn revamp_stamp_content(&mut self, i: usize, rec: &crate::storage::NoteRec) -> bool {
         let print = content_print(rec);
+        let ready = self.catalog.activity.ready;
         let seen = &mut self.catalog.activity.content;
         if seen.len() <= i {
             seen.resize(i + 1, None);
         }
-        let before = seen[i].replace(print);
-        if before.is_none_or(|b| b == print) {
-            return false;
+        match seen[i].replace(print) {
+            Some(before) if before == print => return false,
+            // Nothing seen of this workspace yet: only the baseline.
+            None if !ready => return false,
+            _ => {}
         }
         // Written with the record this save is making.
         self.data.notes.untracked_mut()[i].content_modified_at = Some(Local::now().naive_local());
@@ -75,6 +82,7 @@ impl App {
             content: content.into_iter().map(Some).collect(),
             opened: HashMap::new(),
             revision: self.catalog.activity.revision + 1,
+            ready: true,
         };
     }
 
@@ -325,6 +333,62 @@ mod tests {
         app.autosave(80., true);
         assert!(app.saving.error.is_empty());
         assert_eq!(saved(&dir)[5].content_modified_at, stamped);
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn m55_r4_unreadable_times_are_unrecorded_and_new_memos_are_stamped() {
+        // A value no build wrote: the memo reads, the time is "not recorded".
+        let rec: crate::storage::NoteRec = serde_json::from_str(
+            r#"{"title":"살아남는 메모","content_modified_at":"어제쯤","last_accessed_at":5,"membership_changed_at":null}"#,
+        )
+        .unwrap();
+        assert_eq!(rec.title, "살아남는 메모");
+        assert_eq!(
+            (
+                rec.content_modified_at,
+                rec.last_accessed_at,
+                rec.membership_changed_at
+            ),
+            (None, None, None)
+        );
+        // A memo made and written in before the first save is new content.
+        let (mut app, dir) = saving_app("new");
+        let id = app.add_note(None);
+        app.data.notes[id].title = "바로 쓴 메모".into();
+        app.saving.request();
+        app.autosave(10., false);
+        assert!(app.data.notes[id].content_modified_at.is_some());
+        assert!(saved(&dir)[id].content_modified_at.is_some());
+        let others = (0..id)
+            .filter(|&i| app.data.notes[i].content_modified_at.is_some())
+            .count();
+        assert_eq!(others, 0, "the memos that were read stay unstamped");
+        drop(app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn m55_r6_restoring_a_backup_stamps_no_memo() {
+        let (mut app, dir) = saving_app("restore");
+        // Another workspace (a backup) with other texts at the same places.
+        let mut other = super::super::appearance::tests::app();
+        for (i, n) in other.data.notes.untracked_mut().iter_mut().enumerate() {
+            n.title = format!("백업의 메모 {i}");
+            n.body = "다른 본문".into();
+        }
+        let backup = other.snapshot(&dir);
+        app.restore(&backup);
+        app.saving.rewrite();
+        app.autosave(0., true);
+        assert_eq!(stamps(&app), none(&app), "nothing made up");
+        assert!(saved(&dir).iter().all(|r| r.content_modified_at.is_none()));
+        // A real change after the restore is still a change.
+        app.data.notes[2].title = "복원 뒤 고침".into();
+        app.saving.request();
+        app.autosave(10., false);
+        assert!(app.data.notes[2].content_modified_at.is_some());
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }

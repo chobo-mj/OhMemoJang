@@ -1,6 +1,6 @@
 # OhMemoJang — M5 PLAN (프로젝트·폴더 고급 기능)
 
-작성일 2026-12-21 · 상태: 구현 전 · 설계 기준: docs/catalog-revamp @ 2e0117d0ee15938335a8ebe09ba9c3e299c319ba
+작성일 2026-12-21 · 상태: M5-0~M5-7 구현 완료, 정밀 리뷰와 수정 [M5.5](M5.5.md) · 설계 기준: docs/catalog-revamp @ 2e0117d0ee15938335a8ebe09ba9c3e299c319ba
 상위 문서: [PLAN.md](PLAN.md) / [ARCHITECTURE.md](ARCHITECTURE.md) / [SPEC.md](SPEC.md)
 M5 문서: [M5_ARCHITECTURE.md](M5_ARCHITECTURE.md) / [M5_SPEC.md](M5_SPEC.md)
 
