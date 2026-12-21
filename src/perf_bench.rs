@@ -320,6 +320,71 @@ fn m5_baseline_frame_costs() {
     }
 }
 
+/// M6: what M5.6 added, on the large fixture (20,000 memos, 1,000 folders 20
+/// deep, 200 projects, 10,000 unfiled): every memo selected, a selection
+/// growing every frame, the move dialog filtering its 1,200 places by what
+/// is typed (initials too), and a search by initials changed every frame.
+#[cfg(feature = "catalog-revamp")]
+#[test]
+#[ignore]
+fn m6_frame_costs() {
+    use crate::catalog::{FOLDER_TAB, PROJECT_TAB};
+    for (tab, name) in [(FOLDER_TAB, "folders"), (PROJECT_TAB, "projects")] {
+        let mut app = expanded_app();
+        app.catalog.tab = tab;
+        let label = |what: &str| format!("m6 expanded {name} 20000 {what}");
+        // The order the selection is taken from.
+        frames_with(
+            &label("idle"),
+            &mut app,
+            10,
+            |_, _| Vec::new(),
+            |a, ui| a.catalog_ui(ui),
+        );
+        app.bench_select(usize::MAX);
+        frames_with(
+            &label("every memo selected"),
+            &mut app,
+            40,
+            |_, _| Vec::new(),
+            |a, ui| a.catalog_ui(ui),
+        );
+        frames_with(
+            &label("selection growing every frame"),
+            &mut app,
+            40,
+            |a, i| {
+                a.bench_select(50 * (i + 1));
+                Vec::new()
+            },
+            |a, ui| a.catalog_ui(ui),
+        );
+        app.bench_select(0);
+        frames_with(
+            &label("move dialog typed every frame"),
+            &mut app,
+            40,
+            |a, i| {
+                a.bench_picker(Some(["ㄱ", "ㄱㄹ", "폴더 1", "ㅍㄷ 2"][i % 4]));
+                Vec::new()
+            },
+            |a, ui| a.catalog_ui(ui),
+        );
+        app.bench_picker(None);
+        frames_with(
+            &label("search by initials changed every frame"),
+            &mut app,
+            40,
+            |a, i| {
+                a.bench_view(0, false, if i % 2 == 0 { "ㅁㅁ" } else { "ㅁㅁ 1" });
+                Vec::new()
+            },
+            |a, ui| a.catalog_ui(ui),
+        );
+        app.bench_view(0, false, "");
+    }
+}
+
 #[test]
 #[ignore]
 fn catalog_large_frame_costs() {

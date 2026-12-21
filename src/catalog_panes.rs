@@ -2100,6 +2100,36 @@ impl App {
         self.catalog.revamp.query[tab] = query.into();
     }
 
+    /// Benchmarks (M6): the first `count` memos of the view selected (all
+    /// of them with `usize::MAX`; none with 0, which ends selecting).
+    #[cfg(test)]
+    pub(crate) fn bench_select(&mut self, count: usize) {
+        if count == 0 {
+            self.catalog.selection.clear();
+            return;
+        }
+        let order = self.catalog.revamp.shown_order().to_vec();
+        self.catalog.selection.active = true;
+        self.catalog.selection.items = order.iter().copied().take(count).collect();
+    }
+
+    /// Benchmarks (M6): the move dialog for memo 1 with `query` typed
+    /// (`None` closes it).
+    #[cfg(test)]
+    pub(crate) fn bench_picker(&mut self, query: Option<&str>) {
+        match query {
+            None => self.catalog.revamp.picker = None,
+            Some(q) => {
+                if self.catalog.revamp.picker.is_none() {
+                    self.revamp_open_picker(vec![1]);
+                }
+                if let Some(p) = self.catalog.revamp.picker.as_mut() {
+                    p.query = q.into();
+                }
+            }
+        }
+    }
+
     /// Benchmarks: the smart group section opened or folded.
     #[cfg(test)]
     pub(crate) fn bench_smart(&mut self, open: bool) {
