@@ -482,6 +482,11 @@ impl App {
     /// Ask, then move the pictures nothing uses out of the images folder.
     pub fn shelve_unused_images(&mut self, dir: &std::path::Path) {
         self.autosave(0., true);
+        if !self.saving.error.is_empty() || self.saving_dir().as_deref() != Some(dir) {
+            self.desktop.last_action =
+                "저장 상태를 확인할 수 없어 이미지를 정리하지 않았습니다".into();
+            return;
+        }
         let unused = match crate::storage::unused_images(dir, &self.picture_files()) {
             Ok(u) => u,
             Err(e) => {
@@ -538,6 +543,9 @@ impl App {
                 "지금 데이터를 저장하지 못해 복원하지 않았습니다: {}",
                 self.saving.error
             );
+        }
+        if self.saving_dir().as_deref() != Some(dir) {
+            return "현재 데이터 위치와 백업할 위치가 달라 복원하지 않았습니다".into();
         }
         if let Err(e) = crate::storage::backup(dir) {
             return format!("지금 데이터를 백업하지 못해 복원하지 않았습니다: {e}");
@@ -1786,6 +1794,12 @@ impl App {
                 ui.horizontal(|ui| {
                     if crate::ui::primary(ui, "지금 백업").clicked() {
                         self.autosave(0., true);
+                        if !self.saving.error.is_empty() || self.saving_dir().as_ref() != Some(&dir)
+                        {
+                            self.desktop.last_action =
+                                "저장 상태를 확인할 수 없어 백업하지 않았습니다".into();
+                            return;
+                        }
                         self.desktop.last_action = match crate::storage::backup(&dir) {
                             Ok(p) => format!("백업했습니다: {}", p.display()),
                             Err(e) => format!("백업하지 못했습니다: {e}"),

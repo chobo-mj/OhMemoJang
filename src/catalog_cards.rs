@@ -1386,7 +1386,14 @@ mod tests {
         app.catalog.set_project_color(2, Some([234, 67, 53]));
         app.catalog.set_project_color(3, Some([52, 168, 83]));
         app.catalog.nav.views[PROJECT_TAB].fold_status.clear();
-        app.prefs.data_path = std::path::PathBuf::from(dir).display().to_string();
+        let dir = std::path::PathBuf::from(dir);
+        assert!(dir.is_absolute(), "use an absolute demo path");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(
+            std::fs::read_dir(&dir).unwrap().next().is_none(),
+            "demo directory must be empty"
+        );
+        app.prefs.data_path = dir.display().to_string();
         app.autosave(0., true);
         assert!(app.saving.error.is_empty(), "{}", app.saving.error);
     }

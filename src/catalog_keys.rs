@@ -249,7 +249,7 @@ impl App {
         let Some(group) = self.revamp_key_group() else {
             return;
         };
-        if self.revamp_group_open(group) {
+        if !self.revamp_searching() && self.revamp_group_open(group) {
             self.revamp_set_group_open(group, false);
         } else if let Some(parent) = self.revamp_group_parent(group) {
             self.revamp_select(parent, true);
@@ -262,7 +262,7 @@ impl App {
         let Some(group) = self.revamp_key_group() else {
             return;
         };
-        if !self.revamp_group_open(group) {
+        if !self.revamp_searching() && !self.revamp_group_open(group) {
             self.revamp_set_group_open(group, true);
             return;
         }
@@ -340,6 +340,31 @@ mod tests {
         ctx.enable_accesskit();
         run(app, &ctx, 1200., vec![]);
         ctx
+    }
+
+    #[test]
+    fn search_navigation_does_not_change_saved_expansion() {
+        let mut app = app();
+        for f in &mut app.catalog.folders {
+            f.open = false;
+        }
+        app.catalog.revamp.query[FOLDER_TAB] = "메모 2".into();
+        app.revamp_select(Location::Folder(Some(2)), true);
+        app.revamp_left_key();
+        app.revamp_expand_all_undoable(true);
+        assert!(app.catalog.folders.iter().all(|f| !f.open));
+        app.catalog.tab = PROJECT_TAB;
+        app.catalog.project_expanded.clear();
+        app.catalog.revamp.query[PROJECT_TAB] = "메모".into();
+        app.revamp_select(Location::Project(ProjectBranch::Folder(0)), true);
+        app.revamp_expand_below(Location::Project(ProjectBranch::Project(0)), true);
+        assert!(app.catalog.project_expanded.is_empty());
+        app.catalog.revamp.query[PROJECT_TAB].clear();
+        app.revamp_select(Location::Project(ProjectBranch::Folder(0)), true);
+        assert!(app
+            .catalog
+            .project_expanded
+            .contains(&ProjectBranch::Project(0)));
     }
 
     #[test]

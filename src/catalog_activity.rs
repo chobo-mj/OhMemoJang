@@ -321,15 +321,17 @@ mod tests {
         ));
         assert!(!step(&mut app, 60., &|_| {}), "nothing changed");
         // A save that fails keeps the time with the memo for the next save.
-        let blocker = dir.join("blocker");
-        std::fs::write(&blocker, b"x").unwrap();
-        app.prefs.data_path = blocker.join("sub").display().to_string();
+        // A rejected directory switch now saves to the old folder. Fail
+        // an actual transaction on that connection instead.
+        let db = rusqlite::Connection::open(dir.join("data.db")).unwrap();
+        db.execute_batch("CREATE TRIGGER fail_write BEFORE INSERT ON notes BEGIN SELECT RAISE(ABORT, 'test'); END;").unwrap();
         app.data.notes[5].title = "저장 실패 중 편집".into();
         save(&mut app, 70.);
         assert!(!app.saving.error.is_empty(), "the usual save error");
         let stamped = app.data.notes[5].content_modified_at;
         assert!(stamped.is_some());
-        app.prefs.data_path = dir.display().to_string();
+        db.execute_batch("DROP TRIGGER fail_write").unwrap();
+        drop(db);
         app.autosave(80., true);
         assert!(app.saving.error.is_empty());
         assert_eq!(saved(&dir)[5].content_modified_at, stamped);

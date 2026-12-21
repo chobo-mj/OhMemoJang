@@ -2037,7 +2037,7 @@ impl App {
                     ui.id().with("unfiled"),
                     self.revamp_scope() == Scope::Group(Location::Folder(None))
                         && self.catalog.revamp.three[FOLDER_TAB],
-                    Some(self.catalog.revamp.folder_unfiled_open),
+                    (!self.revamp_searching()).then_some(self.catalog.revamp.folder_unfiled_open),
                     icons::Icon::Notes,
                     "미분류 메모",
                     (look.view.counts && stats.count > 0).then(|| stats.count.to_string()),
@@ -2049,9 +2049,10 @@ impl App {
                     self.revamp_open_suggestions();
                 }
                 if r.clicked() {
-                    if !self.catalog.revamp.three[FOLDER_TAB]
-                        || r.interact_pointer_pos()
-                            .is_some_and(|p| p.x < r.rect.left() + 24.)
+                    if !self.revamp_searching()
+                        && (!self.catalog.revamp.three[FOLDER_TAB]
+                            || r.interact_pointer_pos()
+                                .is_some_and(|p| p.x < r.rect.left() + 24.))
                     {
                         self.catalog.revamp.folder_unfiled_open =
                             !self.catalog.revamp.folder_unfiled_open;

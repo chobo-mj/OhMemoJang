@@ -337,7 +337,7 @@ fn m6_frame_costs() {
         frames_with(
             &label("idle"),
             &mut app,
-            10,
+            40,
             |_, _| Vec::new(),
             |a, ui| a.catalog_ui(ui),
         );

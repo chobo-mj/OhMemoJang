@@ -2613,7 +2613,14 @@ impl App {
             let (r, chevron) = {
                 let (r, chevron, hide_clicked) = self.revamp_folder_row(ui, f, selected, count);
                 hide |= hide_clicked;
-                (r, chevron)
+                (
+                    r,
+                    if self.revamp_searching() {
+                        egui::Rect::NOTHING
+                    } else {
+                        chevron
+                    },
+                )
             };
             r.widget_info(|| {
                 egui::WidgetInfo::labeled(
@@ -2711,9 +2718,14 @@ impl App {
         };
         let inner = egui::InnerResponse::new((), inner);
         self.catalog_folder_drop(ui, &inner.response, Some(f));
+        #[cfg(feature = "catalog-revamp")]
+        let allow_expand = !self.revamp_searching();
+        #[cfg(not(feature = "catalog-revamp"))]
+        let allow_expand = true;
         if matches!(&self.catalog.dragging, Some((FolderDrag::Notes(_), origin))
             if ui.input(|i| i.pointer.hover_pos().is_some_and(|pos| origin.distance(pos) >= 4.
                 && inner.response.rect.intersect(ui.clip_rect()).contains(pos))))
+            && allow_expand
             && !self.catalog.folders[f].open
         {
             let now = ui.input(|i| i.time);

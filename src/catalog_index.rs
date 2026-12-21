@@ -99,6 +99,9 @@ impl Members {
 /// run every frame while the preview's editor is open, stays small.
 #[derive(Clone, Copy, Eq, PartialEq)]
 struct NoteFields {
+    // Invalidate attachment matches immediately on lock, even within the
+    // smart folder's one-second content refresh interval.
+    locked: bool,
     bucket: Option<Bucket>,
     project: Option<usize>,
     created: NaiveDateTime,
@@ -107,6 +110,7 @@ struct NoteFields {
 impl From<&Note> for NoteFields {
     fn from(note: &Note) -> Self {
         Self {
+            locked: note.locked,
             bucket: bucket(note),
             project: note.project,
             created: note.created,

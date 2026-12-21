@@ -217,7 +217,7 @@ impl Look {
 /// Side of an icon button in the icon-only sidebar.
 const COMPACT_ICON: f32 = 38.;
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>) -> Result<Self, String> {
         if let Some(gl) = &cc.gl {
             system::log_gl(gl);
         }
@@ -276,12 +276,12 @@ impl App {
         storage::watch_input(&cc.egui_ctx);
         clipboard_copy::install(&cc.egui_ctx);
         let mut a = Self::sample(Local::now().date_naive());
-        a.clipboard = clipboard_history::ClipboardHistory::start(&cc.egui_ctx);
         a.prefs = prefs::Prefs::load();
         composer::set_paste_tables_as_text(a.prefs.paste_table_text);
         a.sidebar_width = a.prefs.sidebar_width;
         a.cal.theme = a.prefs.cal_theme;
-        a.load_or_start();
+        a.load_or_start()?;
+        a.clipboard = clipboard_history::ClipboardHistory::start(&cc.egui_ctx);
         a.restore_main_widths();
         a.prefs_saved = a.prefs.clone();
         a.tray = tray::Tray::new(&cc.egui_ctx);
@@ -303,7 +303,7 @@ impl App {
         toast::take_queued();
         wake::watch_hotkeys();
         a.apply_shortcuts();
-        a
+        Ok(a)
     }
     fn sample(today: NaiveDate) -> Self {
         Self {
@@ -1597,8 +1597,10 @@ impl App {
         if self.prefs != self.prefs_saved {
             // A new data folder gets a full save right away.
             if self.prefs_saved.data_path != self.prefs.data_path {
-                self.reset_workspace_interactions();
-                self.saving.rewrite();
+                self.autosave(0., true);
+                if self.prefs_saved.data_path != self.prefs.data_path {
+                    self.reset_workspace_interactions();
+                }
             }
             self.prefs.save();
             self.prefs_saved = self.prefs.clone();
@@ -1720,7 +1722,17 @@ fn main() -> eframe::Result {
             vsync: false,
             ..Default::default()
         },
-        Box::new(|cc| Ok(Box::new(App::new(cc)))),
+        Box::new(|cc| match App::new(cc) {
+            Ok(app) => Ok(Box::new(app)),
+            Err(message) => {
+                rfd::MessageDialog::new()
+                    .set_title("OhMemoJang")
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_description(&message)
+                    .show();
+                Err(message.into())
+            }
+        }),
     );
     if let Err(e) = &result {
         system::log_line("crash.log", &format!("창을 만들지 못함: {e}"));

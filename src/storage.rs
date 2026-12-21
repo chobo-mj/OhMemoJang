@@ -1364,14 +1364,16 @@ impl App {
         }
         self.saving.checked = now;
         self.saving.pending = false;
-        let mut dir = data_dir(&self.prefs.data_path);
-        if self.saving.dir.as_deref() != Some(dir.as_path()) && !self.switch_data_dir(&dir) {
-            // Not switched (the new folder's data could not be kept first):
-            // this save goes where the data already was.
-            match self.saving.dir.clone() {
-                Some(old) => dir = old,
-                None => return,
-            }
+        let requested = data_dir(&self.prefs.data_path);
+        if self.saving.dir.is_none() {
+            self.start_saving(&requested);
+        }
+        // Flush new pictures to the current workspace. Keep its connection
+        // and settings until the destination transaction actually commits.
+        let dir = self.saving.dir.clone().expect("saving initialized");
+        let moving = requested != dir;
+        if moving {
+            self.saving.full = true;
         }
         #[cfg_attr(not(feature = "catalog-revamp"), allow(unused_mut))]
         let mut meta = self.meta(&dir);
@@ -1405,12 +1407,12 @@ impl App {
                 rec
             };
             let h = fingerprint(&rec);
-            if self.saving.notes.get(i) != Some(&h) {
+            if moving || self.saving.notes.get(i) != Some(&h) {
                 changed.push((i, rec));
             }
             hashes[i] = h;
         }
-        let meta_changed = self.saving.meta != Some(meta_hash);
+        let meta_changed = moving || self.saving.meta != Some(meta_hash);
         // Navigation alone (selection, expansion, recent groups) is written
         // with the next real change, on exit, or at most once a minute.
         #[cfg(feature = "catalog-revamp")]
@@ -1424,12 +1426,39 @@ impl App {
             return;
         }
         let changed: Vec<(usize, &NoteRec)> = changed.iter().map(|(i, r)| (*i, r)).collect();
-        let result = self
-            .saving
-            .db
-            .as_mut()
-            .ok_or_else(|| self.saving.error.clone())
-            .and_then(|db| write(db, &changed, hashes.len(), meta_changed.then_some(&meta)));
+        let mut moved = false;
+        if moving {
+            match move_workspace(&dir, &requested, &changed, &meta) {
+                Ok(db) => {
+                    self.saving.db = Some(db);
+                    self.saving.dir = Some(requested.clone());
+                    self.saving.applied_path = Some(self.prefs.data_path.clone());
+                    use_image_dir(&requested);
+                    #[cfg(feature = "catalog-revamp")]
+                    self.clear_catalog_transients();
+                    moved = true;
+                }
+                Err(e) => {
+                    let message = format!("데이터 위치를 바꾸지 않았습니다: {e}");
+                    self.toast = message.clone();
+                    self.desktop.last_action = message;
+                    self.prefs.data_path = self.saving.applied_path.clone().unwrap_or_default();
+                }
+            }
+        }
+        // On refusal the full set includes edits made just before the move.
+        let result = if moved {
+            Ok(())
+        } else {
+            if self.saving.db.is_none() {
+                self.saving.db = open(&dir).map_err(|e| self.saving.error = e).ok();
+            }
+            self.saving
+                .db
+                .as_mut()
+                .ok_or_else(|| self.saving.error.clone())
+                .and_then(|db| write(db, &changed, hashes.len(), meta_changed.then_some(&meta)))
+        };
         match result {
             Ok(()) => {
                 self.saving.notes = hashes;
@@ -1455,7 +1484,7 @@ impl App {
     /// What was just read from the database is what is saved: the first
     /// autosave then writes only what differs.
     fn mark_saved(&mut self, dir: &Path) {
-        self.switch_data_dir(dir);
+        self.start_saving(dir);
         #[cfg_attr(not(feature = "catalog-revamp"), allow(unused_mut))]
         let mut meta = self.meta(dir);
         // The development build also keeps each memo's content print (M5-4)
@@ -1509,33 +1538,8 @@ impl App {
         meta.catalog_view_v1 = full;
         (settled, view)
     }
-    /// Start saving into `dir`. Pictures of the previous data folder are
-    /// copied in the background and stay readable meanwhile; everything is
-    /// written in full to the new folder. Returns whether it switched: data
-    /// already in the new folder is backed up there first, and when that
-    /// fails nothing is written over it — the setting goes back and saving
-    /// stays where it was (M4.5 R11).
-    fn switch_data_dir(&mut self, dir: &Path) -> bool {
-        if let Some(old) = self.saving.dir.clone() {
-            if dir.join(DB).exists() {
-                if let Err(e) = backup(dir) {
-                    let e = format!(
-                        "새 폴더에 있던 데이터를 백업하지 못해 데이터 위치를 바꾸지 않았습니다: {e}"
-                    );
-                    self.toast = e.clone();
-                    self.desktop.last_action = e;
-                    if let Some(path) = self.saving.applied_path.clone() {
-                        self.prefs.data_path = path;
-                    }
-                    return false;
-                }
-            }
-            let (from, to) = (old.join("images"), dir.join("images"));
-            std::thread::spawn(move || copy_missing(&from, &to));
-        }
-        #[cfg(feature = "catalog-revamp")]
-        self.clear_catalog_transients();
-        self.saving.dir = None;
+    /// Initial connection only. Later switches use move_workspace.
+    fn start_saving(&mut self, dir: &Path) {
         use_image_dir(dir);
         self.saving.notes.clear();
         self.saving.meta = None;
@@ -1549,8 +1553,54 @@ impl App {
         };
         self.saving.dir = Some(dir.to_path_buf());
         self.saving.applied_path = Some(self.prefs.data_path.clone());
-        true
     }
+}
+
+/// Commit all memo rows and metadata together. A failed move leaves the
+/// original connection usable and the destination database backed up.
+fn move_workspace(
+    old: &Path,
+    dir: &Path,
+    notes: &[(usize, &NoteRec)],
+    meta: &Saved,
+) -> Result<rusqlite::Connection, String> {
+    if dir.join(DB).try_exists().map_err(|e| e.to_string())? {
+        backup(dir).map_err(|e| format!("새 폴더의 기존 데이터 백업 실패: {e}"))?;
+    }
+    let mut db = open(dir)?;
+    copy_workspace_images(&old.join("images"), &dir.join("images"))
+        .map_err(|e| format!("이미지 복사 실패: {e}"))?;
+    write(&mut db, notes, notes.len(), Some(meta))?;
+    Ok(db)
+}
+
+// Finish copying before persisting the new location. A partially written
+// file must never masquerade as a complete image on the next attempt.
+fn copy_workspace_images(from: &Path, to: &Path) -> std::io::Result<()> {
+    if !from.try_exists()? {
+        return Ok(());
+    }
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if !entry.file_type()?.is_file() || target.try_exists()? {
+            continue;
+        }
+        let tmp = to.join(format!(".moving-{}", std::process::id()));
+        let mut out = std::fs::File::create_new(&tmp)?;
+        let copied = (|| {
+            std::io::copy(&mut std::fs::File::open(entry.path())?, &mut out)?;
+            out.sync_all()?;
+            drop(out);
+            std::fs::rename(&tmp, target)
+        })();
+        if copied.is_err() {
+            let _ = std::fs::remove_file(tmp);
+        }
+        copied?;
+    }
+    Ok(())
 }
 
 /// Set by any user input (keys, clicks, wheel, drops) in any window; the
@@ -1726,7 +1776,7 @@ impl App {
     /// At startup: load saved data, or start a new workspace with the usage
     /// guide. The guide page opens only on the very first run; later runs
     /// open the start page chosen in settings.
-    pub fn load_or_start(&mut self) {
+    pub fn load_or_start(&mut self) -> Result<(), String> {
         // A first run starts right away in the default folder; the welcome
         // screen says where it is and how to move it.
         let dir = data_dir(&self.prefs.data_path);
@@ -1747,25 +1797,20 @@ impl App {
                 // A newer guide replaces the old pages (saved with the next save).
                 self.refresh_guide();
             }
-            Ok(None) => self.start_fresh(),
-            Err(e) => {
-                // Keep the unreadable file; never overwrite it.
-                let stamp = Local::now().format("%Y%m%d-%H%M%S");
-                let (from, bad) = if dir.join(DB).exists() {
-                    (DB, dir.join(format!("data.broken-{stamp}.db")))
-                } else {
-                    (FILE, dir.join(format!("data.broken-{stamp}.json")))
-                };
-                let _ = std::fs::rename(dir.join(from), &bad);
-                for extra in ["-wal", "-shm"] {
-                    let _ = std::fs::remove_file(dir.join(format!("{DB}{extra}")));
-                }
+            Ok(None) => {
                 self.start_fresh();
-                self.toast = format!(
-                    "저장 파일을 읽지 못해 {}(으)로 옮겨 두었습니다 ({e})",
-                    bad.display()
-                );
+                self.autosave(0., true);
+                if !self.saving.error.is_empty() {
+                    return Err(format!("{}\n{}", self.saving.error, dir.display()));
+                }
             }
+            // A temporary lock or failed migration can also cause a read
+            // error. Do not rename a valid DB, delete its WAL or autosave
+            // an empty workspace over the user's data.
+            Err(e) => return Err(format!(
+                "저장 데이터를 읽을 수 없어 시작을 중단했습니다. 다른 실행 창, 폴더 권한과 디스크 공간을 확인한 후 다시 시도하세요. 원본 폴더 전체를 보관하세요.\n{}\n{e}",
+                dir.display()
+            )),
         }
         if self.prefs.first_run_done {
             self.page = self.prefs.start_page;
@@ -1775,6 +1820,7 @@ impl App {
             self.open_guide();
             self.tutorial_offer();
         }
+        Ok(())
     }
     /// An empty workspace holding only the usage guide.
     pub fn start_fresh(&mut self) {
@@ -1881,9 +1927,10 @@ pub fn read(dir: &Path) -> Result<Option<Saved>, String> {
             .and_then(|m| m.modified())
             .ok()
     };
-    if dir.join(DB).exists() {
+    let has_json = json.try_exists().map_err(|e| e.to_string())?;
+    if dir.join(DB).try_exists().map_err(|e| e.to_string())? {
         let db_time = modified(DB).max(modified(&format!("{DB}-wal")));
-        if !json.exists() || modified(FILE) <= db_time {
+        if !has_json || modified(FILE) <= db_time {
             let saved = read_db(&dir.join(DB))?;
             let _ = std::fs::remove_file(dir.join(MOVED_JSON));
             return Ok(Some(saved));
@@ -1898,7 +1945,7 @@ pub fn read(dir: &Path) -> Result<Option<Saved>, String> {
         drop_moved_json(dir, &saved);
         return Ok(Some(saved));
     }
-    if !json.exists() {
+    if !has_json {
         return Ok(None);
     }
     let saved = read_file(&json)?;
@@ -2120,7 +2167,7 @@ mod tests {
         let mut app = App::sample(NaiveDate::from_ymd_opt(2026, 11, 23).unwrap());
         app.prefs.data_path = dir.display().to_string();
         app.prefs.first_run_done = true;
-        app.load_or_start();
+        app.load_or_start().unwrap();
         app.autosave(3., true);
         let saved = read(&dir).unwrap().unwrap();
         assert!(!saved.needs_tab_id_upgrade());
@@ -2143,7 +2190,7 @@ mod tests {
         let mut again = App::sample(NaiveDate::from_ymd_opt(2026, 11, 23).unwrap());
         again.prefs.data_path = dir.display().to_string();
         again.prefs.first_run_done = true;
-        again.load_or_start();
+        again.load_or_start().unwrap();
         assert_eq!(std::fs::read_dir(backups).unwrap().count(), 1);
         assert_eq!(again.data.notes[0].document.tabs[0].id, doc.tabs[0].id);
     }
@@ -2632,7 +2679,7 @@ mod tests {
         let mut c = App::sample(day);
         c.prefs.data_path = dir.display().to_string();
         c.prefs.first_run_done = true;
-        c.load_or_start();
+        c.load_or_start().unwrap();
         assert_eq!(c.saving.notes.len(), c.data.notes.len());
         assert_eq!(c.data.notes.take_touched(), Some(vec![]));
         let before = c.saving.notes.clone();
@@ -2737,6 +2784,86 @@ mod tests {
         assert_eq!(std::fs::read_dir(b_dir.join("backups")).unwrap().count(), 1);
         drop(app);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn unreadable_workspace_is_not_replaced_on_startup() {
+        let dir = temp(line!());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(DB), b"unreadable original").unwrap();
+        let mut app = App::sample(NaiveDate::from_ymd_opt(2026, 11, 11).unwrap());
+        app.prefs.data_path = dir.display().to_string();
+        app.prefs.first_run_done = true;
+        assert!(app.load_or_start().is_err());
+        assert_eq!(std::fs::read(dir.join(DB)).unwrap(), b"unreadable original");
+        assert!(app.saving_dir().is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn failed_destination_open_or_transaction_keeps_saving_edits_here() {
+        let root = temp(line!());
+        let here = root.join("here");
+        let mut app = saving_in(&here, "original");
+        let file = root.join("not a directory");
+        std::fs::write(&file, b"").unwrap();
+        let other = root.join("other");
+        drop(saving_in(&other, "preserved"));
+        open(&other).unwrap().execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON notes BEGIN SELECT RAISE(ABORT, 'test'); END;"
+        ).unwrap();
+        for (path, title) in [(&file, "open failed"), (&other, "write failed")] {
+            app.data.notes[0].title = title.into();
+            app.prefs.data_path = path.display().to_string();
+            app.autosave(1., true);
+            assert_eq!(app.saving_dir().as_ref(), Some(&here));
+            assert_eq!(app.prefs.data_path, here.display().to_string());
+            assert_eq!(read(&here).unwrap().unwrap().notes[0].title, title);
+            assert_eq!(read(&other).unwrap().unwrap().notes[0].title, "preserved");
+            assert!(app.saving.error.is_empty());
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_move_waits_for_images_and_refuses_an_unwritable_destination() {
+        let root = temp(line!());
+        let here = root.join("here");
+        let other = root.join("other");
+        let mut app = saving_in(&here, "memo");
+        std::fs::create_dir_all(here.join("images")).unwrap();
+        std::fs::write(here.join("images/p.png"), b"picture").unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("images"), b"blocked").unwrap();
+        app.prefs.data_path = other.display().to_string();
+        app.autosave(1., true);
+        assert_eq!(app.saving_dir().as_ref(), Some(&here));
+        std::fs::remove_file(other.join("images")).unwrap();
+        app.prefs.data_path = other.display().to_string();
+        app.autosave(2., true);
+        assert_eq!(app.saving_dir().as_ref(), Some(&other));
+        assert_eq!(
+            std::fs::read(other.join("images/p.png")).unwrap(),
+            b"picture"
+        );
+        assert_eq!(read(&other).unwrap().unwrap().notes[0].title, "memo");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn restore_refuses_to_back_up_a_different_directory() {
+        let root = temp(line!());
+        let here = root.join("here");
+        let other = root.join("other");
+        let mut app = saving_in(&here, "keep");
+        drop(saving_in(&other, "other"));
+        let msg = app.restore_backup_file(&other, &other.join(DB));
+        assert!(msg.contains("복원하지 않았습니다"), "{msg}");
+        assert_eq!(read(&here).unwrap().unwrap().notes[0].title, "keep");
+        drop(app);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

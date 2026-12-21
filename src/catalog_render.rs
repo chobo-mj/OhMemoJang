@@ -513,7 +513,7 @@ impl App {
                     && self.catalog.revamp.smart[FOLDER_TAB].is_none()
                     && self.catalog.revamp.mine[FOLDER_TAB].is_none(),
                 hovered: r.hovered(),
-                open: Some(self.catalog.folders[f].open),
+                open: (!self.revamp_searching()).then_some(self.catalog.folders[f].open),
                 icon: Icon::Folder,
                 title: &self.catalog.folders[f].title,
                 count: count_text.as_deref(),

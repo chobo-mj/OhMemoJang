@@ -434,7 +434,7 @@ impl App {
                         ui,
                         ui.id().with("branch"),
                         selected,
-                        Some(open),
+                        (!self.revamp_searching()).then_some(open),
                         crate::icons::Icon::Folder,
                         name,
                         text,
@@ -527,7 +527,10 @@ impl App {
                             self.catalog.project_branch = Some(branch);
                             self.catalog.revamp.smart[PROJECT_TAB] = None;
                             self.catalog.revamp.mine[PROJECT_TAB] = None;
-                            if !open && !self.catalog.revamp.three[PROJECT_TAB] {
+                            if !open
+                                && !self.revamp_searching()
+                                && !self.catalog.revamp.three[PROJECT_TAB]
+                            {
                                 self.catalog.project_expanded.insert(branch);
                             }
                         }
@@ -543,7 +546,7 @@ impl App {
                     }
                 }
                 #[cfg(feature = "catalog-revamp")]
-                self.revamp_branch_hover(ui, &response, branch, open);
+                self.revamp_branch_hover(ui, &response, branch, open || self.revamp_searching());
                 if location.project.is_some() {
                     #[cfg(feature = "catalog-revamp")]
                     let mut style = false;

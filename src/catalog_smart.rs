@@ -1765,6 +1765,24 @@ mod tests {
     }
 
     #[test]
+    fn relocking_invalidates_cached_attachment_matches_immediately() {
+        let mut app = app();
+        app.data.notes[0].has_image = true;
+        let id = add(
+            &mut app,
+            IN_FOLDERS,
+            all(vec![Condition::Attachment {
+                kind: Attachment::Image,
+            }]),
+        );
+        assert_eq!(result(&mut app, FOLDER_TAB, id), Some(vec![0]));
+        app.data.notes[0].locked = true;
+        assert_eq!(result(&mut app, FOLDER_TAB, id), Some(vec![]));
+        app.data.notes[0].locked = false;
+        assert_eq!(result(&mut app, FOLDER_TAB, id), Some(vec![0]));
+    }
+
+    #[test]
     fn s07_folders_projects_and_project_folders_are_told_apart() {
         let mut app = app();
         app.catalog.folders[1].title = "알파".into();

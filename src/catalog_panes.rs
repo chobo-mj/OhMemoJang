@@ -246,6 +246,13 @@ enum Crumb {
 }
 
 impl App {
+    /// Search shows every matching path expanded without editing the saved tree.
+    pub(super) fn revamp_searching(&self) -> bool {
+        !self.catalog.revamp.query[self.revamp_tab()]
+            .trim()
+            .is_empty()
+    }
+
     pub(super) fn revamp_tab(&self) -> usize {
         self.catalog.tab.min(FOLDER_TAB)
     }
@@ -356,13 +363,14 @@ impl App {
         self.catalog.revamp.smart[tab] = None;
         self.catalog.revamp.mine[tab] = None;
         self.catalog.revamp.peek = false;
+        let expand = reveal && !self.revamp_searching();
         match node {
             Location::Folder(f) => {
                 if self.catalog.folder_selected != f {
                     self.catalog.selection.clear();
                 }
                 self.catalog.folder_selected = f;
-                if let Some(f) = f.filter(|_| reveal) {
+                if let Some(f) = f.filter(|_| expand) {
                     for a in Topology::new(&self.catalog.folders).ancestors(f) {
                         self.catalog.folders[a].open = true;
                     }
@@ -370,7 +378,7 @@ impl App {
             }
             Location::Project(branch) => {
                 self.catalog.project_branch = Some(branch);
-                if reveal {
+                if expand {
                     for above in self.revamp_branch_ancestors(branch) {
                         self.catalog.project_expanded.insert(above);
                     }
@@ -454,6 +462,10 @@ impl App {
 
     /// Open or close a group and every group below it.
     pub(super) fn revamp_expand_below(&mut self, node: Location, open: bool) {
+        if self.revamp_searching() {
+            self.toast = "검색 중에는 결과 경로가 자동으로 펼쳐집니다".into();
+            return;
+        }
         match node {
             Location::Folder(Some(f)) => {
                 for d in Topology::new(&self.catalog.folders).subtree(f) {
@@ -2071,13 +2083,14 @@ impl App {
             }
             self.catalog.styles.revision = self.catalog.styles.revision.wrapping_add(1);
         }
-        if let Some(color) = self.catalog.styles.project_colors.remove(&source) {
-            self.catalog
-                .styles
-                .project_colors
-                .entry(target)
-                .or_insert(color);
-            self.catalog.styles.revision = self.catalog.styles.revision.wrapping_add(1);
+        // The host may own project colors. Use the same provider as the
+        // editor and keep the destination's explicit color on a merge.
+        use super::style::{ProjectColorCommands, ProjectColors};
+        if let Some(color) = self.catalog.project_color(source) {
+            self.catalog.set_project_color(source, None);
+            if self.catalog.project_color(target).is_none() {
+                self.catalog.set_project_color(target, Some(color));
+            }
         }
         let swap = |b: ProjectBranch| match b {
             ProjectBranch::Project(p) if p == source => ProjectBranch::Project(target),

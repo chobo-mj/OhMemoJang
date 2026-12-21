@@ -120,6 +120,10 @@ impl App {
 
     /// 모두 접기/펼치기 with a toast that can put the groups back.
     pub(super) fn revamp_expand_all_undoable(&mut self, open: bool) {
+        if self.revamp_searching() {
+            self.toast = "검색 중에는 결과 경로가 자동으로 펼쳐집니다".into();
+            return;
+        }
         let tab = self.revamp_tab();
         let nav = &self.catalog.nav.views[tab];
         let undo = ViewUndo::Expansion {
