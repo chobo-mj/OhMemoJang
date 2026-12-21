@@ -215,6 +215,9 @@ pub(super) struct HostView<'a> {
     pub ranks: Option<&'a [u32]>,
     /// The view's user smart folders with their memos (M5-1).
     pub mine: &'a [super::smart::Mine],
+    /// Groups whose memos have their own order (M5-2; none: every group
+    /// follows the view).
+    pub sorts: Option<&'a HashMap<Location, super::sort::Effective>>,
 }
 
 #[derive(Default)]
@@ -233,6 +236,9 @@ pub(super) struct Projection {
     pub(super) stale_pins: Vec<NodeKey>,
     /// The row of the selected group in `rows`.
     pub(super) selected_row: Option<usize>,
+    /// Rows before this one belong to the sections above the tree
+    /// (shortcuts, smart groups): their memos are not in their own group.
+    pub(super) sections_end: usize,
     /// Folders shown in the tree.
     pub(super) shown_folders: usize,
 }
@@ -341,6 +347,10 @@ impl<'a> Builder<'a> {
         if !(self.folder_view && self.app.catalog.folder_manual) {
             ids.sort_unstable_by_key(|&id| self.rank[id]);
         }
+        // The group's own order (M5-2).
+        if let Some(effective) = self.local.sorts.and_then(|m| m.get(&node)) {
+            self.app.revamp_apply_sort(effective, &mut ids);
+        }
         ids
     }
 
@@ -352,8 +362,17 @@ impl<'a> Builder<'a> {
     }
 
     /// A user smart folder's memos that the view shows: its filters, status
-    /// filter and search applied, in the view's order.
-    fn mine_shown(&self, ids: &[usize]) -> Vec<usize> {
+    /// filter and search applied, in the view's order or its own (M5-2).
+    fn mine_shown(&self, id: u64, ids: &[usize]) -> Vec<usize> {
+        let mut out = self.mine_filtered(ids);
+        let effective = self
+            .app
+            .revamp_effective_sort(super::sort::SortScope::Smart(id));
+        self.app.revamp_apply_sort(&effective, &mut out);
+        out
+    }
+
+    fn mine_filtered(&self, ids: &[usize]) -> Vec<usize> {
         let notes = &self.app.data.notes;
         super::smart::shown(
             ids,
@@ -817,7 +836,7 @@ impl<'a> Builder<'a> {
             return;
         }
         for m in mine {
-            let shown = m.ids.as_ref().map(|ids| self.mine_shown(ids));
+            let shown = m.ids.as_ref().map(|ids| self.mine_shown(m.id, ids));
             self.p.rows.push(Row::Mine(
                 m.id,
                 MineCount {
@@ -847,6 +866,7 @@ impl<'a> Builder<'a> {
             vec![Vec::new(); Smart::ALL.len()]
         };
         self.sections(&smart);
+        self.p.sections_end = self.p.rows.len();
         if self.folder_view {
             if self.local.dragging_folder {
                 self.p.rows.push(Row::RootDrop);
@@ -925,7 +945,7 @@ impl<'a> Builder<'a> {
                         .iter()
                         .find(|m| m.id == id)
                         .and_then(|m| m.ids.as_ref())
-                        .map(|ids| self.mine_shown(ids));
+                        .map(|ids| self.mine_shown(id, ids));
                     match ids {
                         Some(ids) if !ids.is_empty() => self.push_memos(true, &ids, 0, None),
                         Some(_) => {
@@ -1091,6 +1111,11 @@ pub(super) struct ViewState {
     /// The smart folder editor and the smart folder waiting to be deleted.
     pub(super) mine_editor: Option<super::smart::Editor>,
     pub(super) mine_delete: Option<u64>,
+    /// The sort dialog of a group (M5-2).
+    pub(super) sort_dialog: Option<super::sort::SortDialog>,
+    /// While the list pane draws a group ordered by hand: that group (its
+    /// rows take drops before and after them).
+    pub(super) arranging: Option<super::sort::SortScope>,
     #[cfg(test)]
     pub(super) hidden_button: Option<egui::Rect>,
     /// Projections built so far (benchmarks).
@@ -1106,6 +1131,13 @@ impl ViewState {
     /// Hidden folders as the last projection counted them.
     pub(super) fn cached_hidden_count(&self) -> Option<usize> {
         self.projection.as_ref().map(|(_, p)| p.hidden_count)
+    }
+
+    /// The memos the view shows now, in their order.
+    pub(super) fn shown_order(&self) -> &[usize] {
+        self.projection
+            .as_ref()
+            .map_or(&[], |(_, p)| p.order.as_slice())
     }
 }
 
@@ -1145,6 +1177,8 @@ impl Default for ViewState {
             mine_cache: Default::default(),
             mine_editor: None,
             mine_delete: None,
+            sort_dialog: None,
+            arranging: None,
             #[cfg(test)]
             hidden_button: None,
             #[cfg(test)]
@@ -1277,24 +1311,28 @@ impl App {
         });
         // What the user smart folders worked out now read besides the index.
         let mine_reads = self.revamp_mine_reads(tab, &nav, scope);
+        // Groups with their own memo order and what their keys read (M5-2).
+        let sorts = self.revamp_sorts(tab);
+        let sort_reads = self.revamp_sort_reads(&sorts, scope);
         // Titles are not in the index: searching and name order follow them
         // here. Hashed again only when a memo was borrowed for writing (the
         // preview's editor does so every frame without changing titles).
-        let titles = (!query.is_empty() || nav.sort == 2 || mine_reads.titles).then(|| {
-            let revision = (self.data.notes.revision(), self.data.notes.len());
-            match state.titles {
-                Some((at, hash)) if at == revision => hash,
-                _ => {
-                    let mut h = std::collections::hash_map::DefaultHasher::new();
-                    for note in self.data.notes.iter() {
-                        std::hash::Hash::hash(&note.title, &mut h);
+        let titles = (!query.is_empty() || nav.sort == 2 || mine_reads.titles || sort_reads.0)
+            .then(|| {
+                let revision = (self.data.notes.revision(), self.data.notes.len());
+                match state.titles {
+                    Some((at, hash)) if at == revision => hash,
+                    _ => {
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        for note in self.data.notes.iter() {
+                            std::hash::Hash::hash(&note.title, &mut h);
+                        }
+                        let hash = std::hash::Hasher::finish(&h);
+                        state.titles = Some((revision, hash));
+                        hash
                     }
-                    let hash = std::hash::Hasher::finish(&h);
-                    state.titles = Some((revision, hash));
-                    hash
                 }
-            }
-        });
+            });
         // Importance and schedules matter only to smart groups, the
         // schedule and importance filters and the schedule order.
         let schedules = ((nav.smart && !nav.fold_smart)
@@ -1302,7 +1340,8 @@ impl App {
             || nav.schedule != 0
             || nav.starred
             || nav.sort == 3
-            || mine_reads.schedules)
+            || mine_reads.schedules
+            || sort_reads.1)
             .then(|| {
                 let revision = (self.data.notes.revision(), self.data.notes.len());
                 match state.schedules {
@@ -1381,6 +1420,11 @@ impl App {
                 state.options[tab].key(),
                 self.catalog.nav.revision,
                 mine.iter().map(|m| (m.id, m.key)).collect::<Vec<_>>(),
+                (
+                    self.catalog.m5.revision,
+                    self.catalog.order_revision,
+                    sorts.len(),
+                ),
             ),
             // Ordered set: an unchanged set has the same key.
             &self.catalog.hidden_folders,
@@ -1432,6 +1476,7 @@ impl App {
                     open: &open,
                     ranks: Some(&ranks),
                     mine: &mine,
+                    sorts: Some(&sorts),
                 };
                 let projection = Rc::new(Projection::build(
                     self,
@@ -1629,6 +1674,8 @@ impl App {
     }
 
     /// A scrolled list of rows; `scroll`: the row to bring into view.
+    /// Memo rows from `own` on are in their own group (before it: the
+    /// sections' shortcuts and smart groups).
     pub(super) fn revamp_tree(
         &mut self,
         ui: &mut egui::Ui,
@@ -1636,6 +1683,7 @@ impl App {
         id: &str,
         rows: &[Row],
         scroll: Option<usize>,
+        own: usize,
     ) {
         let look = self.catalog.revamp.look.clone();
         let row_height = look.row;
@@ -1659,7 +1707,7 @@ impl App {
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
                             ui.set_height(row_height);
-                            self.revamp_row(ui, *row, row_height)
+                            self.revamp_row(ui, *row, row_height, first + at >= own)
                         },
                     );
                     if look.view.dividers
@@ -1686,20 +1734,26 @@ impl App {
         (depth as f32 * self.catalog.revamp.look.indent).min(ui.available_width() * 0.5)
     }
 
-    fn revamp_row(&mut self, ui: &mut egui::Ui, row: Row, height: f32) {
+    fn revamp_row(&mut self, ui: &mut egui::Ui, row: Row, height: f32, own: bool) {
         let tab = self.catalog.tab.min(1);
         match row {
             Row::Branch(Location::Project(branch), depth, stats) => {
                 self.project_tree_branch(ui, branch, depth, stats);
             }
             Row::Memo(id, depth, pinned) if tab == PROJECT_TAB => {
-                ui.horizontal(|ui| {
-                    ui.add_space(self.revamp_indent(ui, depth));
-                    if pinned {
-                        self.revamp_pin_mark(ui);
-                    }
-                    self.project_tree_memo(ui, id, 0);
-                });
+                let rect = ui
+                    .horizontal(|ui| {
+                        ui.add_space(self.revamp_indent(ui, depth));
+                        if pinned {
+                            self.revamp_pin_mark(ui);
+                        }
+                        self.project_tree_memo(ui, id, 0);
+                    })
+                    .response
+                    .rect;
+                if let Some(scope) = self.revamp_row_arrange(id, own) {
+                    self.revamp_arrange_drop(ui, rect, scope, id);
+                }
             }
             Row::Branch(Location::Folder(Some(id)), depth, stats) => {
                 if !self.catalog.folders[id].deleted {
@@ -1785,15 +1839,22 @@ impl App {
                 }
             }
             Row::Memo(id, depth, pinned) => {
-                ui.push_id(("memo", id), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add_space(self.revamp_indent(ui, depth));
-                        if pinned {
-                            self.revamp_pin_mark(ui);
-                        }
-                        self.catalog_folder_note(ui, id);
-                    });
-                });
+                let rect = ui
+                    .push_id(("memo", id), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add_space(self.revamp_indent(ui, depth));
+                            if pinned {
+                                self.revamp_pin_mark(ui);
+                            }
+                            self.catalog_folder_note(ui, id);
+                        })
+                        .response
+                        .rect
+                    })
+                    .inner;
+                if let Some(scope) = self.revamp_row_arrange(id, own) {
+                    self.revamp_arrange_drop(ui, rect, scope, id);
+                }
             }
             Row::Empty(depth, why) => {
                 ui.horizontal(|ui| {
@@ -1947,6 +2008,7 @@ mod tests {
                 open: &[],
                 ranks: None,
                 mine: &[],
+                sorts: None,
             },
             &BTreeSet::from([f]),
             today(),

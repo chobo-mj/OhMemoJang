@@ -68,6 +68,14 @@ pub(super) struct MineCache {
 }
 
 impl MineCache {
+    /// The last result of a smart folder in a view (empty: none).
+    pub(super) fn result(&self, tab: usize, id: u64) -> Vec<usize> {
+        self.entries
+            .get(&(tab, id))
+            .and_then(|(_, ids)| ids.as_ref())
+            .map_or_else(Vec::new, |ids| ids.to_vec())
+    }
+
     /// The epoch of memo contents for attachment conditions: moves on when
     /// memos changed, at most once a second (the editor borrows memos for
     /// writing every frame; reading every body each frame is not done).
@@ -378,6 +386,7 @@ impl App {
         let store = &mut self.catalog.m5;
         match act {
             MineAct::Edit => self.revamp_edit_mine(id),
+            MineAct::Sort => self.revamp_open_sort(super::sort::SortScope::Smart(id)),
             MineAct::Duplicate => match store.duplicate_smart(id) {
                 Some(_) => {
                     self.toast = "스마트 폴더를 복제했습니다".into();
@@ -650,6 +659,8 @@ impl App {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum MineAct {
     Edit,
+    /// Its memo order (M5-2).
+    Sort,
     Duplicate,
     Favorite,
     Up,
@@ -663,6 +674,7 @@ pub(super) fn mine_menu(ui: &mut egui::Ui, favorite: bool, editable: bool) -> Op
     ui.add_enabled_ui(editable, |ui| {
         for (a, icon, label) in [
             (MineAct::Edit, Icon::Edit, "조건 편집"),
+            (MineAct::Sort, Icon::Sort, "메모 정렬…"),
             (MineAct::Duplicate, Icon::Copy, "복제"),
             (
                 MineAct::Favorite,
@@ -687,10 +699,10 @@ pub(super) fn mine_menu(ui: &mut egui::Ui, favorite: bool, editable: bool) -> Op
 }
 
 /// Folders, projects and project folders the editor offers, by typed ID.
-struct Choices {
-    projects: Vec<(usize, String)>,
-    folders: Vec<(usize, String)>,
-    project_folders: Vec<(usize, String)>,
+pub(super) struct Choices {
+    pub(super) projects: Vec<(usize, String)>,
+    pub(super) folders: Vec<(usize, String)>,
+    pub(super) project_folders: Vec<(usize, String)>,
     /// Names of every folder / project / project folder, for references.
     folder_names: Vec<String>,
     project_names: Vec<String>,
@@ -698,7 +710,7 @@ struct Choices {
 }
 
 impl Choices {
-    fn of(app: &App) -> Self {
+    pub(super) fn of(app: &App) -> Self {
         let folders = &app.catalog.folders;
         let path = |mut f: usize| {
             let mut parts = vec![folders[f].title.clone()];
@@ -768,21 +780,21 @@ impl Choices {
         }
     }
 
-    fn folder(&self, f: usize) -> String {
+    pub(super) fn folder(&self, f: usize) -> String {
         self.folder_names
             .get(f)
             .cloned()
             .unwrap_or_else(|| format!("폴더 #{f}"))
     }
 
-    fn project(&self, p: usize) -> String {
+    pub(super) fn project(&self, p: usize) -> String {
         self.project_names
             .get(p)
             .cloned()
             .unwrap_or_else(|| format!("프로젝트 #{p}"))
     }
 
-    fn project_folder(&self, f: usize) -> String {
+    pub(super) fn project_folder(&self, f: usize) -> String {
         self.project_folder_names
             .get(f)
             .cloned()
@@ -820,6 +832,10 @@ pub(super) struct Editor {
     /// Typed day texts of range conditions, by condition (from, to).
     days: Vec<(String, String)>,
     focus: bool,
+    /// The fields offered (classification rules take fewer).
+    pub(super) allowed: fn(Field) -> bool,
+    /// The examples menu (smart folders).
+    pub(super) examples: bool,
 }
 
 impl Editor {
@@ -833,6 +849,8 @@ impl Editor {
             preview: None,
             days,
             focus: true,
+            allowed: |_| true,
+            examples: true,
         }
     }
 
@@ -939,84 +957,8 @@ impl Editor {
                 });
                 ui.end_row();
             });
-        ui.separator();
+        changed |= self.conditions_ui(ui, choices, activity);
         let problems = self.draft.query.problems_with(activity);
-        let mut remove = None;
-        egui::ScrollArea::vertical()
-            .max_height(220.)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                for n in 0..self.draft.query.conditions.len() {
-                    ui.push_id(("condition", n), |ui| {
-                        ui.horizontal(|ui| {
-                            changed |= self.field_ui(ui, n, activity);
-                            changed |= self.value_ui(ui, n, choices, activity);
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if icons::icon_button(ui, Icon::Minus, "이 조건 빼기").clicked()
-                                    {
-                                        remove = Some(n);
-                                    }
-                                },
-                            );
-                        });
-                        for p in problems.iter().filter(|p| p.condition() == Some(n)) {
-                            ui.colored_label(ui.visuals().error_fg_color, p.message());
-                        }
-                    });
-                }
-            });
-        if let Some(n) = remove {
-            self.draft.query.conditions.remove(n);
-            self.days.remove(n);
-            changed = true;
-        }
-        ui.horizontal(|ui| {
-            let full = self.draft.query.conditions.len() >= query::MAX_CONDITIONS;
-            ui.add_enabled_ui(!full, |ui| {
-                ui.menu_button("＋ 조건 추가", |ui| {
-                    for field in Field::ALL {
-                        if field.activity() && !activity {
-                            continue;
-                        }
-                        if ui.button(field.title()).clicked() {
-                            let c = field.condition();
-                            self.days.push(range_texts(&c));
-                            self.draft.query.conditions.push(c);
-                            changed = true;
-                            ui.close_menu();
-                        }
-                    }
-                })
-                .response
-                .on_disabled_hover_text("조건은 8개까지입니다");
-            });
-            ui.menu_button("예시에서 가져오기", |ui| {
-                for (name, query) in examples(activity) {
-                    if ui.button(name).clicked() {
-                        self.draft.name = name.to_string();
-                        self.days = query.conditions.iter().map(range_texts).collect();
-                        self.draft.query = query;
-                        changed = true;
-                        ui.close_menu();
-                    }
-                }
-            });
-            if !self.draft.query.conditions.is_empty()
-                && icons::icon_button(ui, Icon::Restore2, "조건 모두 지우기").clicked()
-            {
-                self.draft.query.conditions.clear();
-                self.days.clear();
-                changed = true;
-            }
-        });
-        for p in problems.iter().filter(|p| p.condition().is_none()) {
-            ui.colored_label(ui.visuals().error_fg_color, p.message());
-        }
-        if let Some(why) = self.draft.query.contradiction() {
-            ui::hint(ui, why);
-        }
         ui.separator();
         match &self.preview {
             Some((generation, count, titles)) if *generation == self.generation => match count {
@@ -1066,6 +1008,99 @@ impl Editor {
         done
     }
 
+    /// The query's conditions: their rows with problems, adding (the fields
+    /// `allowed`), examples, clearing, and the contradiction notice.
+    /// Returns whether the query changed.
+    pub(super) fn conditions_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        choices: &Choices,
+        activity: bool,
+    ) -> bool {
+        let mut changed = false;
+        ui.separator();
+        let problems = self.draft.query.problems_with(activity);
+        let mut remove = None;
+        egui::ScrollArea::vertical()
+            .max_height(220.)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for n in 0..self.draft.query.conditions.len() {
+                    ui.push_id(("condition", n), |ui| {
+                        ui.horizontal(|ui| {
+                            changed |= self.field_ui(ui, n, activity);
+                            changed |= self.value_ui(ui, n, choices, activity);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if icons::icon_button(ui, Icon::Minus, "이 조건 빼기").clicked()
+                                    {
+                                        remove = Some(n);
+                                    }
+                                },
+                            );
+                        });
+                        for p in problems.iter().filter(|p| p.condition() == Some(n)) {
+                            ui.colored_label(ui.visuals().error_fg_color, p.message());
+                        }
+                    });
+                }
+            });
+        if let Some(n) = remove {
+            self.draft.query.conditions.remove(n);
+            self.days.remove(n);
+            changed = true;
+        }
+        ui.horizontal(|ui| {
+            let full = self.draft.query.conditions.len() >= query::MAX_CONDITIONS;
+            ui.add_enabled_ui(!full, |ui| {
+                ui.menu_button("＋ 조건 추가", |ui| {
+                    for field in Field::ALL {
+                        if (field.activity() && !activity) || !(self.allowed)(field) {
+                            continue;
+                        }
+                        if ui.button(field.title()).clicked() {
+                            let c = field.condition();
+                            self.days.push(range_texts(&c));
+                            self.draft.query.conditions.push(c);
+                            changed = true;
+                            ui.close_menu();
+                        }
+                    }
+                })
+                .response
+                .on_disabled_hover_text("조건은 8개까지입니다");
+            });
+            if self.examples {
+                ui.menu_button("예시에서 가져오기", |ui| {
+                    for (name, query) in examples(activity) {
+                        if ui.button(name).clicked() {
+                            self.draft.name = name.to_string();
+                            self.days = query.conditions.iter().map(range_texts).collect();
+                            self.draft.query = query;
+                            changed = true;
+                            ui.close_menu();
+                        }
+                    }
+                });
+            }
+            if !self.draft.query.conditions.is_empty()
+                && icons::icon_button(ui, Icon::Restore2, "조건 모두 지우기").clicked()
+            {
+                self.draft.query.conditions.clear();
+                self.days.clear();
+                changed = true;
+            }
+        });
+        for p in problems.iter().filter(|p| p.condition().is_none()) {
+            ui.colored_label(ui.visuals().error_fg_color, p.message());
+        }
+        if let Some(why) = self.draft.query.contradiction() {
+            ui::hint(ui, why);
+        }
+        changed
+    }
+
     /// The field of condition `n`; changing it starts a new condition.
     fn field_ui(&mut self, ui: &mut egui::Ui, n: usize, activity: bool) -> bool {
         let current = self.draft.query.conditions[n].field();
@@ -1075,7 +1110,9 @@ impl Editor {
             .selected_text(current.title())
             .show_ui(ui, |ui| {
                 for field in Field::ALL {
-                    if field.activity() && !activity && field != current {
+                    if ((field.activity() && !activity) || !(self.allowed)(field))
+                        && field != current
+                    {
                         continue;
                     }
                     ui.selectable_value(&mut chosen, field, field.title());

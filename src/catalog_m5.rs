@@ -6,6 +6,7 @@
 //! untouched and M5 changes are refused meanwhile (`read_only`). IDs only
 //! grow and are never reused. Nothing here changes memos or their places.
 use super::query::{Condition, QueryDef};
+use super::sort::{SortPolicy, SortScope, MANUAL_LIMIT, MANUAL_TOTAL};
 use super::style::Rgb;
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -78,6 +79,13 @@ struct Rec {
     schema: u32,
     next_smart_id: u64,
     smart_folders: Vec<serde_json::Value>,
+    /// `[scope, policy]` pairs (M5-2); groups without one follow the view.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sort_policies: Vec<serde_json::Value>,
+    /// `[scope, memo IDs]` hand-made orders of projects, project folders and
+    /// smart folders (general folders keep theirs in the folder order record).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    manual_orders: Vec<serde_json::Value>,
     #[serde(flatten)]
     other: Map,
 }
@@ -89,6 +97,12 @@ pub(crate) struct M5Store {
     /// Smart folders this version could not read, written back as they are.
     raw_smart: Vec<serde_json::Value>,
     next_smart: u64,
+    /// Memo orders by group (M5-2): settings other than the view's, and
+    /// hand-made orders.
+    pub(super) sort: BTreeMap<SortScope, SortPolicy>,
+    pub(super) orders: BTreeMap<SortScope, Vec<usize>>,
+    raw_sort: Vec<serde_json::Value>,
+    raw_orders: Vec<serde_json::Value>,
     /// Fields of the section this version does not know.
     other: Map,
     /// A section of a later schema, or not an object: kept as it was.
@@ -120,6 +134,26 @@ impl M5Store {
         }
         let highest = store.smart.iter().map(|d| d.id + 1).max().unwrap_or(1);
         store.next_smart = rec.next_smart_id.max(highest).max(1);
+        for item in rec.sort_policies {
+            match serde_json::from_value::<(SortScope, SortPolicy)>(item.clone()) {
+                Ok((scope, policy)) if policy != SortPolicy::View && policy.valid() => {
+                    store.sort.insert(scope, policy);
+                }
+                Ok(_) => {}
+                Err(_) => store.raw_sort.push(item),
+            }
+        }
+        for item in rec.manual_orders {
+            match serde_json::from_value::<(SortScope, Vec<usize>)>(item.clone()) {
+                Ok((scope, mut ids)) => {
+                    let mut seen = BTreeSet::new();
+                    ids.retain(|id| seen.insert(*id));
+                    ids.truncate(MANUAL_LIMIT);
+                    store.orders.insert(scope, ids);
+                }
+                Err(_) => store.raw_orders.push(item),
+            }
+        }
         store.other = rec.other;
         store
     }
@@ -139,10 +173,29 @@ impl M5Store {
             .filter_map(|d| serde_json::to_value(d).ok())
             .collect();
         list.extend(self.raw_smart.iter().cloned());
+        let pairs = |items: Vec<serde_json::Value>, raw: &[serde_json::Value]| {
+            let mut items = items;
+            items.extend(raw.iter().cloned());
+            items
+        };
         let rec = Rec {
             schema: SCHEMA,
             next_smart_id: self.next_smart,
             smart_folders: list,
+            sort_policies: pairs(
+                self.sort
+                    .iter()
+                    .filter_map(|entry| serde_json::to_value(entry).ok())
+                    .collect(),
+                &self.raw_sort,
+            ),
+            manual_orders: pairs(
+                self.orders
+                    .iter()
+                    .filter_map(|entry| serde_json::to_value(entry).ok())
+                    .collect(),
+                &self.raw_orders,
+            ),
             other: self.other.clone(),
         };
         if let Ok(value) = serde_json::to_value(rec) {
@@ -155,6 +208,10 @@ impl M5Store {
             && self.smart.is_empty()
             && self.raw_smart.is_empty()
             && self.next_smart <= 1
+            && self.sort.is_empty()
+            && self.orders.is_empty()
+            && self.raw_sort.is_empty()
+            && self.raw_orders.is_empty()
             && self.other.is_empty()
     }
 
@@ -214,8 +271,46 @@ impl M5Store {
             return None;
         }
         let at = self.smart.iter().position(|d| d.id == id)?;
+        // Its order goes with it.
+        self.sort.remove(&SortScope::Smart(id));
+        self.orders.remove(&SortScope::Smart(id));
         self.bump();
         Some(self.smart.remove(at))
+    }
+
+    /// How a group orders its memos (`View` when it has no setting).
+    pub(super) fn policy(&self, scope: SortScope) -> SortPolicy {
+        self.sort.get(&scope).cloned().unwrap_or_default()
+    }
+
+    pub(super) fn set_policy(&mut self, scope: SortScope, policy: SortPolicy) -> bool {
+        if self.read_only() || !policy.valid() {
+            return false;
+        }
+        if policy == SortPolicy::View {
+            self.sort.remove(&scope);
+        } else {
+            self.sort.insert(scope, policy);
+        }
+        self.bump();
+        true
+    }
+
+    /// Keep a hand-made order. Refused beyond the limits (automatic orders
+    /// have none).
+    pub(super) fn set_order(&mut self, scope: SortScope, ids: Vec<usize>) -> bool {
+        let others: usize = self
+            .orders
+            .iter()
+            .filter(|(s, _)| **s != scope)
+            .map(|(_, v)| v.len())
+            .sum();
+        if self.read_only() || ids.len() > MANUAL_LIMIT || others + ids.len() > MANUAL_TOTAL {
+            return false;
+        }
+        self.orders.insert(scope, ids);
+        self.bump();
+        true
     }
 
     /// A copy right after it, named "… 사본".
@@ -271,6 +366,20 @@ impl M5Store {
     /// source name the target.
     pub(super) fn merge_project(&mut self, source: usize, target: usize) {
         let mut changed = false;
+        // The target keeps its own order; it takes the source's when it has
+        // none.
+        if let Some(policy) = self.sort.remove(&SortScope::Project(source)) {
+            self.sort
+                .entry(SortScope::Project(target))
+                .or_insert(policy);
+            changed = true;
+        }
+        if let Some(order) = self.orders.remove(&SortScope::Project(source)) {
+            self.orders
+                .entry(SortScope::Project(target))
+                .or_insert(order);
+            changed = true;
+        }
         for def in &mut self.smart {
             for c in &mut def.query.conditions {
                 if let Condition::Project {

@@ -13,6 +13,10 @@ pub(crate) enum OrderScope {
 pub(super) enum DropTarget {
     Project(ProjectLocation),
     Order(OrderScope, usize, bool),
+    /// Before (`false`) or after a memo of a group ordered by hand (M5-2):
+    /// projects, project folders and smart folders.
+    #[cfg(feature = "catalog-revamp")]
+    Arrange(super::sort::SortScope, usize, bool),
 }
 
 pub(super) enum Edit {
@@ -31,6 +35,10 @@ pub(super) enum Edit {
     /// A confirmed folder deletion (M4.5 R01).
     #[cfg(feature = "catalog-revamp")]
     FolderDelete(Box<FolderDeletion>),
+    /// A hand-made order of a project, project folder or smart folder
+    /// (M5-2): the record before (none: there was none) and after.
+    #[cfg(feature = "catalog-revamp")]
+    Arrange(super::sort::SortScope, Option<Vec<usize>>, Vec<usize>),
 }
 
 /// What a folder deletion changed, to take it back.
@@ -542,6 +550,29 @@ impl App {
             #[cfg(feature = "catalog-revamp")]
             Edit::FolderVisibility(changes, structure) => {
                 return self.revamp_apply_visibility(changes, *structure, forward);
+            }
+            #[cfg(feature = "catalog-revamp")]
+            Edit::Arrange(scope, old, new) => {
+                let (from, to) = if forward {
+                    (old.as_deref(), Some(new.as_slice()))
+                } else {
+                    (Some(new.as_slice()), old.as_deref())
+                };
+                if self.catalog.m5.orders.get(scope).map(Vec::as_slice) != from {
+                    return false;
+                }
+                let done = match to {
+                    Some(ids) => self.catalog.m5.set_order(*scope, ids.to_vec()),
+                    None => {
+                        self.catalog.m5.orders.remove(scope);
+                        self.catalog.m5.revision = self.catalog.m5.revision.wrapping_add(1);
+                        true
+                    }
+                };
+                if !done {
+                    return false;
+                }
+                (0, "메모 순서 변경")
             }
             #[cfg(feature = "catalog-revamp")]
             Edit::FolderDelete(deletion) => {

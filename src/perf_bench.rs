@@ -510,6 +510,37 @@ fn m5_smart_folder_frame_costs() {
     }
 }
 
+/// M5-2: every group ordering its own memos by four keys (expanded
+/// 20,000 memos), warm and with a filter changed every frame (a rebuild
+/// with every group sorted).
+#[cfg(feature = "catalog-revamp")]
+#[test]
+#[ignore]
+fn m5_sort_frame_costs() {
+    use crate::catalog::{FOLDER_TAB, PROJECT_TAB};
+    for (tab, name) in [(FOLDER_TAB, "folders"), (PROJECT_TAB, "projects")] {
+        let mut app = expanded_app();
+        app.catalog.tab = tab;
+        app.bench_sorts();
+        frames(
+            &format!("m5-2 expanded {name} 20000 every group sorted by 4 keys"),
+            &mut app,
+            40,
+            |a, ui| a.catalog_ui(ui),
+        );
+        frames_with(
+            &format!("m5-2 expanded {name} 20000 sorted groups, 중요 filter changed every frame"),
+            &mut app,
+            40,
+            |a, i| {
+                a.bench_starred(i % 2 == 0);
+                Vec::new()
+            },
+            |a, ui| a.catalog_ui(ui),
+        );
+    }
+}
+
 #[test]
 #[ignore]
 fn page_frame_costs() {

@@ -44,6 +44,9 @@ mod revamp;
 #[cfg(feature = "catalog-revamp")]
 #[path = "catalog_smart.rs"]
 mod smart;
+#[cfg(feature = "catalog-revamp")]
+#[path = "catalog_sort.rs"]
+mod sort;
 #[path = "catalog_style.rs"]
 pub(crate) mod style;
 #[cfg(feature = "catalog-revamp")]
@@ -1990,7 +1993,8 @@ impl App {
             || self.catalog.revamp.note_dialog.is_some()
             || self.catalog.revamp.delete_dialog.is_some()
             || self.catalog.revamp.mine_editor.is_some()
-            || self.catalog.revamp.mine_delete.is_some();
+            || self.catalog.revamp.mine_delete.is_some()
+            || self.catalog.revamp.sort_dialog.is_some();
         #[cfg(not(feature = "catalog-revamp"))]
         false
     }
@@ -2126,7 +2130,17 @@ impl App {
         if matches!(self.catalog.dragging, Some((FolderDrag::Notes(_), _)))
             && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| rect.contains(p)))
         {
-            if let DropTarget::Order(_, _, after) = target {
+            #[cfg(feature = "catalog-revamp")]
+            let line = match target {
+                DropTarget::Order(_, _, after) | DropTarget::Arrange(_, _, after) => Some(after),
+                DropTarget::Project(_) => None,
+            };
+            #[cfg(not(feature = "catalog-revamp"))]
+            let line = match target {
+                DropTarget::Order(_, _, after) => Some(after),
+                DropTarget::Project(_) => None,
+            };
+            if let Some(after) = line {
                 let y = if after { rect.bottom() } else { rect.top() };
                 ui.painter()
                     .hline(rect.x_range(), y, Stroke::new(2_f32, ui::accent(ui)));
@@ -3067,6 +3081,10 @@ impl App {
                                     }
                                     DropTarget::Order(scope, id, after) => {
                                         self.catalog_reorder(scope, id, after, notes)
+                                    }
+                                    #[cfg(feature = "catalog-revamp")]
+                                    DropTarget::Arrange(scope, id, after) => {
+                                        self.revamp_arrange(scope, id, after, notes)
                                     }
                                 }
                                 continue;

@@ -255,6 +255,8 @@ pub(super) enum NavAct {
     Dates,
     /// Make a user smart folder (M5-1).
     NewMine,
+    /// Open the sort dialog of a group (M5-2).
+    GroupOrder(super::sort::SortScope),
     SearchScope(u8),
     Builtin(usize),
     Preset(usize),
@@ -1260,6 +1262,17 @@ impl App {
                         act = Some(Act::Nav(NavAct::GroupSort(k as u8)));
                     }
                 }
+                // The selected group's own memo order (M5-2).
+                if let Some((scope, policy)) = self.revamp_scope_sort() {
+                    ui.separator();
+                    let own = policy != super::sort::SortPolicy::View;
+                    if icons::menu_item(ui, Icon::Sort, "이 그룹만 정렬…", Some(own))
+                        .on_hover_text(format!("지금: {}", policy.summary()))
+                        .clicked()
+                    {
+                        act = Some(Act::Nav(NavAct::GroupOrder(scope)));
+                    }
+                }
             }
             Tool::Filter => {
                 let menu = |ui: &mut egui::Ui,
@@ -1559,6 +1572,7 @@ impl App {
                 }
             }
             NavAct::NewMine => self.revamp_new_mine(),
+            NavAct::GroupOrder(scope) => self.revamp_open_sort(scope),
             NavAct::DeletePreset(at) => {
                 let name = self
                     .catalog

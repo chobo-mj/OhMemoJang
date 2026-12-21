@@ -185,6 +185,8 @@ pub(super) enum GroupAct {
     Duplicate,
     Below(bool),
     Status(ProjectStatus),
+    /// The group's memo order (M5-2).
+    Sort,
 }
 
 /// Where a path segment leads.
@@ -544,7 +546,12 @@ impl App {
                 ))
         );
         let peek = folded && self.catalog.selected.is_some();
-        let icons_width = 24. * (usize::from(real) + usize::from(peek)) as f32;
+        // The group's own memo order shows as a selected sort icon (M5-2).
+        let own_sort = self
+            .revamp_scope_sort()
+            .filter(|(_, p)| *p != super::sort::SortPolicy::View);
+        let icons_width =
+            24. * (usize::from(real) + usize::from(peek) + usize::from(own_sort.is_some())) as f32;
         let right = Rect::from_min_max(pos2(rect.right() - icons_width, rect.top()), rect.max);
         let mut tools = ui.new_child(
             egui::UiBuilder::new()
@@ -553,6 +560,21 @@ impl App {
         );
         tools.spacing_mut().item_spacing.x = 2.;
         let mut act = None;
+        if let Some((sort_scope, policy)) = own_sort {
+            if icons::toggle_icon(
+                &mut tools,
+                Icon::Sort,
+                &format!(
+                    "이 그룹의 메모 정렬: {} — 누르면 바꿉니다",
+                    policy.summary()
+                ),
+                true,
+            )
+            .clicked()
+            {
+                self.revamp_open_sort(sort_scope);
+            }
+        }
         if real {
             let Scope::Group(node) = scope else {
                 unreachable!()
@@ -703,7 +725,10 @@ impl App {
                     .position(|r| matches!(r, Row::Memo(m, ..) if *m == id)),
                 ScrollTo::Group => None,
             });
-            self.revamp_tree(&mut pane, rest, "list", &projection.list, at);
+            // A group ordered by hand takes drops between its list rows.
+            self.catalog.revamp.arranging = self.revamp_list_arrange();
+            self.revamp_tree(&mut pane, rest, "list", &projection.list, at, usize::MAX);
+            self.catalog.revamp.arranging = None;
         }
         if let Some(rect) = geo.preview {
             let mut memo = ui.new_child(
@@ -763,7 +788,14 @@ impl App {
             let (folders, inbox) = projection.rows.split_at(projection.inbox_start);
             let top = shelf(remaining, self.catalog.panes.folder_share);
             let at = find(folders, 0);
-            self.revamp_tree(&mut pane, top, "folders", folders, at);
+            self.revamp_tree(
+                &mut pane,
+                top,
+                "folders",
+                folders,
+                at,
+                projection.sections_end,
+            );
             let (border, r) = pane.allocate_exact_size(
                 Vec2::new(pane.available_width(), GAP),
                 Sense::click_and_drag(),
@@ -795,11 +827,18 @@ impl App {
             }
             let rest = (rect.bottom() - pane.cursor().min.y).max(0.);
             let at = find(inbox, projection.inbox_start);
-            self.revamp_tree(&mut pane, rest, "inbox", inbox, at);
+            self.revamp_tree(&mut pane, rest, "inbox", inbox, at, 0);
         } else {
             let at = find(&projection.rows, 0);
             let id = if folder_view { "folders" } else { "projects" };
-            self.revamp_tree(&mut pane, remaining, id, &projection.rows, at);
+            self.revamp_tree(
+                &mut pane,
+                remaining,
+                id,
+                &projection.rows,
+                at,
+                projection.sections_end,
+            );
         }
     }
 
@@ -1245,6 +1284,19 @@ impl App {
         {
             act = Some(GroupAct::CopyPath);
         }
+        if let Some(scope) = super::sort::SortScope::of_location(node) {
+            let policy = self.catalog.m5.policy(scope);
+            let own = policy != super::sort::SortPolicy::View;
+            if icons::menu_item(ui, Icon::Sort, "메모 정렬…", Some(own))
+                .on_hover_text(format!(
+                    "이 그룹만의 메모 순서 — 지금: {}",
+                    policy.summary()
+                ))
+                .clicked()
+            {
+                act = Some(GroupAct::Sort);
+            }
+        }
         if matches!(node, Location::Folder(Some(_)))
             && icons::menu_item(ui, Icon::FolderPlus, "폴더 구조 복제", None)
                 .on_hover_text(
@@ -1276,6 +1328,11 @@ impl App {
                 }
             }
             GroupAct::Note => self.revamp_open_note(key),
+            GroupAct::Sort => {
+                if let Some(scope) = super::sort::SortScope::of_location(node) {
+                    self.revamp_open_sort(scope);
+                }
+            }
             GroupAct::CopyPath => {
                 let path = self.revamp_path(node);
                 ctx.copy_text(path.clone());
@@ -1595,6 +1652,7 @@ impl App {
         }
         self.revamp_delete_dialog(ctx);
         self.revamp_mine_dialogs(ctx, index);
+        self.revamp_sort_dialog(ctx);
     }
 
     /// What a folder deletion takes: (folders below, memos of the folder,
@@ -2821,6 +2879,7 @@ pub(super) mod tests {
             open: &[],
             ranks: None,
             mine: &[],
+            sorts: None,
         };
         let detached = HostView {
             tab: PROJECT_TAB,
@@ -2834,6 +2893,7 @@ pub(super) mod tests {
             open: &[],
             ranks: None,
             mine: &[],
+            sorts: None,
         };
         assert_eq!(build(&app, &index, &main).order, [0]);
         assert_eq!(build(&app, &index, &detached).order, [3], "its own search");
