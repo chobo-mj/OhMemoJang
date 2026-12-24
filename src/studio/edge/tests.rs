@@ -259,12 +259,12 @@ fn session_roundtrip_uses_committed_order_after_move_cancel_and_restore() {
 fn pin_close_lock_and_disable_release_docked_windows() {
     let mut a = sample();
     a.data.notes[0].topmost = true;
-    a.studio.windows.get_mut(&0).unwrap().sticker();
     a.studio.windows.get_mut(&1).unwrap().open = false;
     a.data.notes[2].locked = true;
     a.update_edges(&egui::Context::default());
     assert!(a.studio.windows.values().all(|w| w.dock.is_none()));
     assert!(a.studio.windows[&0].open && a.data.notes[0].topmost);
+    assert_eq!(a.studio.windows[&0].mode, Mode::Sticker);
     let mut a = sample();
     a.desktop.edge.enabled = false;
     a.studio.windows.get_mut(&2).unwrap().last_pos = Some(Pos2::ZERO);
@@ -378,4 +378,206 @@ fn a_drag_release_can_change_monitors_but_a_corner_rolls_back() {
             assert!(screen.key(Side::Right).owns(dock));
         }
     }
+}
+
+#[test]
+fn hover_and_session_save_never_replace_the_original_fold_or_position() {
+    for (id, x, mode) in [(0, 85., Mode::Swatch), (1, 190., Mode::Title)] {
+        let mut app = sample();
+        let mut state = runtime();
+        let before = app.studio.windows[&id].session(id);
+        for t in [0., 0.15, 0.3] {
+            step(&mut app, &mut state, t, x, 0.);
+        }
+        let w = app.studio.windows.get_mut(&id).unwrap();
+        assert_eq!(w.mode, Mode::Sticker);
+        w.last_pos = Some(pos2(60., 24.));
+        assert!(w.session(id) == before);
+        let mut restored = Window::from_session(&w.session(id));
+        restored.leave_edge(true);
+        assert_eq!(restored.mode, mode);
+        assert_eq!(restored.place, Some(pos2(140., 220.)));
+        app.desktop.edge.enabled = false;
+        app.update_edges(&egui::Context::default());
+        let w = &app.studio.windows[&id];
+        assert_eq!(w.mode, mode);
+        assert!(!w.sticker_preferred);
+        assert_eq!(w.place, Some(pos2(140., 220.)));
+    }
+}
+
+#[test]
+fn explicit_pin_keeps_the_expanded_sticker_and_its_new_position() {
+    let mut app = sample();
+    let w = app.studio.windows.get_mut(&0).unwrap();
+    w.begin_preview();
+    w.last_pos = Some(pos2(60., 24.));
+    w.edge_busy = true;
+    w.leave_edge(false);
+    assert!(w.on_desktop() && !w.edge_busy);
+    assert_eq!(w.mode, Mode::Sticker);
+    assert_eq!(w.session(0).pos, Some([60., 24.]));
+    assert_eq!(w.session(0).mode, 3);
+    assert!(w.session(0).dock.is_none());
+}
+
+#[test]
+fn a_menu_survives_layout_refresh_and_editing_blocks_strip_input() {
+    let mut app = sample();
+    let mut state = runtime();
+    state.activate(display().key(Side::Top), 0.);
+    state.reveal.current = Some(2);
+    app.studio.windows.get_mut(&2).unwrap().menu = Some(Menu::new(MenuKind::More, Pos2::ZERO));
+    state.checked = Some(1.);
+    state.refresh(1., app.desktop.edge);
+    step(&mut app, &mut state, 1., 85., 0.);
+    assert_eq!(state.reveal.current, Some(2));
+    let w = app.studio.windows.get_mut(&2).unwrap();
+    w.menu = None;
+    w.edge_busy = true;
+    step(&mut app, &mut state, 2., 190., 0.);
+    assert!(state.lane.is_none() && state.strip_hwnd.is_none());
+    assert_eq!(state.reveal.current, Some(2));
+    app.studio.windows.get_mut(&2).unwrap().edge_busy = false;
+    step(&mut app, &mut state, 2.2, 190., 0.);
+    step(&mut app, &mut state, 2.4, 190., 0.);
+    assert_eq!(state.reveal.current, Some(2));
+    step(&mut app, &mut state, 2.41, 191., 0.);
+    assert_eq!(state.reveal.current, Some(1));
+}
+
+#[test]
+fn preview_or_settings_takes_down_an_already_active_strip() {
+    let mut app = sample();
+    let mut state = runtime();
+    step(&mut app, &mut state, 0., 85., 0.);
+    step(&mut app, &mut state, 0.15, 85., 0.);
+    assert!(state.reveal.pending.is_some());
+    state.main_blocked = true;
+    step(&mut app, &mut state, 0.4, 85., 0.);
+    assert!(state.lane.is_none() && state.reveal.pending.is_none());
+    state.main_blocked = false;
+    step(&mut app, &mut state, 0.7, 85., 0.);
+    assert!(state.lane.is_none());
+    step(&mut app, &mut state, 0.8, 85., 150.);
+    step(&mut app, &mut state, 0.9, 85., 0.);
+    assert!(state.lane.is_some());
+}
+
+#[test]
+fn main_context_menu_does_not_permanently_disable_wake() {
+    let mut app = sample();
+    let ctx = egui::Context::default();
+    let menu = egui::Id::new("main_context");
+    app.main_open = true;
+    app.settings = false;
+    let _ = ctx.run(Default::default(), |ctx| {
+        crate::float::open_at(ctx, menu, pos2(40., 40.), 200.);
+        crate::float::menu(ctx, menu, |ui| {
+            ui.label("menu");
+        });
+        crate::float::close(ctx, menu);
+        assert!(crate::float::shown_in(ctx));
+        app.main_window(ctx);
+        assert!(!app.studio.edge.main_blocked);
+        assert!(!crate::float::shown_in(ctx));
+    });
+}
+
+#[test]
+fn hidden_projects_and_closed_owners_leave_no_ghost_drag_or_dialog() {
+    let mut app = sample();
+    app.extra.search_mode = true;
+    app.extra.include_hidden = true;
+    app.extra.hidden_projects.insert(7);
+    for i in 0..3 {
+        app.data.notes[i].project = Some(7);
+    }
+    let today = daily_day(daily_now());
+    let mut picker = crate::extras::Picker::new(0, today, chrono::NaiveTime::default());
+    picker.owner = super::super::viewport(0);
+    app.extra.scope_owner = picker.owner;
+    app.extra.completion_scope = Some((0, today, false));
+    app.extra.picker = Some(picker);
+    app.studio.edge.reveal.current = Some(0);
+    app.studio.windows.get_mut(&0).unwrap().menu = Some(Menu::new(MenuKind::More, Pos2::ZERO));
+    app.update_edges(&egui::Context::default());
+    assert!(app
+        .studio
+        .windows
+        .values()
+        .all(|w| !w.open && w.dock.is_none() && w.menu.is_none()));
+    assert!(!app.edge_modal());
+    assert!(app.studio.edge.reveal.current.is_none());
+}
+
+#[test]
+fn moving_onto_a_visible_tab_works_even_with_one_pixel_drop_range() {
+    let mut app = sample();
+    app.desktop.edge.drop_px = 1;
+    let mut state = runtime();
+    let lane = display().key(Side::Top);
+    state.activate(lane.clone(), 0.);
+    state.drag = Some(TabDrag {
+        id: 2,
+        origin: pos2(310., 12.),
+        source: lane.clone(),
+        started: true,
+        owner: 1,
+    });
+    step(&mut app, &mut state, 1., 90., 12.);
+    assert_eq!(group(&app.studio.windows, &lane, None), [2, 0, 1]);
+    step(&mut app, &mut state, 1.3, 90., 12.);
+    assert!(state.reveal.current.is_none());
+}
+
+#[test]
+fn unplugged_monitor_appends_tabs_in_order_without_shuffling_existing_tabs() {
+    let mut app = sample();
+    let dest = display().key(Side::Top);
+    let mut source = dest.clone();
+    source.monitor = "removed".into();
+    commit(&mut app.studio.windows, 1, &source, 0);
+    commit(&mut app.studio.windows, 0, &source, 1);
+    recover_lanes(&mut app.studio.windows, &[display()], Some(999));
+    assert_eq!(group(&app.studio.windows, &dest, None), [2, 1, 0]);
+    assert!(app.studio.windows.values().all(|w| !w.on_desktop()));
+    let mut tiny = display();
+    tiny.work.max.x = 120.;
+    recover_lanes(&mut app.studio.windows, &[tiny], None);
+    assert!(app.studio.windows.values().all(Window::on_desktop));
+}
+
+#[test]
+fn switching_workspaces_invalidates_drag_and_delayed_actions() {
+    let mut app = sample();
+    app.studio.drag = Some(StickerDrag {
+        note: 2,
+        mode: Mode::Sticker,
+        shift: false,
+        origin: Pos2::ZERO,
+        always_restore: false,
+        started: 0.,
+        saw_down: true,
+        carry: None,
+    });
+    app.pending_date_drop = Some((2, daily_day(daily_now())));
+    app.completed_stickers.push(2);
+    app.drafts.push(2);
+    app.restore(&crate::storage::Saved::default());
+    assert!(app.studio.drag.is_none() && app.pending_date_drop.is_none());
+    assert!(app.completed_stickers.is_empty() && app.drafts.is_empty());
+}
+
+#[test]
+fn a_local_alarm_suppresses_wake_but_a_system_notification_does_not() {
+    let mut app = sample();
+    app.desktop.popup = true;
+    app.alarms.due.push(2);
+    let mut state = runtime();
+    step(&mut app, &mut state, 1., 101., 0.);
+    assert!(state.lane.is_none());
+    app.alarms.toasted.push(2);
+    step(&mut app, &mut state, 1.2, 102., 0.);
+    assert!(state.lane.is_some());
 }

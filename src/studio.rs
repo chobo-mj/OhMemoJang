@@ -28,6 +28,8 @@ pub enum Mode {
 }
 pub struct Window {
     dock: Option<edge::Dock>,
+    // A hover expands the view, without changing the saved fold state.
+    edge_preview: Option<(Mode, bool)>,
     edge_busy: bool,
     edge_placement: Option<Rect>,
     pub mode: Mode,
@@ -132,6 +134,7 @@ impl Window {
         Self {
             mode,
             dock: None,
+            edge_preview: None,
             edge_busy: false,
             edge_placement: None,
             sticker_preferred: mode == Mode::Sticker,
@@ -167,17 +170,23 @@ impl Window {
     }
     /// What is needed to reopen this window after a restart.
     pub fn session(&self, note: usize) -> crate::storage::SessionRec {
+        let (mode, preferred) = self
+            .edge_preview
+            .unwrap_or((self.mode, self.sticker_preferred));
+        let restore = self.dock.as_ref().and_then(|d| d.restore);
         crate::storage::SessionRec {
             note,
             dock: self.dock.clone().filter(|_| self.open),
-            mode: match self.mode {
+            mode: match mode {
                 Mode::Editor => 0,
                 Mode::Title => 1,
                 Mode::Swatch => 2,
                 Mode::Sticker => 3,
             },
-            sticker_preferred: self.sticker_preferred,
-            pos: self.last_pos.map(|p| [p.x, p.y]),
+            sticker_preferred: preferred,
+            pos: restore
+                .map(|[x, y]| [x as f32, y as f32])
+                .or_else(|| self.last_pos.map(|p| [p.x, p.y])),
             full_size: self.full_size.into(),
             sticker_size: self.sticker_size.into(),
             title_width: self.title_width,
@@ -356,8 +365,7 @@ impl Studio {
             w.reopening = true;
             w
         });
-        w.dock = None;
-        w.edge_placement = None;
+        w.leave_edge(true);
         if !w.open {
             w.reopening = true;
             w.applied = None;
@@ -1173,7 +1181,7 @@ impl App {
         if self.desktop.edge.enabled && w.mode == Mode::Sticker && !self.data.notes[i].topmost {
             if w.dock.is_some() {
                 if plain(&ui.button("가장자리에서 꺼내기")) {
-                    w.dock = None;
+                    w.leave_edge(false);
                     done = true;
                 }
             } else if plain(&ui.button("가장자리로 숨기기")) {
@@ -1624,7 +1632,9 @@ impl App {
         let Some(mut d) = self.studio.drag.take() else {
             return;
         };
-        if !self.studio.windows.get(&d.note).is_some_and(|w| w.open) {
+        if !self.studio.windows.get(&d.note).is_some_and(|w| w.open)
+            || self.data.notes.get(d.note).is_none_or(|n| n.deleted)
+        {
             return;
         }
         let now = ctx.input(|v| v.time);
@@ -1900,6 +1910,7 @@ impl App {
                 continue;
             }
             if w.dock.is_some() && !self.studio.edge.revealed(i) {
+                w.end_preview();
                 w.applied = None;
                 w.hwnd = None;
                 w.focus = false;
@@ -2020,11 +2031,18 @@ impl App {
                         !locked && mode != Mode::Swatch,
                     ));
                     w.applied = Some(key);
-                } else if let Some(target) = w.edge_placement.take() {
+                } else if let Some(target) = w.edge_placement {
                     // The native viewport can start at its parent's scale. Wait
                     // for creation commands before applying the destination DPI.
-                    if w.dock.is_some() && w.menu.is_none() && !crate::system::left_button_down() {
+                    if self.studio.drag.as_ref().is_some_and(|d| d.note == i) {
+                        w.edge_placement = None;
+                    } else if w.dock.is_some()
+                        && w.menu.is_none()
+                        && !w.edge_busy
+                        && !crate::system::left_button_down()
+                    {
                         edge::place_revealed(ctx, target);
+                        w.edge_placement = None;
                     }
                 } else if !maximized {
                     if let Some(rect) = ctx.input(|v| v.viewport().inner_rect) {
@@ -2069,7 +2087,7 @@ impl App {
                                 .studio
                                 .windows
                                 .iter()
-                                .filter(|(_, o)| o.open)
+                                .filter(|(_, o)| o.on_desktop())
                                 .filter_map(|(&n, o)| {
                                     let at = o.place.or(o.last_pos)?;
                                     let locked = self.data.notes.get(n).is_some_and(|n| n.locked);
@@ -2097,7 +2115,12 @@ impl App {
                         } else if w.center {
                             // New windows step down-right so they do not
                             // cover the ones already open.
-                            let open = self.studio.windows.values().filter(|o| o.open).count();
+                            let open = self
+                                .studio
+                                .windows
+                                .values()
+                                .filter(|o| o.on_desktop())
+                                .count();
                             area.center() - size * 0.5 + Vec2::splat(28. * (open % 8) as f32)
                         } else {
                             ctx.input(|v| v.viewport().outer_rect.map(|r| r.min))
@@ -2565,6 +2588,7 @@ impl App {
                         });
                     self.consume_body_project(i);
                     if mode == Mode::Sticker
+                        && (w.dock.is_none() || focused || w.edge_busy)
                         && self.data.notes[i].document.active == 0
                         && (!focused || self.data.notes[i].body.contains('\n'))
                     {
@@ -2640,8 +2664,7 @@ impl App {
             if w.dock.is_some()
                 && (self.data.notes[i].topmost || !w.open || w.mode != Mode::Sticker)
             {
-                w.dock = None;
-                w.edge_placement = None;
+                w.leave_edge(false);
                 root.request_repaint();
             }
             if self.active == i {
@@ -2736,6 +2759,8 @@ impl App {
             || w.focus
             || w.center
             || w.place.is_some()
+            || w.edge_placement.is_some()
+            || w.edge_busy
             || w.move_caret_to_body
             || w.swatch_drag.is_some()
             || w.calendar_bar

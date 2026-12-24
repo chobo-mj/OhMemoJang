@@ -16,7 +16,7 @@ const CORNER: f32 = 60.;
 const LEAVE: f64 = 0.48;
 const REVEAL: f64 = 0.095;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 enum Side {
     Left,
     Right,
@@ -59,6 +59,47 @@ pub struct Dock {
     #[serde(default)]
     pub(super) restore: Option<[i32; 2]>,
 }
+
+impl Window {
+    pub(super) fn on_desktop(&self) -> bool {
+        self.open && self.dock.is_none()
+    }
+
+    fn begin_preview(&mut self) {
+        self.edge_preview
+            .get_or_insert((self.mode, self.sticker_preferred));
+        self.sticker();
+    }
+
+    pub(super) fn end_preview(&mut self) {
+        if let Some((mode, preferred)) = self.edge_preview.take() {
+            self.mode = mode;
+            self.sticker_preferred = preferred;
+        }
+        if let Some([x, y]) = self.dock.as_ref().and_then(|d| d.restore) {
+            self.last_pos = Some(egui::pos2(x as f32, y as f32));
+        }
+    }
+
+    /// Disable/reopen restores the stored window. Pin, unfold, edit and
+    /// manual undock keep the user's current choice at the revealed position.
+    pub(super) fn leave_edge(&mut self, restore: bool) {
+        if self.dock.is_none() {
+            return;
+        }
+        if restore {
+            self.end_preview();
+            self.place = self.last_pos;
+            self.fit_place = true;
+            self.center = self.place.is_none();
+        }
+        self.dock = None;
+        self.edge_preview = None;
+        self.edge_busy = false;
+        self.edge_placement = None;
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Screen {
     id: String,
@@ -104,7 +145,7 @@ impl Screen {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 struct Lane {
     monitor: String,
     side: Side,
@@ -232,6 +273,50 @@ fn commit(windows: &mut BTreeMap<usize, Window>, id: usize, lane: &Lane, slot: u
     crate::storage::INPUT.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Keep existing tabs first, then each displaced lane in its original order.
+/// Never leave a memo in a lane with no usable pixel between the corners.
+fn recover_lanes(
+    windows: &mut BTreeMap<usize, Window>,
+    screens: &[Screen],
+    preferred: Option<usize>,
+) {
+    let mut moved = BTreeMap::<Lane, Vec<_>>::new();
+    for (&id, w) in windows.iter_mut() {
+        let Some(d) = &w.dock else { continue };
+        let usable = |s: &Screen| d.side.axis(s.work.max) - d.side.axis(s.work.min) > 2. * CORNER;
+        if screens.iter().any(|s| s.id == d.monitor && usable(s)) {
+            continue;
+        }
+        if let Some(s) = preferred
+            .and_then(|i| screens.get(i))
+            .filter(|s| usable(s))
+            .or_else(|| screens.iter().find(|s| usable(s)))
+        {
+            moved
+                .entry(s.key(d.side))
+                .or_default()
+                .push((d.monitor.clone(), d.order, id));
+        } else {
+            w.leave_edge(true);
+        }
+    }
+    for (lane, mut incoming) in moved {
+        incoming.sort_unstable();
+        let existing = group(windows, &lane, None);
+        for (order, id) in existing
+            .into_iter()
+            .chain(incoming.into_iter().map(|(_, _, i)| i))
+            .enumerate()
+        {
+            if let Some(d) = windows.get_mut(&id).and_then(|w| w.dock.as_mut()) {
+                d.monitor.clone_from(&lane.monitor);
+                d.order = order;
+            }
+        }
+        crate::storage::INPUT.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 #[derive(Default)]
 struct Reveal {
     pending: Option<(usize, f64)>,
@@ -294,6 +379,12 @@ pub(crate) struct Runtime {
     last_layout: Option<Settings>,
 }
 impl Runtime {
+    pub(crate) fn block_main_input(&mut self, ctx: &egui::Context, settings: bool) {
+        self.main_blocked |= (settings && ctx.input(|i| i.pointer.hover_pos().is_some()))
+            || ctx.memory(|m| m.any_popup_open())
+            || crate::float::shown_in(ctx)
+            || ctx.input(|v| v.pointer.any_pressed());
+    }
     pub(super) fn revealed(&self, id: usize) -> bool {
         self.reveal.current == Some(id)
     }
@@ -306,23 +397,32 @@ impl Runtime {
         }
         self.touched = now;
     }
-    fn dismiss(&mut self) {
+    fn suspend(&mut self) {
         self.lane = None;
         self.drag = None;
         self.strip_hwnd = None;
+        self.reveal.pending = None;
+    }
+    fn dismiss(&mut self) {
+        self.suspend();
         self.reveal = Reveal::default();
     }
     fn refresh(&mut self, now: f64, settings: Settings) {
         if self.last_layout != Some(settings) {
+            if self
+                .last_layout
+                .is_none_or(|previous| previous.wake_px != settings.wake_px)
+            {
+                self.watcher = None;
+            }
             self.last_layout = Some(settings);
-            self.dismiss();
-            self.watcher = None;
+            self.suspend();
         }
         if self.checked.is_none_or(|t| now - t >= 2.) {
             self.checked = Some(now);
             let screens = native::screens();
             if !screens.is_empty() && self.screens != screens {
-                self.dismiss();
+                self.suspend();
                 self.screens = screens;
                 self.watcher = None;
             }
@@ -338,18 +438,23 @@ impl Runtime {
                 .name("edge-wake".into())
                 .spawn(move || {
                     let mut previous = None;
+                    let mut was_inside = false;
                     while let Err(mpsc::RecvTimeoutError::Timeout) =
                         rx.recv_timeout(Duration::from_millis(32))
                     {
                         let pos = crate::system::cursor_pos();
                         if previous != pos {
                             previous = pos;
-                            if let Some((x, y)) = pos {
+                            let inside = pos.is_some_and(|(x, y)| {
                                 let p = Pos2::new(x as f32, y as f32);
-                                if screens.iter().any(|s| s.zone(p, reach.into()).is_some()) {
-                                    crate::wake::now();
-                                }
+                                screens.iter().any(|s| s.zone(p, reach.into()).is_some())
+                            });
+                            // Report departure too: re-entering at the exact same
+                            // pixel after a blocked click is a fresh visit.
+                            if inside || was_inside {
+                                crate::wake::now();
                             }
+                            was_inside = inside;
                         }
                     }
                 })
@@ -372,8 +477,11 @@ impl App {
         if !cfg.enabled
             || d.mode == Mode::Editor
             || d.always_restore
-            || self.data.notes[d.note].topmost
-            || self.data.notes[d.note].locked
+            || !self
+                .data
+                .notes
+                .get(d.note)
+                .is_some_and(|n| !n.topmost && !n.locked && self.extra.note_visible(n))
         {
             return false;
         }
@@ -394,7 +502,7 @@ impl App {
             self.studio.edge.blocked_at = Some(p);
             true
         } else {
-            w.dock = None;
+            w.leave_edge(false);
             false
         }
     }
@@ -434,22 +542,32 @@ impl App {
             if w.dock.is_none() {
                 continue;
             }
+            let note = self.data.notes.get(i);
+            // Searching hidden projects is not permission to expose a tab
+            // title, drag ghost or open preview on the desktop.
+            if note.is_none_or(|n| !self.extra.note_visible(n)) {
+                w.open = false;
+            }
+            if !w.open || note.is_some_and(|n| n.locked) {
+                w.menu = None;
+                w.help = false;
+                let owner = super::viewport(i);
+                if self.extra.picker.as_ref().is_some_and(|p| p.owner == owner) {
+                    self.extra.picker = None;
+                }
+                if self.extra.scope_owner == owner {
+                    self.extra.completion_scope = None;
+                }
+            }
             let eligible = cfg.enabled
                 && w.open
                 && w.mode != Mode::Editor
-                && self
-                    .data
-                    .notes
-                    .get(i)
-                    .is_some_and(|n| !n.topmost && !n.locked && !n.deleted);
+                && note.is_some_and(|n| !n.topmost && !n.locked);
             if !eligible {
-                w.edge_placement = None;
-                let restore = w.dock.take().and_then(|d| d.restore);
-                if w.open && !cfg.enabled {
-                    w.place = restore
-                        .map(|[x, y]| egui::pos2(x as f32, y as f32))
-                        .or(w.last_pos);
-                    w.fit_place = true;
+                w.leave_edge(!cfg.enabled || !w.open || w.edge_preview.is_none());
+                if cfg.enabled && w.open && note.is_some_and(|n| n.topmost && !n.locked) {
+                    // Also handle pinning a folded tab via the main shortcut.
+                    w.sticker();
                 }
             } else {
                 any = true;
@@ -471,24 +589,15 @@ impl App {
         if state.screens.is_empty() {
             // A failed initial enumeration must never strand invisible notes.
             for w in self.studio.windows.values_mut() {
-                if w.dock.take().is_some() {
-                    w.place = w.last_pos;
-                    w.fit_place = true;
-                }
+                w.leave_edge(true);
             }
             return;
         }
-        let fallback = state
-            .screens
-            .get(self.desktop.arrange_monitor.unwrap_or(0))
-            .unwrap_or(&state.screens[0]);
-        for w in self.studio.windows.values_mut() {
-            if let Some(d) = &mut w.dock {
-                if !state.screens.iter().any(|s| s.id == d.monitor) {
-                    d.monitor.clone_from(&fallback.id);
-                }
-            }
-        }
+        recover_lanes(
+            &mut self.studio.windows,
+            &state.screens,
+            self.desktop.arrange_monitor,
+        );
         state.watch(root, cfg.wake_px);
         let p = crate::system::cursor_pos().map(|(x, y)| egui::pos2(x as f32, y as f32));
         if let Some(p) = p {
@@ -499,7 +608,10 @@ impl App {
             };
             self.edge_input(root, &mut state, now, sample);
         } else {
-            state.dismiss();
+            // Windows may briefly deny access to the pointer (e.g. UAC).
+            // Do not destroy the owner of a menu or an in-progress edit.
+            state.suspend();
+            state.pointer = None;
         }
         self.studio.edge = state;
     }
@@ -511,7 +623,12 @@ impl App {
         let Some(note) = self.data.notes.get(d.note) else {
             return;
         };
-        if d.always_restore || note.topmost || note.locked || d.mode == Mode::Editor {
+        if d.always_restore
+            || note.topmost
+            || note.locked
+            || d.mode == Mode::Editor
+            || !self.extra.note_visible(note)
+        {
             return;
         }
         let Some((x, y)) = crate::system::cursor_pos() else {
@@ -567,8 +684,42 @@ impl App {
             || self.extra.completion_scope.is_some()
             || self.studio.font_dialog.is_some()
             || self.desktop.monitor_pick
+            || self.desktop.size_probe
+            || self.desktop.swatch_probe
+            || self.desktop.title_probe
+            || (self.desktop.popup
+                && self
+                    .alarms
+                    .due
+                    .iter()
+                    .any(|i| !self.alarms.toasted.contains(i)))
             || self.pending_date_drop.is_some()
             || self.extra.tutorial != 0
+    }
+
+    fn tab_target(&self, state: &Runtime, drag: &TabDrag, p: Pos2, zoom: f32) -> Option<Lane> {
+        let cfg = self.desktop.edge;
+        // Moving directly onto another visible tab is a valid reorder even
+        // when the configured edge acquisition distance is only one pixel.
+        if let Some(lane) = &state.lane {
+            if let Some(screen) = state.screens.iter().find(|s| s.id == lane.monitor) {
+                let n = self
+                    .studio
+                    .windows
+                    .iter()
+                    .filter(|(id, w)| {
+                        **id != drag.id && w.open && w.dock.as_ref().is_some_and(|d| lane.owns(d))
+                    })
+                    .count()
+                    + 1;
+                if Layout::new(screen, lane.side, cfg, n, zoom).is_some_and(|l| {
+                    l.rect.contains(p) && p.x < l.rect.right() && p.y < l.rect.bottom()
+                }) {
+                    return Some(lane.clone());
+                }
+            }
+        }
+        target(&state.screens, p, cfg.drop_px)
     }
 
     fn edge_input(&mut self, root: &egui::Context, state: &mut Runtime, now: f64, sample: Pointer) {
@@ -591,29 +742,27 @@ impl App {
         if state.blocked_at.is_some_and(|at| at != p) {
             state.blocked_at = None;
         }
-        if blocked {
+        if blocked || busy {
             state.blocked_at = Some(p);
         }
         let moved = state.pointer.replace(p) != Some(p);
-        if modal || carrying {
-            state.drag = None;
+        if modal || carrying || busy {
+            // No wheel, drag or tab switch while an editor owns the input.
+            // Also retire the old strip HWND during a sticker/calendar drag.
+            state.suspend();
             state.reveal.update(None, true, now);
             state.touched = now;
-            // The menu and its owner stay above other notes. Do not create an
-            // always-on-top strip behind a menu while its command is running.
-            if modal {
-                state.lane = None;
-                state.strip_hwnd = None;
+            return;
+        }
+        if state.main_blocked && state.drag.is_none() {
+            state.suspend();
+            state.reveal.update(None, over_body, now);
+            if state.reveal.current.is_some() {
+                root.request_repaint_after(Duration::from_millis(65));
             }
             return;
         }
-        if state.drag.is_none()
-            && !blocked
-            && !busy
-            && moved
-            && state.blocked_at.is_none()
-            && !over_body
-        {
+        if state.drag.is_none() && !blocked && moved && state.blocked_at.is_none() && !over_body {
             if let Some(lane) = wake.as_ref() {
                 if self
                     .studio
@@ -654,7 +803,7 @@ impl App {
             }
             drag.started |= p.distance(drag.origin) >= 4.;
             if drag.started {
-                let dest = target(&state.screens, p, cfg.drop_px);
+                let dest = self.tab_target(state, &drag, p, root.zoom_factor());
                 if let Some(lane) = &dest {
                     state.activate(lane.clone(), now);
                 }
@@ -711,7 +860,12 @@ impl App {
         }
         let shown = &ids[state.scroll..state.scroll + layout.count];
         let on_strip = hit.is_some() && state.strip_hwnd == hit && layout.rect.contains(p);
-        let hover = if on_strip && !blocked && dragging.is_none() && now - state.since >= 0.1 {
+        let hover = if on_strip
+            && !blocked
+            && state.blocked_at.is_none()
+            && dragging.is_none()
+            && now - state.since >= 0.1
+        {
             shown
                 .iter()
                 .enumerate()
@@ -719,8 +873,7 @@ impl App {
         } else {
             None
         };
-        let hold =
-            over_body || busy || (down && state.reveal.current.is_some() && state.drag.is_none());
+        let hold = over_body || (down && state.reveal.current.is_some() && state.drag.is_none());
         let old = state.reveal.current;
         state.reveal.update(hover, hold, now);
         if state.reveal.current != old {
@@ -729,7 +882,7 @@ impl App {
                     shown.iter().position(|&n| n == id),
                     self.studio.windows.get_mut(&id),
                 ) {
-                    w.sticker();
+                    w.begin_preview();
                     let scale = s.scale * root.zoom_factor();
                     let at = layout.body(k, w.sticker_size * scale, s.work) / scale;
                     w.edge_placement =
@@ -753,7 +906,6 @@ impl App {
         let in_band = s.zone(p, depth.max(cfg.wake_px as f32)) == Some(lane.side);
         if on_strip
             || over_body
-            || busy
             || state.drag.is_some()
             || (in_band && !blocked)
             || state.reveal.current.is_some()

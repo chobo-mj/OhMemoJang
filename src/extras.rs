@@ -224,13 +224,17 @@ impl Default for Extra {
         }
     }
 }
-impl App {
-    pub fn visible(&self, i: usize) -> bool {
-        let n = &self.data.notes[i];
+impl Extra {
+    pub(crate) fn note_visible(&self, n: &Note) -> bool {
         !n.deleted
             && !n.project.is_some_and(|p| {
-                self.extra.hidden_projects.contains(&p) || self.extra.deleted_projects.contains(&p)
+                self.hidden_projects.contains(&p) || self.deleted_projects.contains(&p)
             })
+    }
+}
+impl App {
+    pub fn visible(&self, i: usize) -> bool {
+        self.extra.note_visible(&self.data.notes[i])
     }
     pub fn matches_search(&self, i: usize) -> bool {
         let n = &self.data.notes[i];

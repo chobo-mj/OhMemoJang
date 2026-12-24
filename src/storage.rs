@@ -612,6 +612,9 @@ pub fn use_image_dir(dir: &Path) {
     let mut dirs = IMAGE_DIRS.lock().unwrap_or_else(|e| e.into_inner());
     dirs.retain(|d| *d != images);
     dirs.insert(0, images);
+    // load_picture holds MISSING while find_image reads IMAGE_DIRS.
+    // Release the directory list before invalidating the negative cache.
+    drop(dirs);
     if let Ok(mut m) = MISSING.lock() {
         *m = None;
     }
@@ -1198,6 +1201,28 @@ impl App {
                 .collect(),
         }
     }
+    /// A restored workspace can reuse note indices. Never dispatch an old
+    /// pointer release, popup result or queued close into the new workspace.
+    fn reset_memo_windows(&mut self) {
+        self.studio = Default::default();
+        self.drag = None;
+        self.pending_date_drop = None;
+        self.sources.clear();
+        self.targets.clear();
+        self.band_resize = None;
+        self.range_drag = None;
+        self.alarms = Default::default();
+        self.completed_stickers.clear();
+        self.drafts.clear();
+        self.arrange = None;
+        self.extra.picker = None;
+        self.extra.completion_scope = None;
+        self.desktop.last_escape.clear();
+        self.desktop.unlocked_at.clear();
+        self.desktop.schedule = None;
+        self.desktop.reminder_target = None;
+        self.desktop.lock_target = None;
+    }
     /// Replace the workspace with saved data.
     pub fn restore(&mut self, s: &Saved) {
         self.reset_workspace_interactions();
@@ -1327,8 +1352,7 @@ impl App {
             self.desktop.autostart = true;
         }
         self.cal.read_place(st);
-        self.studio.edge = Default::default();
-        self.studio.windows.clear();
+        self.reset_memo_windows();
         // Memo windows left open (stickers on the desktop) come back.
         for r in &s.session {
             if self.data.notes.get(r.note).is_some_and(|n| !n.deleted) {
@@ -1843,8 +1867,7 @@ impl App {
         self.catalog = Default::default();
         self.desktop.deleted_at.clear();
         self.desktop.passwords.clear();
-        self.studio.edge = Default::default();
-        self.studio.windows.clear();
+        self.reset_memo_windows();
         crate::guide::install(self);
     }
 }
@@ -2146,6 +2169,25 @@ impl Saving {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_lookup_and_directory_switch_can_run_concurrently() {
+        let dir = temp(270);
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..32 {
+                    barrier.wait();
+                    use_image_dir(&dir);
+                }
+            });
+            for i in 0..32 {
+                barrier.wait();
+                let name = format!("missing-review-{}-{i}.png", std::process::id());
+                assert!(load_picture(&name, [1, 1]).is_none());
+            }
+        });
+    }
 
     #[test]
     fn legacy_tab_ids_are_backed_up_and_written_once() {

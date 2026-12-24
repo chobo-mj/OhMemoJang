@@ -588,6 +588,8 @@ impl eframe::App for App {
             return;
         }
         self.theme(ctx);
+        // A lock expiring while the app slept must precede hover and drop.
+        self.auto_relock();
         self.finish_sticker_drag(ctx);
         self.finish_note_drag(ctx);
         self.clipboard.poll(ctx);
@@ -680,7 +682,6 @@ impl eframe::App for App {
                 }
             }
         }
-        self.auto_relock();
         self.apply_autostart();
         self.start_notice(ctx);
         self.autosave(ctx.input(|i| i.time), false);
@@ -852,16 +853,15 @@ impl App {
                 return;
             }
             self.studio.main_drawn = Some((now, changes));
+            // The menu marker lasts until its owner consumes it. A menu that
+            // closed on a previous frame must not suppress edge input forever.
+            crate::float::was_open_in(ctx);
             self.main_shortcuts(ctx);
             self.main_ui(ctx);
             self.picker_window(ctx);
             self.scope_dialog(ctx);
             self.toast_overlay(ctx);
-            self.studio.edge.main_blocked |= (self.settings
-                && ctx.input(|i| i.pointer.hover_pos().is_some()))
-                || ctx.memory(|m| m.any_popup_open())
-                || crate::float::shown_in(ctx)
-                || ctx.input(|v| v.pointer.any_pressed());
+            self.studio.edge.block_main_input(ctx, self.settings);
         });
     }
     fn main_shortcuts(&mut self, ctx: &egui::Context) {
