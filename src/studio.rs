@@ -1,3 +1,4 @@
+pub(crate) mod edge;
 use crate::icons::{icon_button, Icon};
 use crate::*;
 use egui::{Pos2, Rect, Sense};
@@ -26,6 +27,9 @@ pub enum Mode {
     Sticker,
 }
 pub struct Window {
+    dock: Option<edge::Dock>,
+    edge_busy: bool,
+    edge_placement: Option<Rect>,
     pub mode: Mode,
     pub sticker_preferred: bool,
     pub open: bool,
@@ -127,6 +131,9 @@ impl Window {
     pub(crate) fn new(mode: Mode) -> Self {
         Self {
             mode,
+            dock: None,
+            edge_busy: false,
+            edge_placement: None,
             sticker_preferred: mode == Mode::Sticker,
             open: true,
             occurrence: None,
@@ -162,6 +169,7 @@ impl Window {
     pub fn session(&self, note: usize) -> crate::storage::SessionRec {
         crate::storage::SessionRec {
             note,
+            dock: self.dock.clone().filter(|_| self.open),
             mode: match self.mode {
                 Mode::Editor => 0,
                 Mode::Title => 1,
@@ -199,6 +207,10 @@ impl Window {
             _ => Mode::Editor,
         };
         let mut w = Self::new(mode);
+        w.dock = r
+            .dock
+            .clone()
+            .filter(|d| !r.closed && !d.monitor.is_empty());
         w.sticker_preferred = r.sticker_preferred;
         let size =
             |s: [f32; 2], min: Vec2| (s[0] > 0. && s[1] > 0.).then(|| Vec2::from(s).max(min));
@@ -310,6 +322,7 @@ pub(crate) struct CarriedSticker {
 
 #[derive(Default)]
 pub struct Studio {
+    pub(crate) edge: edge::Runtime,
     raw_date_drop: Option<(usize, f64)>,
     pub windows: BTreeMap<usize, Window>,
     pub help: bool,
@@ -343,6 +356,8 @@ impl Studio {
             w.reopening = true;
             w
         });
+        w.dock = None;
+        w.edge_placement = None;
         if !w.open {
             w.reopening = true;
             w.applied = None;
@@ -688,6 +703,7 @@ impl App {
             .iter()
             .filter(|(&i, w)| {
                 w.open
+                    && w.dock.is_none()
                     && !self.data.notes[i].deleted
                     && self.visible(i)
                     && (!a.preserve_sticker_order || matches!(w.mode, Mode::Sticker | Mode::Title))
@@ -763,8 +779,21 @@ impl App {
         if due.is_empty() {
             return;
         }
+        let mut opened = false;
         for i in due {
+            if self
+                .studio
+                .windows
+                .get(&i)
+                .is_some_and(|w| w.open && w.dock.is_some())
+            {
+                continue;
+            }
             self.open_sticker(i, Some(today));
+            opened = true;
+        }
+        if !opened {
+            return;
         }
         self.arrange = Some(Arrange {
             preserve_sticker_order: false,
@@ -1141,6 +1170,17 @@ impl App {
             hovered_plain |= r.hovered();
             r.clicked()
         };
+        if self.desktop.edge.enabled && w.mode == Mode::Sticker && !self.data.notes[i].topmost {
+            if w.dock.is_some() {
+                if plain(&ui.button("가장자리에서 꺼내기")) {
+                    w.dock = None;
+                    done = true;
+                }
+            } else if plain(&ui.button("가장자리로 숨기기")) {
+                self.dock_on_arrange_monitor(w, &ctx);
+                done = true;
+            }
+        }
         if plain(&ui.button("일정 설정…")) {
             self.open_schedule(i);
             done = true;
@@ -1612,6 +1652,11 @@ impl App {
         }
         let target = at.and_then(|p| self.schedule_target_at(p, now));
         if target.is_none() && !d.always_restore {
+            if d.saw_down && at.is_some_and(|p| self.drop_at_edge(&d, p)) {
+                self.drag = None;
+                ctx.request_repaint();
+                return;
+            }
             if let (Some(carry), Some(p)) = (&d.carry, at) {
                 if Some(p) != carry.pointer {
                     crate::win_style::move_carried_sticker(carry.hwnd, p - carry.grab);
@@ -1751,7 +1796,11 @@ impl App {
         self.studio
             .windows
             .values()
-            .filter(|w| w.open && matches!(w.mode, Mode::Sticker | Mode::Title | Mode::Swatch))
+            .filter(|w| {
+                w.open
+                    && w.dock.is_none()
+                    && matches!(w.mode, Mode::Sticker | Mode::Title | Mode::Swatch)
+            })
             .filter_map(|w| w.hwnd)
             .collect()
     }
@@ -1829,6 +1878,7 @@ impl App {
 
     pub fn render_note_windows(&mut self, root: &egui::Context) {
         self.drop_blank_drafts();
+        self.update_edges(root);
         crate::magnet::configure(self.desktop.magnet, self.desktop.magnet_pt);
         let mut rested = false;
         let ids: Vec<_> = self
@@ -1846,6 +1896,16 @@ impl App {
                 || (!self.visible(i) && !(self.extra.search_mode && self.extra.include_hidden))
             {
                 w.open = false;
+                self.studio.windows.insert(i, w);
+                continue;
+            }
+            if w.dock.is_some() && !self.studio.edge.revealed(i) {
+                w.applied = None;
+                w.hwnd = None;
+                w.focus = false;
+                w.edge_busy = false;
+                w.edge_placement = None;
+                w.native.cancel();
                 self.studio.windows.insert(i, w);
                 continue;
             }
@@ -1892,8 +1952,9 @@ impl App {
                     _ => Vec2::splat(8192.),
                 }
             };
-            let top = self.data.notes[i].topmost
-                && !(mode == Mode::Swatch && self.desktop.unpin_minimized);
+            let top = w.dock.is_some()
+                || self.data.notes[i].topmost
+                    && !(mode == Mode::Swatch && self.desktop.unpin_minimized);
             let title = if self.data.notes[i].title.is_empty() {
                 "새 메모"
             } else {
@@ -1959,6 +2020,12 @@ impl App {
                         !locked && mode != Mode::Swatch,
                     ));
                     w.applied = Some(key);
+                } else if let Some(target) = w.edge_placement.take() {
+                    // The native viewport can start at its parent's scale. Wait
+                    // for creation commands before applying the destination DPI.
+                    if w.dock.is_some() && w.menu.is_none() && !crate::system::left_button_down() {
+                        edge::place_revealed(ctx, target);
+                    }
                 } else if !maximized {
                     if let Some(rect) = ctx.input(|v| v.viewport().inner_rect) {
                         if rect.width() >= min.x && rect.height() >= min.y {
@@ -2562,7 +2629,21 @@ impl App {
                     },
                 );
                 w.help = help;
+                if w.dock.is_some() {
+                    w.edge_busy = crate::float::shown_in(ctx)
+                        || ctx.memory(|m| m.any_popup_open())
+                        || (ctx.input(|v| v.focused) && ctx.wants_keyboard_input())
+                        || ctx.input(|v| v.pointer.any_down())
+                        || w.swatch_drag.is_some();
+                }
             });
+            if w.dock.is_some()
+                && (self.data.notes[i].topmost || !w.open || w.mode != Mode::Sticker)
+            {
+                w.dock = None;
+                w.edge_placement = None;
+                root.request_repaint();
+            }
             if self.active == i {
                 w.occurrence = self.extra.edit_occurrence;
             }

@@ -93,6 +93,8 @@ impl Saved {
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
 #[serde(default)]
 pub struct SessionRec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dock: Option<crate::studio::edge::Dock>,
     pub note: usize,
     /// 0 editor, 1 title bar, 2 color box, 3 sticker.
     pub mode: u8,
@@ -302,6 +304,7 @@ pub struct CatalogViewRec {
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub struct SettingsRec {
+    pub edge: crate::studio::edge::Settings,
     pub dark: bool,
     pub dark_brighter: bool,
     /// None means a save made before the light-only themes existed.
@@ -412,6 +415,7 @@ impl Default for SettingsRec {
             sticker_size: [360., 360.],
             daily_today: false,
             arrange_monitor: None,
+            edge: Default::default(),
             new_monitor: None,
             new_right: true,
             show_done: false,
@@ -465,6 +469,7 @@ impl SettingsRec {
         self.always_sticker = d.always_sticker;
         self.sticker_size = [d.sticker_size.x, d.sticker_size.y];
         self.daily_today = d.daily_today;
+        self.edge = d.edge;
         self.arrange_monitor = d.arrange_monitor;
         self.new_monitor = d.new_monitor;
         self.new_right = d.new_right;
@@ -525,6 +530,7 @@ impl SettingsRec {
             self.sticker_size[1].clamp(220., 900.),
         );
         d.daily_today = self.daily_today;
+        d.edge = self.edge.normalized();
         d.arrange_monitor = self.arrange_monitor;
         d.new_monitor = self.new_monitor;
         d.new_right = self.new_right;
@@ -1321,6 +1327,7 @@ impl App {
             self.desktop.autostart = true;
         }
         self.cal.read_place(st);
+        self.studio.edge = Default::default();
         self.studio.windows.clear();
         // Memo windows left open (stickers on the desktop) come back.
         for r in &s.session {
@@ -1836,6 +1843,7 @@ impl App {
         self.catalog = Default::default();
         self.desktop.deleted_at.clear();
         self.desktop.passwords.clear();
+        self.studio.edge = Default::default();
         self.studio.windows.clear();
         crate::guide::install(self);
     }

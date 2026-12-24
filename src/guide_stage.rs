@@ -27,6 +27,7 @@ fn strike(a: &mut App, i: usize, range: std::ops::Range<usize>) {
 
 fn sticker(note: usize, x: f32, y: f32, mode: u8) -> SessionRec {
     SessionRec {
+        dock: None,
         note,
         mode,
         sticker_preferred: true,

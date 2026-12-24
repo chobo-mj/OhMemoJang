@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub struct Desktop {
     pub settings_tab: usize,
+    pub edge: crate::studio::edge::Settings,
     pub hide_completed: bool,
     pub hide_locked: bool,
     pub show_preview: bool,
@@ -109,6 +110,7 @@ impl Default for Desktop {
         let today = Local::now().date_naive();
         Self {
             settings_tab: 0,
+            edge: Default::default(),
             hide_completed: true,
             hide_locked: false,
             show_preview: false,
@@ -263,6 +265,7 @@ impl App {
         self.open_sticker(i, self.data.notes[i].date);
     }
     pub fn inline_note(&mut self, ui: &mut egui::Ui, i: usize) {
+        self.studio.edge.main_blocked |= ui.rect_contains_pointer(ui.available_rect_before_wrap());
         if self.data.notes[i].locked {
             ui.vertical_centered(|ui| {
                 ui.add_space(36.);
@@ -1216,6 +1219,7 @@ impl App {
         #[cfg(feature = "catalog-revamp")]
         tabs.push(("보기 설정", Icon::Palette));
         tabs.push(("정보", Icon::Help));
+        tabs.push(("실험실", Icon::Arrange));
         let previous = self.desktop.settings_tab;
         crate::ui::workspace_tabs(ui, &mut self.desktop.settings_tab, &tabs);
         if previous != self.desktop.settings_tab {
@@ -1253,6 +1257,7 @@ impl App {
             ui.add_space(4.);
         };
         match self.desktop.settings_tab {
+            n if n == 8 + usize::from(cfg!(feature = "catalog-revamp")) => self.desktop.edge.ui(ui),
             0 => {
                 toggle_row(
                     ui,

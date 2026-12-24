@@ -622,6 +622,7 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |_| {});
+        self.studio.edge.main_blocked = false;
         self.main_window(ctx);
         self.shortcut_edit_frame();
         if self.clipboard.take_clipboy_switched() {
@@ -856,6 +857,11 @@ impl App {
             self.picker_window(ctx);
             self.scope_dialog(ctx);
             self.toast_overlay(ctx);
+            self.studio.edge.main_blocked |= (self.settings
+                && ctx.input(|i| i.pointer.hover_pos().is_some()))
+                || ctx.memory(|m| m.any_popup_open())
+                || crate::float::shown_in(ctx)
+                || ctx.input(|v| v.pointer.any_pressed());
         });
     }
     fn main_shortcuts(&mut self, ctx: &egui::Context) {
