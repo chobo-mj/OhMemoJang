@@ -2260,7 +2260,7 @@ impl App {
     }
 
     pub(crate) fn catalog_preview(&mut self, ui: &mut egui::Ui, height: f32) {
-        self.studio.edge.main_blocked |= ui.rect_contains_pointer(ui.available_rect_before_wrap());
+        self.studio.edge.main_hovered |= ui.rect_contains_pointer(ui.available_rect_before_wrap());
         if self.catalog.results_open {
             self.catalog_results(ui, height);
             return;

@@ -359,7 +359,7 @@ impl App {
             egui::pos2(list_rect.right() + 16., rect.top()),
             Vec2::new(preview_width, height),
         );
-        self.studio.edge.main_blocked |= ui.rect_contains_pointer(preview_rect);
+        self.studio.edge.main_hovered |= ui.rect_contains_pointer(preview_rect);
         let tone = ui::t(ui);
         ui.painter().rect(
             list_rect,

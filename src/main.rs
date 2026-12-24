@@ -625,6 +625,7 @@ impl eframe::App for App {
             .frame(egui::Frame::NONE)
             .show(ctx, |_| {});
         self.studio.edge.main_blocked = false;
+        self.studio.edge.main_hovered = false;
         self.main_window(ctx);
         self.shortcut_edit_frame();
         if self.clipboard.take_clipboy_switched() {

@@ -265,7 +265,7 @@ impl App {
         self.open_sticker(i, self.data.notes[i].date);
     }
     pub fn inline_note(&mut self, ui: &mut egui::Ui, i: usize) {
-        self.studio.edge.main_blocked |= ui.rect_contains_pointer(ui.available_rect_before_wrap());
+        self.studio.edge.main_hovered |= ui.rect_contains_pointer(ui.available_rect_before_wrap());
         if self.data.notes[i].locked {
             ui.vertical_centered(|ui| {
                 ui.add_space(36.);

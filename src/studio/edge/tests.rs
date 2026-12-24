@@ -30,6 +30,9 @@ fn sample() -> App {
     a
 }
 fn step(app: &mut App, state: &mut Runtime, time: f64, x: f32, y: f32) {
+    step_with_hit(app, state, time, pos2(x, y), Some(17));
+}
+fn step_with_hit(app: &mut App, state: &mut Runtime, time: f64, pos: Pos2, hit: Option<isize>) {
     let ctx = egui::Context::default();
     state.strip_hwnd = Some(17);
     let _ = ctx.run(egui::RawInput::default(), |ctx| {
@@ -38,8 +41,8 @@ fn step(app: &mut App, state: &mut Runtime, time: f64, x: f32, y: f32) {
             state,
             time,
             Pointer {
-                pos: pos2(x, y),
-                hit: Some(17),
+                pos,
+                hit,
                 down: false,
             },
         );
@@ -447,7 +450,7 @@ fn a_menu_survives_layout_refresh_and_editing_blocks_strip_input() {
 }
 
 #[test]
-fn preview_or_settings_takes_down_an_already_active_strip() {
+fn a_main_popup_takes_down_an_already_active_strip() {
     let mut app = sample();
     let mut state = runtime();
     step(&mut app, &mut state, 0., 85., 0.);
@@ -580,4 +583,87 @@ fn a_local_alarm_suppresses_wake_but_a_system_notification_does_not() {
     app.alarms.toasted.push(2);
     step(&mut app, &mut state, 1.2, 102., 0.);
     assert!(state.lane.is_some());
+}
+
+#[test]
+fn a_one_pixel_wake_expands_only_until_the_active_strip_hides() {
+    let mut app = sample();
+    let cfg = app.desktop.edge;
+    assert_eq!(cfg.wake_px, 1);
+    let mut state = runtime();
+    let lane = display().key(Side::Top);
+    let layout = Layout::new(&display(), Side::Top, cfg, 3, 1.).unwrap();
+    let gap = pos2((layout.slot(0).right() + layout.slot(1).left()) / 2., 23.);
+    assert!(!layout.slot(0).contains(gap) && !layout.slot(1).contains(gap));
+    let tail = pos2(layout.rect.right() + 80., 23.);
+    // A gap can be transparent to hit testing. Beyond the last tab there
+    // is no strip HWND at all, even when the underlying preview has focus.
+    step_with_hit(&mut app, &mut state, 0., tail, None);
+    assert!(state.lane.is_none());
+    step_with_hit(&mut app, &mut state, 0.1, pos2(80., 0.), None);
+    for time in [0.3, 0.6] {
+        step(&mut app, &mut state, time, layout.slot(0).right(), 12.);
+        assert!(state.reveal.current.is_none() && state.reveal.pending.is_none());
+    }
+    for (time, point) in [(1., gap), (2., tail), (3., pos2(1190., 23.))] {
+        state.main_hovered = time == 2.;
+        step_with_hit(&mut app, &mut state, time, point, None);
+        assert_eq!(state.lane.as_ref(), Some(&lane));
+        assert!(state.reveal.current.is_none() && state.reveal.pending.is_none());
+        assert_eq!(app.desktop.edge, cfg);
+    }
+    // A brief excursion past the inner edge is covered by the leave delay.
+    step_with_hit(&mut app, &mut state, 3.2, pos2(600., 24.), None);
+    assert!(state.lane.is_some());
+    step_with_hit(&mut app, &mut state, 3.3, tail, None);
+    step_with_hit(&mut app, &mut state, 3.9, pos2(600., 24.), None);
+    assert!(state.lane.is_none());
+    step_with_hit(&mut app, &mut state, 4., pos2(80., 1.), None);
+    assert!(state.lane.is_none());
+    state.main_hovered = true;
+    step_with_hit(&mut app, &mut state, 4.1, pos2(80., 0.), None);
+    assert!(state.lane.is_none());
+    state.main_hovered = false;
+    step_with_hit(&mut app, &mut state, 4.2, pos2(81., 0.), None);
+    assert_eq!(state.lane.as_ref(), Some(&lane));
+}
+
+#[test]
+fn retention_uses_physical_tab_depth_on_each_edge_without_crossing_displays() {
+    let cfg: Settings =
+        serde_json::from_str(r#"{"manual":true,"sides":[90,18],"ends":[20,70]}"#).unwrap();
+    let mut screen = display();
+    screen.work = screen.work.translate(vec2(-1200., -100.));
+    screen.scale = 1.5;
+    for (side, edge, depth) in [
+        (Side::Left, pos2(-1200., 635.), 135.),
+        (Side::Right, pos2(-1., 635.), 135.),
+        (Side::Top, pos2(-65., -100.), 105.),
+        (Side::Bottom, pos2(-65., 699.), 105.),
+    ] {
+        let layout = Layout::new(&screen, side, cfg, 1, 1.).unwrap();
+        let inward = side.inward();
+        let last = edge + inward * (depth - 1.);
+        assert_eq!(layout.depth(), depth);
+        assert!(layout.keeps_open(screen.work, last, 1));
+        assert!(!layout.keeps_open(screen.work, edge + inward * depth, 1));
+        assert!(!layout.keeps_open(screen.work, edge - inward, 1));
+        assert_ne!(screen.zone(last, depth), Some(side));
+    }
+}
+
+#[test]
+fn wider_user_wake_distance_is_preserved_and_restored_after_leave() {
+    let mut app = sample();
+    app.desktop.edge.wake_px = 50;
+    let mut state = runtime();
+    for t in [0., 1.] {
+        step_with_hit(&mut app, &mut state, t, pos2(650., 49.), None);
+        assert!(state.lane.is_some());
+    }
+    step_with_hit(&mut app, &mut state, 2., pos2(650., 50.), None);
+    assert!(state.lane.is_none());
+    step_with_hit(&mut app, &mut state, 3., pos2(650., 49.), None);
+    assert!(state.lane.is_some());
+    assert_eq!(app.desktop.edge.wake_px, 50);
 }

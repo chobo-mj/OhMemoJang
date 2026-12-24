@@ -108,10 +108,16 @@ struct Screen {
     primary: bool,
 }
 
+// Win32 screen rectangles exclude their right and bottom edges. In particular
+// the first pixel of a gap belongs to neither tab.
+fn contains_pixel(r: Rect, p: Pos2) -> bool {
+    r.contains(p) && p.x < r.right() && p.y < r.bottom()
+}
+
 impl Screen {
     fn zone(&self, p: Pos2, reach: f32) -> Option<Side> {
         let r = self.work;
-        if p.x < r.min.x || p.y < r.min.y || p.x >= r.max.x || p.y >= r.max.y {
+        if !contains_pixel(r, p) {
             return None;
         }
         let dx = (p.x - r.left()).min(r.right() - 1. - p.x);
@@ -219,6 +225,30 @@ impl Layout {
             self.rect.min + self.side.along(k as f32 * self.step),
             self.size,
         )
+    }
+    fn depth(&self) -> f32 {
+        if self.side.vertical() {
+            self.size.x
+        } else {
+            self.size.y
+        }
+    }
+
+    /// Only the already visible side gets this wider band. It spans the
+    /// work area even where the transparent strip has no window under the
+    /// pointer. Corner exclusions and nearest-side selection apply to wake
+    /// and drop, never to retaining a strip that is already open.
+    fn keeps_open(&self, work: Rect, p: Pos2, wake_px: u8) -> bool {
+        if !contains_pixel(work, p) {
+            return false;
+        }
+        let depth = self.depth().max(f32::from(wake_px));
+        match self.side {
+            Side::Left => p.x < work.left() + depth,
+            Side::Right => p.x >= work.right() - depth,
+            Side::Top => p.y < work.top() + depth,
+            Side::Bottom => p.y >= work.bottom() - depth,
+        }
     }
     fn insertion(&self, p: Pos2, same_group: bool) -> usize {
         let offset = self.side.axis(p) - self.side.axis(self.slot(0).center());
@@ -364,6 +394,7 @@ struct Pointer {
 #[derive(Default)]
 pub(crate) struct Runtime {
     pub(crate) main_blocked: bool,
+    pub(crate) main_hovered: bool,
     screens: Vec<Screen>,
     checked: Option<f64>,
     watcher: Option<mpsc::Sender<()>>,
@@ -380,8 +411,8 @@ pub(crate) struct Runtime {
 }
 impl Runtime {
     pub(crate) fn block_main_input(&mut self, ctx: &egui::Context, settings: bool) {
-        self.main_blocked |= (settings && ctx.input(|i| i.pointer.hover_pos().is_some()))
-            || ctx.memory(|m| m.any_popup_open())
+        self.main_hovered |= settings && ctx.input(|i| i.pointer.hover_pos().is_some());
+        self.main_blocked |= ctx.memory(|m| m.any_popup_open())
             || crate::float::shown_in(ctx)
             || ctx.input(|v| v.pointer.any_pressed());
     }
@@ -712,9 +743,9 @@ impl App {
                     })
                     .count()
                     + 1;
-                if Layout::new(screen, lane.side, cfg, n, zoom).is_some_and(|l| {
-                    l.rect.contains(p) && p.x < l.rect.right() && p.y < l.rect.bottom()
-                }) {
+                if Layout::new(screen, lane.side, cfg, n, zoom)
+                    .is_some_and(|l| contains_pixel(l.rect, p))
+                {
                     return Some(lane.clone());
                 }
             }
@@ -737,7 +768,9 @@ impl App {
         let over_body = body.is_some_and(|w| hit.is_some() && w.hwnd == hit);
         let busy = body.is_some_and(|w| w.edge_busy);
         let carrying = self.studio.drag.is_some() || self.drag.is_some();
-        let blocked = modal || carrying || (state.drag.is_none() && (state.main_blocked || down));
+        let blocked = modal
+            || carrying
+            || (state.drag.is_none() && (state.main_blocked || state.main_hovered || down));
         let wake = target(&state.screens, p, cfg.wake_px);
         if state.blocked_at.is_some_and(|at| at != p) {
             state.blocked_at = None;
@@ -754,7 +787,11 @@ impl App {
             state.touched = now;
             return;
         }
-        if state.main_blocked && state.drag.is_none() {
+        // A preview under an empty part of the band must not wake a new
+        // strip, but simply passing over it should not dismiss an active one.
+        if (state.main_blocked || (state.main_hovered && state.lane.is_none()))
+            && state.drag.is_none()
+        {
             state.suspend();
             state.reveal.update(None, over_body, now);
             if state.reveal.current.is_some() {
@@ -859,7 +896,7 @@ impl App {
             ids.insert(index, id);
         }
         let shown = &ids[state.scroll..state.scroll + layout.count];
-        let on_strip = hit.is_some() && state.strip_hwnd == hit && layout.rect.contains(p);
+        let on_strip = hit.is_some() && state.strip_hwnd == hit && contains_pixel(layout.rect, p);
         let hover = if on_strip
             && !blocked
             && state.blocked_at.is_none()
@@ -869,7 +906,7 @@ impl App {
             shown
                 .iter()
                 .enumerate()
-                .find_map(|(k, &id)| layout.slot(k).contains(p).then_some(id))
+                .find_map(|(k, &id)| contains_pixel(layout.slot(k), p).then_some(id))
         } else {
             None
         };
@@ -897,17 +934,9 @@ impl App {
                 }
             }
         }
-        // The pointer can travel from any point of the edge to the first tab.
-        let depth = if lane.side.vertical() {
-            layout.size.x
-        } else {
-            layout.size.y
-        };
-        let in_band = s.zone(p, depth.max(cfg.wake_px as f32)) == Some(lane.side);
-        if on_strip
+        if layout.keeps_open(s.work, p, cfg.wake_px)
             || over_body
             || state.drag.is_some()
-            || (in_band && !blocked)
             || state.reveal.current.is_some()
         {
             state.touched = now;
@@ -946,12 +975,7 @@ impl App {
             return;
         };
         let progress = ((now - state.since) / 0.16).clamp(0., 1.) as f32;
-        let depth = if side.vertical() {
-            layout.size.x
-        } else {
-            layout.size.y
-        };
-        let offset = -side.inward() * depth * (1. - progress).powi(3);
+        let offset = -side.inward() * layout.depth() * (1. - progress).powi(3);
         let builder = overlay(root, layout.rect, "가장자리 탭");
         let id = egui::ViewportId::from_hash_of("edge-strip");
         root.show_viewport_immediate(id, builder, |ctx, _| {
@@ -989,7 +1013,7 @@ impl App {
                         n.color,
                         &n.title,
                         cfg.show_title,
-                        state.revealed(i) || r.contains(p),
+                        state.revealed(i) || contains_pixel(r, p),
                     );
                 }
             }
@@ -1005,7 +1029,7 @@ impl App {
                     if let Some(id) = ids
                         .iter()
                         .enumerate()
-                        .find_map(|(k, &id)| layout.slot(k).contains(pos).then_some(id))
+                        .find_map(|(k, &id)| contains_pixel(layout.slot(k), pos).then_some(id))
                     {
                         state.drag = Some(TabDrag {
                             id,
