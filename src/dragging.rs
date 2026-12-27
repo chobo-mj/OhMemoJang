@@ -1,7 +1,14 @@
 use crate::*;
 use egui::{Pos2, Rect, ViewportId};
+/// How far the pointer moves before a press is a drag, in points. A click
+/// may slip a little: that must never change a schedule.
+const FAR: f32 = 8.;
+
 #[derive(Clone)]
 pub struct Source {
+    /// The widget that is dragged: a press on something else that lies on
+    /// it, a scroll bar or a button, is not a drag of it.
+    pub id: Option<egui::Id>,
     pub layer: egui::LayerId,
     pub viewport: ViewportId,
     pub rect: Rect,
@@ -16,6 +23,8 @@ pub struct Source {
 pub enum Destination {
     Date(NaiveDate),
     DayList(NaiveDate),
+    /// The empty part of a to-do list: the memo is no longer due.
+    Unschedule,
     Parent(usize),
     /// A wiki folder, or `None` for the unfiled wiki memos.
     WikiFolder(Option<usize>),
@@ -38,6 +47,8 @@ pub struct ScheduleHit {
 
 pub struct Drag {
     source: Source,
+    /// The day the press was on, in a calendar.
+    from: Option<NaiveDate>,
     origin: Pos2,
     initial: Vec2,
     current: Pos2,
@@ -92,6 +103,10 @@ impl App {
         let deadline = shift || (!calendar && self.data.notes[note].deadline);
         self.set_dropped_date(note, date, deadline, occurrence);
     }
+    /// The memo is dropped where it already is.
+    fn dropped_in_place(&self, d: &Drag, date: NaiveDate, shift: bool) -> bool {
+        !shift && (d.source.occurrence == Some(date) || d.from == Some(date))
+    }
     /// Give the memo `date`, as a '이날까지 업무' when `deadline`.
     fn set_dropped_date(
         &mut self,
@@ -100,6 +115,7 @@ impl App {
         deadline: bool,
         occurrence: Option<NaiveDate>,
     ) {
+        let was = crate::message::Schedule::of(&self.data.notes[note]);
         let n = &mut self.data.notes[note];
         let start = if deadline {
             date
@@ -115,16 +131,17 @@ impl App {
         n.deadline = deadline;
         n.move_start(start);
         self.day = date;
-        self.toast = format!(
+        let text = format!(
             "{} → {}{}",
-            n.title,
-            date,
+            crate::shorten(&n.title, 24),
+            date.format("%-m월 %-d일"),
             if deadline {
                 " · 이날까지 업무"
             } else {
                 ""
             }
         );
+        self.say_undoable(text, crate::message::Undo::Schedule(note, Box::new(was)));
         // The day's stickers ('매일 오늘 메모') are not opened again here:
         // that would bring out every memo due today, not only this one.
     }
@@ -260,19 +277,17 @@ impl App {
         }
         let d = self.drag.take().unwrap();
         if let Some((date, calendar)) = self.schedule_target_at(p, ctx.input(|i| i.time)) {
-            self.assign_dropped_date(
-                d.source.note,
-                date,
-                d.shift || crate::system::shift_down(),
-                calendar,
-                d.source.occurrence,
-            );
-        } else if d.source.clear_on_miss || (d.source.calendar_band && outside_app(ctx, p)) {
+            let shift = d.shift || crate::system::shift_down();
+            if !self.dropped_in_place(&d, date, shift) {
+                self.assign_dropped_date(d.source.note, date, shift, calendar, d.source.occurrence);
+            }
+        } else if (d.source.clear_on_miss || d.source.calendar_band) && outside_app(ctx, p) {
             self.unschedule(d.source.note);
         }
     }
     pub fn drag_source(&mut self, ui: &egui::Ui, r: &egui::Response, note: usize, card: bool) {
         self.sources.push(Source {
+            id: Some(r.id),
             viewport: ui.ctx().viewport_id(),
             layer: ui.layer_id(),
             rect: r.rect.intersect(ui.clip_rect()),
@@ -283,6 +298,28 @@ impl App {
             calendar_band: false,
             occurrence: None,
         });
+    }
+    /// Whether a memo's row or bar is at `pos` in the window.
+    fn on_row(&self, viewport: ViewportId, pos: Pos2) -> bool {
+        self.sources
+            .iter()
+            .any(|s| s.viewport == viewport && s.rect.contains(pos))
+    }
+    /// The day of the calendar cell or list at `pos` in the window.
+    fn day_at(&self, ctx: &egui::Context, viewport: ViewportId, pos: Pos2) -> Option<NaiveDate> {
+        self.targets.iter().rev().find_map(|t| {
+            let at = ctx
+                .layer_transform_from_global(t.layer)
+                .map_or(pos, |f| f * pos);
+            match t.kind {
+                Destination::Date(d) | Destination::DayList(d)
+                    if t.viewport == viewport && t.rect.contains(at) =>
+                {
+                    Some(d)
+                }
+                _ => None,
+            }
+        })
     }
     pub fn drag_input(&mut self, ctx: &egui::Context) {
         let viewport = ctx.viewport_id();
@@ -315,8 +352,16 @@ impl App {
                                             * pos,
                                     )
                             })
+                            .filter(|s| {
+                                // The widget itself was pressed, not one
+                                // that lies on it.
+                                s.id.is_none_or(|id| {
+                                    ctx.read_response(id).is_some_and(|r| r.hovered())
+                                })
+                            })
                             .cloned()
                         {
+                            let from = self.day_at(ctx, viewport, pos);
                             let initial = if source.folder {
                                 Vec2::ZERO
                             } else {
@@ -324,6 +369,7 @@ impl App {
                             };
                             self.drag = Some(Drag {
                                 source,
+                                from,
                                 origin: pos,
                                 initial,
                                 current: pos,
@@ -342,14 +388,14 @@ impl App {
                     if let Some(d) = &mut self.drag {
                         if d.source.viewport == viewport {
                             d.current = pos;
-                            d.moved |= d.origin.distance(pos) > 4.;
-                            if d.source.card && d.origin.distance(pos) > 4. {
+                            d.moved |= d.origin.distance(pos) > FAR;
+                            if d.source.card && d.moved {
                                 self.data.notes[d.source.note].pos = (d.initial
                                     + (pos - d.origin)
                                         / ctx
                                             .layer_transform_to_global(d.source.layer)
                                             .map_or(1., |t| t.scaling))
-                                .clamp(Vec2::ZERO, Vec2::new(1196., 766.));
+                                .max(Vec2::ZERO);
                             }
                         }
                     }
@@ -368,16 +414,25 @@ impl App {
                         {
                             continue;
                         }
-                        if (d.source.viewport == viewport && d.origin.distance(pos) > 4.)
-                            || (d.source.viewport != viewport && d.moved)
+                        let here = d.source.viewport == viewport;
+                        if (here && (d.moved || d.origin.distance(pos) > FAR)) || (!here && d.moved)
                         {
+                            // Back where it was taken: nothing happens.
+                            if here && !d.source.card && !d.source.folder {
+                                let p = ctx
+                                    .layer_transform_from_global(d.source.layer)
+                                    .map_or(pos, |t| t * pos);
+                                if d.source.rect.contains(p) {
+                                    continue;
+                                }
+                            }
                             if d.source.card {
                                 self.data.notes[d.source.note].pos = (d.initial
                                     + (pos - d.origin)
                                         / ctx
                                             .layer_transform_to_global(d.source.layer)
                                             .map_or(1., |t| t.scaling))
-                                .clamp(Vec2::ZERO, Vec2::new(1196., 766.));
+                                .max(Vec2::ZERO);
                             } else if let Some(t) = self
                                 .targets
                                 .iter()
@@ -394,7 +449,10 @@ impl App {
                             {
                                 match t.kind {
                                     Destination::Date(date) => {
-                                        if !d.source.folder {
+                                        let shift = modifiers.shift || d.shift;
+                                        if !d.source.folder
+                                            && !self.dropped_in_place(&d, date, shift)
+                                        {
                                             self.assign_dropped_date(
                                                 d.source.note,
                                                 date,
@@ -405,27 +463,26 @@ impl App {
                                         }
                                     }
                                     Destination::DayList(date) => {
-                                        if !d.source.folder {
-                                            if d.source.clear_on_miss
-                                                && !modifiers.shift
-                                                && !d.shift
-                                                && d.source.viewport == viewport
-                                                && t.rect.contains(d.source.rect.center())
-                                                && d.source.occurrence == Some(date)
-                                                && !self.sources.iter().any(|s| {
-                                                    s.viewport == viewport && s.rect.contains(pos)
-                                                })
-                                            {
-                                                self.data.notes[d.source.note].clear_schedule();
-                                            } else {
-                                                self.assign_dropped_date(
-                                                    d.source.note,
-                                                    date,
-                                                    modifiers.shift || d.shift,
-                                                    false,
-                                                    None,
-                                                );
-                                            }
+                                        let shift = modifiers.shift || d.shift;
+                                        let empty = !self.on_row(viewport, pos);
+                                        if d.source.folder {
+                                        } else if !self.dropped_in_place(&d, date, shift) {
+                                            self.assign_dropped_date(
+                                                d.source.note,
+                                                date,
+                                                shift,
+                                                false,
+                                                d.source.occurrence,
+                                            );
+                                        } else if d.source.clear_on_miss && here && empty {
+                                            // Out of the day's list, onto
+                                            // the empty place below it.
+                                            self.unschedule(d.source.note);
+                                        }
+                                    }
+                                    Destination::Unschedule => {
+                                        if d.source.clear_on_miss && !self.on_row(viewport, pos) {
+                                            self.unschedule(d.source.note);
                                         }
                                     }
                                     Destination::WikiFolder(folder) => {
@@ -476,20 +533,20 @@ impl App {
                                     screen * ctx.pixels_per_point(),
                                     ctx.input(|i| i.time),
                                 ) {
-                                    self.assign_dropped_date(
-                                        d.source.note,
-                                        date,
-                                        modifiers.shift || d.shift,
-                                        calendar,
-                                        d.source.occurrence,
-                                    );
-                                } else if d.source.calendar_band
+                                    let shift = modifiers.shift || d.shift;
+                                    if !self.dropped_in_place(&d, date, shift) {
+                                        self.assign_dropped_date(
+                                            d.source.note,
+                                            date,
+                                            shift,
+                                            calendar,
+                                            d.source.occurrence,
+                                        );
+                                    }
+                                } else if (d.source.calendar_band || d.source.clear_on_miss)
                                     && outside_app(ctx, screen * ctx.pixels_per_point())
                                 {
                                     self.unschedule(d.source.note);
-                                } else if d.source.clear_on_miss && !d.source.rect.contains(pos) {
-                                    self.data.notes[d.source.note].clear_schedule();
-                                    self.toast = "일정을 지웠습니다".into();
                                 }
                             }
                         }
@@ -546,6 +603,7 @@ mod tests {
         Source {
             viewport: ViewportId::ROOT,
             layer: egui::LayerId::background(),
+            id: None,
             rect: Rect::from_min_max(Pos2::new(10., 10.), Pos2::new(100., 50.)),
             note: 0,
             card: false,
@@ -601,14 +659,117 @@ mod tests {
     fn only_schedule_list_drag_out_removes_schedule() {
         let day = NaiveDate::from_ymd_opt(2026, 11, 17).unwrap();
         let mut a = App::sample(day);
-        let mut source = source();
-        source.clear_on_miss = true;
-        a.sources.push(source);
         a.data.notes[0].deadline = true;
-        simulate(&mut a, Pos2::new(30., 30.), Pos2::new(500., 500.));
+        let list = |a: &mut App| {
+            let mut row = source();
+            row.clear_on_miss = true;
+            a.sources.push(row.clone());
+            row.rect = row.rect.translate(Vec2::new(0., 45.));
+            row.note = 1;
+            a.sources.push(row);
+            a.targets.push(Target {
+                viewport: ViewportId::ROOT,
+                layer: egui::LayerId::background(),
+                rect: Rect::from_min_max(Pos2::ZERO, Pos2::new(200., 400.)),
+                kind: Destination::Unschedule,
+            });
+        };
+        // On another row nothing happens.
+        list(&mut a);
+        simulate(&mut a, Pos2::new(30., 30.), Pos2::new(40., 70.));
+        assert_eq!(a.data.notes[0].date, Some(day));
+        // On the empty part of the list it is no longer due.
+        list(&mut a);
+        simulate(&mut a, Pos2::new(30., 30.), Pos2::new(60., 300.));
         assert!(a.data.notes[0].date.is_none());
         assert!(!a.data.notes[0].deadline);
         assert!(a.data.notes[0].repeat.is_none());
+    }
+    #[test]
+    fn a_click_that_slips_changes_no_schedule() {
+        let day = NaiveDate::from_ymd_opt(2026, 11, 17).unwrap();
+        let mut a = App::sample(day);
+        let n = &mut a.data.notes[0];
+        (n.date, n.duration) = (Some(day), 5);
+        let before = crate::message::Schedule::of(&a.data.notes[0]);
+        // The day list beside the calendar with the third day chosen, and
+        // the band in the grid.
+        for (kind, occurrence) in [
+            (Destination::DayList(day + chrono::Duration::days(2)), None),
+            (
+                Destination::DayList(day + chrono::Duration::days(2)),
+                Some(day + chrono::Duration::days(2)),
+            ),
+            (Destination::Date(day), Some(day)),
+        ] {
+            for to in [
+                Pos2::new(36., 34.),
+                Pos2::new(60., 45.),
+                Pos2::new(60., 80.),
+            ] {
+                let mut row = source();
+                row.occurrence = occurrence;
+                a.sources.push(row);
+                a.targets.push(Target {
+                    viewport: ViewportId::ROOT,
+                    layer: egui::LayerId::background(),
+                    rect: Rect::from_min_max(Pos2::ZERO, Pos2::new(200., 400.)),
+                    kind: kind.clone(),
+                });
+                simulate(&mut a, Pos2::new(30., 30.), to);
+                assert_eq!(crate::message::Schedule::of(&a.data.notes[0]), before);
+            }
+        }
+    }
+    #[test]
+    fn a_scroll_bar_over_a_row_does_not_drag_the_row() {
+        let day = NaiveDate::from_ymd_opt(2026, 11, 17).unwrap();
+        let mut a = App::sample(day);
+        let ctx = egui::Context::default();
+        let bar = Rect::from_min_max(Pos2::new(90., 0.), Pos2::new(100., 200.));
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for (from, gone) in [(Pos2::new(95., 30.), false), (Pos2::new(40., 30.), true)] {
+            let to = Pos2::new(from.x, 180.);
+            for events in [
+                vec![],
+                vec![egui::Event::PointerMoved(from)],
+                vec![button(from, true)],
+                vec![egui::Event::PointerMoved(to)],
+                vec![button(to, false)],
+            ] {
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    a.drag_input(ctx);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let mut row = source();
+                        let r = ui.interact(
+                            row.rect,
+                            egui::Id::new("row"),
+                            egui::Sense::click_and_drag(),
+                        );
+                        ui.interact(bar, egui::Id::new("bar"), egui::Sense::drag());
+                        (row.id, row.layer) = (Some(r.id), ui.layer_id());
+                        row.clear_on_miss = true;
+                        a.targets.push(Target {
+                            viewport: ViewportId::ROOT,
+                            layer: ui.layer_id(),
+                            rect: Rect::from_min_max(Pos2::ZERO, Pos2::new(200., 400.)),
+                            kind: Destination::Unschedule,
+                        });
+                        a.sources.push(row);
+                    });
+                });
+            }
+            assert_eq!(a.data.notes[0].date.is_none(), gone, "{from:?}");
+        }
     }
     #[test]
     fn dropping_a_calendar_band_outside_keeps_the_memo() {
@@ -740,6 +901,7 @@ mod zoom_tests {
         let mut a = App::sample(date);
         let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::new("zoom_test"));
         a.sources.push(Source {
+            id: None,
             viewport: ViewportId::ROOT,
             layer,
             rect: Rect::from_min_max(Pos2::new(10., 10.), Pos2::new(100., 50.)),

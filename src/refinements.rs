@@ -310,6 +310,7 @@ impl App {
     }
     pub fn folder_source(&mut self, ui: &egui::Ui, r: &egui::Response, f: usize) {
         self.sources.push(crate::dragging::Source {
+            id: Some(r.id),
             viewport: ui.ctx().viewport_id(),
             layer: ui.layer_id(),
             rect: r.rect.intersect(ui.clip_rect()),

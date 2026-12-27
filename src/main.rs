@@ -22,6 +22,7 @@ mod keys;
 mod lists;
 mod magnet;
 mod media;
+mod message;
 mod model;
 mod native_window;
 #[cfg(test)]
@@ -170,6 +171,8 @@ struct App {
     journal_date: String,
     toast: String,
     toast_shown: (String, f64),
+    /// What the button of the message named here takes back.
+    undo: Option<(String, message::Undo)>,
     arrange: Option<studio::Arrange>,
     date_edit: String,
     time_edit: String,
@@ -351,6 +354,7 @@ impl App {
             journal_date: today.to_string(),
             toast: String::new(),
             toast_shown: (String::new(), 0.),
+            undo: None,
             arrange: None,
             date_edit: String::new(),
             time_edit: String::new(),
@@ -635,6 +639,7 @@ impl eframe::App for App {
         self.folder_frame(ctx.input(|i| i.time));
         self.check_alarms(ctx);
         self.tray_notice(ctx);
+        self.message_window(ctx);
         let look = self.look();
         self.clipboard.clipboy_window(ctx, &|c: &egui::Context| {
             look.apply(c);
@@ -857,7 +862,6 @@ impl App {
             self.main_ui(ctx);
             self.picker_window(ctx);
             self.scope_dialog(ctx);
-            self.toast_overlay(ctx);
             self.studio.edge.block_main_input(ctx, self.settings);
         });
     }
@@ -1065,7 +1069,7 @@ impl App {
                     egui::ScrollArea::vertical()
                         .id_salt(("page_scroll", self.page))
                         .show(ui, |ui| {
-                            ui.set_min_width((ui.available_width() - 8.).max(200.));
+                            ui.set_width((ui.available_width() - 10.).max(200.));
                             match self.page {
                                 1 => self.wiki(ui),
                                 0 | 2 | 3 => self.agenda(ui, self.page),
@@ -1442,75 +1446,6 @@ impl App {
         {
             self.settings = !self.settings;
         }
-    }
-    fn toast_overlay(&mut self, ctx: &egui::Context) {
-        let now = ctx.input(|i| i.time);
-        if self.toast.is_empty() {
-            return;
-        }
-        if self.toast_shown.0 != self.toast {
-            self.toast_shown = (self.toast.clone(), now);
-        }
-        // A toast that can undo what it tells (development views, M5.6)
-        // has a button, stays longer and waits while the pointer is on it.
-        #[cfg(feature = "catalog-revamp")]
-        let button = self.catalog_toast_button();
-        #[cfg(not(feature = "catalog-revamp"))]
-        let button: Option<&str> = None;
-        let life = if button.is_some() { 6.0 } else { 3.2 };
-        let age = now - self.toast_shown.1;
-        if age > life {
-            self.toast.clear();
-            return;
-        }
-        let alpha = ((life - age) / 0.4).clamp(0., 1.) as f32;
-        let screen = ctx.screen_rect();
-        let mut pressed = false;
-        let area = egui::Area::new(egui::Id::new("toast"))
-            .order(egui::Order::Tooltip)
-            .fixed_pos(egui::pos2(screen.center().x, screen.bottom() - 28.))
-            .pivot(egui::Align2::CENTER_BOTTOM)
-            .interactable(button.is_some())
-            .show(ctx, |ui| {
-                egui::Frame::NONE
-                    .fill(Color32::from_rgba_unmultiplied(
-                        40,
-                        39,
-                        37,
-                        (235. * alpha) as u8,
-                    ))
-                    .corner_radius(8.)
-                    .inner_margin(egui::Margin::symmetric(14, 8))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(&self.toast)
-                                    .color(Color32::from_white_alpha((255. * alpha) as u8)),
-                            );
-                            if let Some(name) = button {
-                                ui.add_space(6.);
-                                pressed = ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new(name)
-                                                .strong()
-                                                .color(Color32::from_rgb(255, 196, 120)),
-                                        )
-                                        .frame(false),
-                                    )
-                                    .clicked();
-                            }
-                        });
-                    });
-            });
-        if button.is_some() && area.response.contains_pointer() {
-            self.toast_shown.1 = now - 0.5;
-        }
-        if pressed {
-            #[cfg(feature = "catalog-revamp")]
-            self.catalog_toast_press();
-        }
-        ctx.request_repaint_after(std::time::Duration::from_millis(50));
     }
     /// Dialogs that belong to the application rather than to one window.
     fn global_dialogs(&mut self, ctx: &egui::Context) {

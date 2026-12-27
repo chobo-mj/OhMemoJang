@@ -1093,12 +1093,15 @@ impl App {
         }
         self.drop_sticker(&d, None);
         if let Some((date, calendar)) = target {
+            // A schedule of several days moves as a whole.
+            let n = &self.data.notes[d.note];
+            let whole = n.date.filter(|_| n.duration > 1 && !n.deadline);
             self.assign_dropped_date(
                 d.note,
                 date,
                 d.shift || crate::system::shift_down(),
                 calendar,
-                None,
+                whole,
             );
             if let Some(w) = self.studio.windows.get_mut(&d.note) {
                 w.mode = d.mode;

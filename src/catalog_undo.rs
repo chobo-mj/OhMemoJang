@@ -218,7 +218,7 @@ mod tests {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| app.catalog_ui(ui));
-                app.toast_overlay(ctx);
+                app.message_window(ctx);
             },
         )
     }

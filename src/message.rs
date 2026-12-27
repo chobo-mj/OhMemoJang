@@ -1,0 +1,272 @@
+//! Short messages about what was just done, shown in the window where it was
+//! done, with a button that takes it back where that is possible.
+use crate::*;
+use model::Note;
+use std::collections::BTreeMap;
+
+/// When a memo is due: everything a drop or "일정 빼기" can change.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Schedule {
+    date: Option<NaiveDate>,
+    deadline: bool,
+    duration: u16,
+    time: chrono::NaiveTime,
+    end_time: Option<chrono::NaiveTime>,
+    repeat: repeat::Repeat,
+    recurring: bool,
+    done: bool,
+    completed: Option<chrono::NaiveDateTime>,
+    occurrence_completed: BTreeMap<NaiveDate, chrono::NaiveDateTime>,
+    occurrence_comments: BTreeMap<NaiveDate, Vec<String>>,
+}
+impl Schedule {
+    pub fn of(n: &Note) -> Self {
+        Self {
+            date: n.date,
+            deadline: n.deadline,
+            duration: n.duration,
+            time: n.time,
+            end_time: n.end_time,
+            repeat: n.repeat,
+            recurring: n.recurring,
+            done: n.done,
+            completed: n.completed,
+            occurrence_completed: n.occurrence_completed.clone(),
+            occurrence_comments: n.occurrence_comments.clone(),
+        }
+    }
+    fn give(self, n: &mut Note) {
+        n.date = self.date;
+        n.deadline = self.deadline;
+        n.duration = self.duration;
+        n.time = self.time;
+        n.end_time = self.end_time;
+        n.repeat = self.repeat;
+        n.recurring = self.recurring;
+        n.done = self.done;
+        n.completed = self.completed;
+        n.occurrence_completed = self.occurrence_completed;
+        n.occurrence_comments = self.occurrence_comments;
+    }
+}
+
+/// What "되돌리기" takes back.
+pub enum Undo {
+    Schedule(usize, Box<Schedule>),
+    /// Memos that went to the trash; with whether each was open.
+    Trash(Vec<(usize, bool)>),
+}
+
+impl App {
+    /// Tells what was done; the button beside it takes it back.
+    pub fn say_undoable(&mut self, text: String, undo: Undo) {
+        self.undo = Some((text.clone(), undo));
+        self.toast = text;
+        // The same words again are a new message.
+        self.toast_shown = (String::new(), 0.);
+    }
+    fn take_back(&mut self, undo: Undo) {
+        match undo {
+            Undo::Schedule(i, was) => {
+                if let Some(n) = self.data.notes.get_mut(i) {
+                    was.give(n);
+                }
+            }
+            Undo::Trash(memos) => {
+                for (i, open) in memos {
+                    if self.data.notes.get(i).is_none_or(|n| !n.deleted) {
+                        continue;
+                    }
+                    self.restore_note(i);
+                    if let Some(w) = self.studio.windows.get_mut(&i).filter(|_| open) {
+                        w.open = true;
+                    }
+                }
+            }
+        }
+        lists::CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.saving.request();
+    }
+
+    /// The name of the message's button, if it has one.
+    fn message_button(&self) -> Option<&'static str> {
+        #[cfg(feature = "catalog-revamp")]
+        if let Some(name) = self.catalog_toast_button() {
+            return Some(name);
+        }
+        let mine = self.undo.as_ref().is_some_and(|(t, _)| *t == self.toast);
+        mine.then_some("되돌리기")
+    }
+    fn message_pressed(&mut self) {
+        #[cfg(feature = "catalog-revamp")]
+        if self.catalog_toast_button().is_some() {
+            self.catalog_toast_press();
+            return;
+        }
+        if let Some((_, undo)) = self.undo.take() {
+            self.take_back(undo);
+            self.toast.clear();
+        }
+    }
+
+    /// Shows the message in a window of its own, over the lower edge of the
+    /// window the user is working in, or below it if it is a small one.
+    pub fn message_window(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        if self.toast.is_empty() {
+            return;
+        }
+        if self.toast_shown.0 != self.toast {
+            self.toast_shown = (self.toast.clone(), now);
+        }
+        let button = self.message_button();
+        let life = if button.is_some() { 7. } else { 3.2 };
+        let left = life - (now - self.toast_shown.1);
+        if left <= 0. {
+            self.toast.clear();
+            return;
+        }
+        let font = egui::FontId::proportional(13.);
+        let width = |s: &str| {
+            ctx.fonts(|f| f.layout_no_wrap(s.to_owned(), font.clone(), Color32::WHITE))
+                .size()
+                .x
+        };
+        let text = shorten(&self.toast, 70);
+        let size = Vec2::new(
+            (width(&text) + button.map_or(0., |b| width(b) + 22.) + 30.).ceil(),
+            36.,
+        );
+        let (mut pressed, mut hovered) = (false, false);
+        let mut draw = |ui: &mut egui::Ui, rect: egui::Rect| {
+            let fill = Color32::from_rgb(44, 43, 41);
+            ui.painter().rect_filled(rect, 9., fill);
+            ui.painter().text(
+                rect.left_center() + Vec2::new(15., 0.),
+                egui::Align2::LEFT_CENTER,
+                &text,
+                font.clone(),
+                Color32::WHITE,
+            );
+            let Some(name) = button else {
+                return;
+            };
+            let place = egui::Rect::from_min_max(
+                egui::pos2(rect.right() - width(name) - 26., rect.top() + 4.),
+                rect.max - Vec2::splat(4.),
+            );
+            let r = ui.interact(place, ui.id().with("undo"), egui::Sense::click());
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+            if r.hovered() {
+                ui.painter()
+                    .rect_filled(place, 6., Color32::from_white_alpha(28));
+            }
+            ui.painter().text(
+                place.center(),
+                egui::Align2::CENTER_CENTER,
+                name,
+                font.clone(),
+                Color32::from_rgb(255, 196, 120),
+            );
+            pressed = r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+            hovered = ui.rect_contains_pointer(rect);
+        };
+        if cfg!(test) {
+            // Without windows of their own.
+            let at = ctx.screen_rect().center_bottom() - Vec2::new(size.x * 0.5, 64.);
+            egui::Area::new(egui::Id::new("message"))
+                .order(egui::Order::Tooltip)
+                .fixed_pos(at)
+                .show(ctx, |ui| {
+                    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    draw(ui, rect);
+                });
+        } else {
+            let Some(host) = chrome::host(ctx) else {
+                // Nobody is looking: gone when its time is over.
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+                return;
+            };
+            let Some(over) = win_style::rect_of(host.hwnd) else {
+                return;
+            };
+            let scale = win_style::scale_of(host.hwnd);
+            let small = over.height() < 420. * scale;
+            let below = if small { -8. } else { size.y + 26. };
+            let at = egui::pos2(
+                over.center().x - size.x * scale * 0.5,
+                over.bottom() - below * scale,
+            );
+            let at = native_window::screen_at(over.center()).map_or(at, |s| {
+                native_window::fit_position(at, size * scale, s.work)
+            });
+            let id = egui::ViewportId::from_hash_of("message");
+            native_window::keep_at(ctx, id, at, size);
+            let builder = egui::ViewportBuilder::default()
+                .with_title("OhMemoJang · 알림")
+                .with_decorations(false)
+                .with_resizable(false)
+                .with_taskbar(false)
+                .with_active(false)
+                .with_transparent(true)
+                .with_window_level(egui::WindowLevel::AlwaysOnTop);
+            ctx.show_viewport_immediate(id, builder, |ctx, _| {
+                win_style::shape(ctx, (left / 0.3).min(1.) as f32);
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| draw(ui, ui.max_rect()));
+            });
+        }
+        if pressed {
+            self.message_pressed();
+            ctx.request_repaint();
+            return;
+        }
+        // It stays while the pointer is on it.
+        if hovered && button.is_some() {
+            self.toast_shown.1 = now - (life - 1.5);
+        }
+        // Drawn again only to fade away.
+        let wait = if left > 0.3 { left - 0.3 } else { 0.05 };
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_schedule_taken_out_comes_back_whole() {
+        let day = NaiveDate::from_ymd_opt(2026, 11, 17).unwrap();
+        let mut a = App::sample(day);
+        let n = &mut a.data.notes[0];
+        n.duration = 3;
+        n.occurrence_completed
+            .insert(day, day.and_hms_opt(9, 0, 0).unwrap());
+        n.repeat = repeat::Repeat::default();
+        n.recurring = true;
+        let was = Schedule::of(&a.data.notes[0]);
+        a.unschedule(0);
+        assert_ne!(Schedule::of(&a.data.notes[0]), was);
+        assert_eq!(a.message_button(), Some("되돌리기"));
+        a.message_pressed();
+        assert_eq!(Schedule::of(&a.data.notes[0]), was);
+        assert_eq!(a.message_button(), None);
+        // Another message has no such button.
+        a.unschedule(0);
+        a.toast = "저장했습니다".into();
+        assert_eq!(a.message_button(), None);
+    }
+
+    #[test]
+    fn a_memo_in_the_trash_comes_back_with_its_window() {
+        let day = NaiveDate::from_ymd_opt(2026, 11, 17).unwrap();
+        let mut a = App::sample(day);
+        a.open_sticker(1, None);
+        a.trash_note(1);
+        assert!(a.data.notes[1].deleted && !a.studio.windows[&1].open);
+        a.message_pressed();
+        assert!(!a.data.notes[1].deleted && a.studio.windows[&1].open);
+    }
+}

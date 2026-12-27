@@ -380,7 +380,7 @@ impl App {
             .id_salt(("page_scroll", self.page))
             .auto_shrink([false, false])
             .show(&mut list, |ui| {
-                ui.set_min_width((ui.available_width() - 8.).max(200.));
+                ui.set_width((ui.available_width() - 10.).max(200.));
                 self.agenda(ui, self.page);
             });
         let handle = Rect::from_min_max(
@@ -460,6 +460,7 @@ impl App {
         let today = Local::now().date_naive();
         self.filters(ui);
         ui.add_space(14.);
+        let top = ui.cursor().top();
         if mode == 0 {
             crate::tutorial::mark(
                 ui.ctx(),
@@ -532,6 +533,47 @@ impl App {
             }
             ui.add_space(18.);
         }
+        self.unschedule_area(ui, top);
+    }
+    /// The part of a to-do list without rows, from `top` down: a memo dropped
+    /// there is taken out of the schedule. Says so while one is over it.
+    fn unschedule_area(&mut self, ui: &egui::Ui, top: f32) {
+        let mut area = ui.clip_rect();
+        area.min.y = area.min.y.max(top);
+        if !area.is_positive() {
+            return;
+        }
+        self.targets.push(dragging::Target {
+            viewport: ui.ctx().viewport_id(),
+            layer: ui.layer_id(),
+            rect: area,
+            kind: dragging::Destination::Unschedule,
+        });
+        let carried = self
+            .drag
+            .as_ref()
+            .is_some_and(|d| d.list_preview().is_some());
+        let at = ui.input(|i| i.pointer.latest_pos());
+        let Some(at) = at.filter(|p| carried && area.contains(*p)) else {
+            return;
+        };
+        let here = ui.ctx().viewport_id();
+        let row = |s: &dragging::Source| s.viewport == here && s.rect.contains(at);
+        if self.sources.iter().any(row) {
+            return;
+        }
+        let p = ui.ctx().layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::Id::new("unschedule_hint"),
+        ));
+        let text = p.layout_no_wrap(
+            "놓으면 일정에서 빼요".into(),
+            egui::FontId::proportional(12.),
+            Color32::WHITE,
+        );
+        let tag = Rect::from_min_size(at + Vec2::new(14., 12.), text.size() + Vec2::new(18., 10.));
+        p.rect_filled(tag, 6., Color32::from_rgb(44, 43, 41));
+        p.galley(tag.min + Vec2::new(9., 5.), text, Color32::WHITE);
     }
     pub fn calendar(&mut self, ui: &mut egui::Ui) {
         self.calendar_grid(ui);
@@ -1634,12 +1676,16 @@ impl App {
     /// '일정 제외': the memo stays (with its content and alarm), only its
     /// schedule goes, so it leaves the calendar's schedule view.
     pub(crate) fn unschedule(&mut self, i: usize) {
+        let was = crate::message::Schedule::of(&self.data.notes[i]);
         self.data.notes[i].clear_schedule();
         if let Some(w) = self.studio.windows.get_mut(&i) {
             w.schedule_start = None;
             w.occurrence = None;
         }
-        self.toast = "메모는 두고 일정만 뺐습니다".into();
+        self.say_undoable(
+            "메모는 두고 일정만 뺐습니다".into(),
+            crate::message::Undo::Schedule(i, Box::new(was)),
+        );
     }
     /// Right click on a memo in the calendar grid.
     fn band_menu(&mut self, response: &egui::Response, i: usize, occurrence: Option<NaiveDate>) {

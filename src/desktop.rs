@@ -623,10 +623,14 @@ impl App {
         self.desktop
             .deleted_at
             .insert(i, Local::now().naive_local());
+        let mut open = false;
         if let Some(w) = self.studio.windows.get_mut(&i) {
-            w.open = false;
+            open = std::mem::replace(&mut w.open, false);
         }
-        self.toast = "휴지통으로 옮겼습니다".into();
+        self.say_undoable(
+            "휴지통으로 옮겼습니다".into(),
+            crate::message::Undo::Trash(vec![(i, open)]),
+        );
     }
     pub fn restore_note(&mut self, i: usize) {
         if !self.data.notes[i].purged {
