@@ -211,7 +211,7 @@ impl App {
                 (true, "← 이전 위치", !t.back.is_empty()),
                 (false, "다음 위치 →", !t.forward.is_empty()),
             ] {
-                if available && ui.small_button(label).clicked() {
+                if available && ui.button(label).clicked() {
                     t.history = Some(back);
                 }
             }
@@ -221,16 +221,16 @@ impl App {
                 } else {
                     "미리보기 중인 메모의 그룹이 접혀 있어요"
                 });
-                if ui.small_button("위치 보기").clicked() {
+                if ui.button("위치 보기").clicked() {
                     t.jump = Some((tab, id));
                 }
             }
             if let Some(id) = t.created {
-                if ui.small_button("새 메모가 있는 곳 보기").clicked() {
+                if ui.button("새 메모가 있는 곳 보기").clicked() {
                     t.jump = Some((tab, id));
                     t.created = None;
                 }
-                if ui.small_button("닫기").clicked() {
+                if ui.button("닫기").clicked() {
                     t.created = None;
                 }
             }

@@ -1613,8 +1613,7 @@ impl App {
                 let now = ctx.input(|v| v.time);
                 let changes = crate::lists::CHANGES.load(std::sync::atomic::Ordering::Relaxed);
                 if may_rest(self.quiet(ctx, i, &w, key, changes, now)) {
-                    let rest = egui::Id::new("eframe_rest").with(ctx.viewport_id());
-                    ctx.data_mut(|d| d.insert_temp(rest, true));
+                    crate::ui::keep_picture(ctx);
                     rested = true;
                     return;
                 }
@@ -2257,8 +2256,7 @@ impl App {
             since_drawn: now - drawn_at,
         });
         if rests {
-            let rest = egui::Id::new("eframe_rest").with(ctx.viewport_id());
-            ctx.data_mut(|d| d.insert_temp(rest, true));
+            crate::ui::keep_picture(ctx);
         }
         rests
     }

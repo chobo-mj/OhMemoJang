@@ -168,23 +168,21 @@ impl App {
             return;
         }
         let full = ui.available_rect_before_wrap();
-        let Some(id) = self.project_dock.selected else {
+        if self.project_dock.selected.is_none() {
             self.dock_list(ui, full);
             return;
-        };
+        }
         let beside = full.width() >= WIDE;
         let share = self.project_dock.prefs.split[usize::from(beside)];
         let (list, border, memo) = panes(full, beside, share);
         self.dock_list(ui, list);
         self.dock_border(ui, full, border, beside, memo);
-        // Not the one the click was on just now: that comes with the next
-        // frame, once the list has made room for it.
-        if self.project_dock.selected == Some(id) {
+        // Maybe another one than before: the list may just have been clicked.
+        // Leaving it out until the next frame would show as a blink.
+        if let Some(id) = self.project_dock.selected {
             let mut page = ui.new_child(UiBuilder::new().max_rect(memo).id_salt("dock_memo"));
             page.set_clip_rect(memo.intersect(ui.clip_rect()));
             self.dock_memo(&mut page, id);
-        } else {
-            ui.ctx().request_repaint();
         }
     }
 
@@ -228,7 +226,7 @@ impl App {
         for p in self.dock_projects() {
             let on = self.in_project_dock(p);
             let color = self.dock_project_color(p);
-            if choice(ui, color, &self.data.projects[p], on) {
+            if choice(ui, p, color, &self.data.projects[p], on) {
                 self.choose_dock_project(p, !on);
             }
         }
@@ -491,7 +489,10 @@ impl App {
         });
         match act {
             Some(0) => self.take_out_dock_note(id),
-            Some(1) => self.open_editor_on(id, day),
+            Some(1) => {
+                self.take_out_dock_note(id);
+                self.open_editor_on(id, day);
+            }
             Some(_) => self.trash_note(id),
             None if ticked => self.tick_dock_note(ui.ctx(), id, day, done),
             None if r.double_clicked() => self.take_out_dock_note(id),
@@ -664,11 +665,13 @@ impl App {
                 });
             });
             self.consume_body_project(id);
-            // As in a sticker: once the first line is written.
+            // As in a sticker: once the first line is written, here (it may
+            // be open in another window as well).
             let written = {
                 let n = &self.data.notes[id];
-                let away = ui.input(|i| i.viewport().focused == Some(false));
-                n.document.active == 0 && (away || n.body.contains('\n'))
+                let leaves = |e: &egui::Event| matches!(e, egui::Event::WindowFocused(false));
+                let left = ui.input(|i| i.events.iter().any(leaves));
+                n.document.active == 0 && (left || n.body.contains('\n'))
             };
             if written && !self.project_dock.title_cleared {
                 self.name_dock_note(id);
@@ -716,8 +719,8 @@ pub(super) fn reveal(k: usize, from: f32, height: f32) -> Option<f32> {
 }
 
 /// A project with a tick: it is in the notebook, or not.
-fn choice(ui: &mut egui::Ui, color: Color32, name: &str, on: bool) -> bool {
-    let (rect, r) = row(ui, ("dock_choice", name), false);
+fn choice(ui: &mut egui::Ui, id: usize, color: Color32, name: &str, on: bool) -> bool {
+    let (rect, r) = row(ui, ("dock_choice", id), false);
     r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, name));
     let middle = rect.center().y;
     bookmark(ui, rect.left() + 9., middle, color);
@@ -729,7 +732,7 @@ fn choice(ui: &mut egui::Ui, color: Color32, name: &str, on: bool) -> bool {
     );
     let mut ticked = on;
     let at = Pos2::new(rect.right() - 17., middle);
-    let changed = put(ui, at, 20., ("dock_tick", name), |ui| {
+    let changed = put(ui, at, 20., ("dock_tick", id), |ui| {
         look::round_check(ui, &mut ticked, None).changed()
     });
     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);

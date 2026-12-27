@@ -905,8 +905,7 @@ impl App {
             let now = ctx.input(|i| i.time);
             let changes = lists::CHANGES.load(std::sync::atomic::Ordering::Relaxed);
             if studio::may_rest(self.main_quiet(ctx, changes, now)) {
-                let rest = egui::Id::new("eframe_rest").with(ctx.viewport_id());
-                ctx.data_mut(|d| d.insert_temp(rest, true));
+                ui::keep_picture(ctx);
                 root.request_repaint_after(std::time::Duration::from_secs_f64(
                     studio::REST_MAX + 0.05,
                 ));

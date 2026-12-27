@@ -870,12 +870,12 @@ impl App {
             return;
         }
         ui.horizontal(|ui| {
-            if ui.small_button(format!("분류 추천 {n}건 보기")).clicked() {
+            if ui.button(format!("분류 추천 {n}건 보기")).clicked() {
                 let ids = std::mem::take(&mut self.catalog.revamp.rules.suggested);
                 self.catalog.revamp.rules.preview =
                     Some(self.triggered_preview(self.triggered_rows(&ids)));
             }
-            if ui.small_button("무시").clicked() {
+            if ui.button("무시").clicked() {
                 self.catalog.revamp.rules.suggested.clear();
             }
         });
@@ -922,10 +922,21 @@ impl App {
                 if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
                     close = true;
                 }
+                if lines.is_empty() {
+                    // What it is for, and the one thing to do.
+                    ui.add_space(70.);
+                    ui.vertical_centered(|ui| {
+                        ui.label("조건에 맞는 메모를 프로젝트나 폴더로 보내 줘요");
+                        ui.add_space(14.);
+                        let add = |ui: &mut egui::Ui| ui::primary(ui, "새 규칙");
+                        new = ui.add_enabled_ui(!read_only, add).inner.clicked();
+                    });
+                    return;
+                }
                 ui::hint(
-                ui,
-                "‘수동’ 규칙은 추천 아이콘을 눌러야 제안해요. 다른 방식은 메모를 고친 다음 프로젝트·폴더 화면에 오면 실행돼요",
-            );
+                    ui,
+                    "‘수동’ 규칙은 추천 아이콘을 눌러야 제안해요. 다른 방식은 메모를 고친 다음 프로젝트·폴더 화면에 오면 실행돼요",
+                );
                 if !self.catalog.revamp.rules.log.is_empty() {
                     ui.collapsing("자동 분류 기록 (이번 실행, 최근 50건)", |ui| {
                         egui::ScrollArea::vertical()
@@ -942,9 +953,6 @@ impl App {
                 egui::ScrollArea::vertical()
                     .max_height(280.)
                     .show(ui, |ui| {
-                        if lines.is_empty() {
-                            ui::hint(ui, "아직 규칙이 없어요");
-                        }
                         for (k, (_, name, enabled, line, ok)) in lines.iter().enumerate() {
                             ui.push_id(("rule", k), |ui| {
                                 ui.horizontal(|ui| {
@@ -985,20 +993,16 @@ impl App {
                         }
                     });
                 ui.add_space(6.);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icons::icon_button(ui, Icon::Close, "닫기").clicked() {
-                        close = true;
-                    }
-                    if ui
-                        .add_enabled_ui(!read_only && lines.len() < RULE_LIMIT, |ui| {
-                            icons::icon_button(ui, Icon::Plus, "새 규칙")
-                        })
-                        .inner
-                        .clicked()
-                    {
-                        new = true;
-                    }
-                });
+                let more = !read_only && lines.len() < RULE_LIMIT;
+                let add = |ui: &mut egui::Ui| {
+                    icons::text_button(
+                        ui,
+                        Icon::Plus,
+                        "새 규칙",
+                        "조건에 맞는 메모를 어디로 보낼지 정해요",
+                    )
+                };
+                new = ui.add_enabled_ui(more, add).inner.clicked();
             },
         );
         if let Some((k, code)) = act {

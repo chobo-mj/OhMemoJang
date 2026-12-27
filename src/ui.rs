@@ -377,6 +377,9 @@ pub fn apply(ctx: &egui::Context, palette: Palette, family: egui::FontFamily, bo
         s.spacing.scroll.floating_allocated_width = 0.;
         s.spacing.scroll.dormant_handle_opacity = 0.;
         s.spacing.scroll.dormant_background_opacity = 0.;
+        // Not a black bar under the pointer.
+        s.spacing.scroll.active_handle_opacity = 0.35;
+        s.spacing.scroll.interact_handle_opacity = 0.5;
         s.interaction.selectable_labels = false;
         // A tooltip shows only once the pointer has rested on a widget
         // (tooltip_delay). With egui's grace time, the tooltip of each icon
@@ -1103,6 +1106,13 @@ pub fn main_viewport() -> ViewportId {
     ViewportId::from_hash_of("ohmemojang_main")
 }
 
+/// Nothing is drawn for the window this frame: it keeps its last picture, and
+/// one that has none yet stays unseen.
+pub fn keep_picture(ctx: &egui::Context) {
+    let rest = Id::new("eframe_rest").with(ctx.viewport_id());
+    ctx.data_mut(|d| d.insert_temp(rest, true));
+}
+
 fn raise_key(vid: ViewportId) -> Id {
     Id::new(("dialog_raise", vid))
 }
@@ -1153,9 +1163,13 @@ pub fn dialog<R>(
             let at = crate::native_window::fit_position(at, size * screen.scale, screen.work);
             crate::native_window::put(ctx, vid, at, Some(size));
         }
+        let keys = ctx.data(|d| d.get_temp::<DialogKeys>(keys_key()));
         DialogShown {
             size,
             owner: host.map(|h| h.hwnd),
+            from: keys
+                .map(|k| k.dialog)
+                .filter(|d| *d != vid && dialog_there(ctx, *d, pass)),
             pass,
         }
     });
@@ -1177,7 +1191,14 @@ pub fn dialog<R>(
     let mut out = None;
     let mut close = false;
     let mut list_open = false;
-    let raise = ctx.data_mut(|d| d.remove_temp::<bool>(raise_key(vid)).unwrap_or(false));
+    let mut raise = ctx.data_mut(|d| d.remove_temp::<bool>(raise_key(vid)).unwrap_or(false));
+    // One opened from this one was closed: the keyboard comes back here, not
+    // to the window behind both.
+    let keys = ctx.data(|d| d.get_temp::<DialogKeys>(keys_key()));
+    if keys.is_some_and(|k| k.from == Some(vid) && !dialog_there(ctx, k.dialog, pass)) {
+        ctx.data_mut(|d| d.remove::<DialogKeys>(keys_key()));
+        raise = true;
+    }
     if first {
         // Once more in the next frame: what opened it (a menu that closes)
         // may still give the keyboard to another window in this one.
@@ -1187,6 +1208,15 @@ pub fn dialog<R>(
     ctx.show_viewport_immediate(vid, builder, |ctx, class| {
         in_program_look(ctx, || {
             crate::tutorial::mark(ctx, crate::tutorial::Spot::Popup, ctx.screen_rect());
+            if ctx.input(|i| i.viewport().focused == Some(true)) {
+                let keys = DialogKeys {
+                    dialog: vid,
+                    from: shown.from,
+                };
+                ctx.data_mut(|d| d.insert_temp(keys_key(), keys));
+            } else if keys.is_some_and(|k| k.dialog == vid) {
+                ctx.data_mut(|d| d.remove::<DialogKeys>(keys_key()));
+            }
             if raise {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -1224,10 +1254,9 @@ pub fn dialog<R>(
                 }))
                 .show(ctx, |ui| {
                     close |= dialog_bar(ui, title);
-                    let mut content = |ui: &mut Ui| {
-                        if let Some(f) = add.take() {
-                            out = Some(f(ui));
-                        }
+                    let mut content = |ui: &mut Ui| match add.take() {
+                        Some(f) => out = Some(f(ui)),
+                        None => second_layout(ui.ctx()),
                     };
                     if cramped {
                         // The screen is too low for all of it.
@@ -1289,13 +1318,37 @@ pub fn escape_pressed(ui: &Ui) -> bool {
     !ui.memory(|m| m.any_popup_open())
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
 }
+/// egui lays a window out twice in the frame in which a new table comes. What
+/// draws its content once only has nothing to draw then: rather than an empty
+/// window, the next frame shows it.
+pub fn second_layout(ctx: &egui::Context) {
+    keep_picture(ctx);
+    ctx.request_repaint();
+}
 /// How a dialog was opened.
 #[derive(Clone, Copy)]
 struct DialogShown {
     size: Vec2,
     owner: Option<isize>,
+    /// The dialog it was opened from.
+    from: Option<ViewportId>,
     /// The last frame in which it was there.
     pass: u64,
+}
+/// The dialog that has the keyboard, and the one it was opened from.
+#[derive(Clone, Copy)]
+struct DialogKeys {
+    dialog: ViewportId,
+    from: Option<ViewportId>,
+}
+fn keys_key() -> Id {
+    Id::new("dialog_with_the_keyboard")
+}
+/// The dialog was shown in the frame before `pass`, or already in it.
+fn dialog_there(ctx: &egui::Context, dialog: ViewportId, pass: u64) -> bool {
+    let key = Id::new(("dialog_shown", dialog));
+    ctx.data(|d| d.get_temp::<DialogShown>(key))
+        .is_some_and(|s| pass <= s.pass + 1)
 }
 /// Height of the bar with a dialog's name and its close button.
 const DIALOG_BAR: f32 = 48.;
@@ -1655,7 +1708,7 @@ pub fn banner(ui: &mut Ui, width: f32) -> Response {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Most dialogs end with a button of their own: the caller then no longer
@@ -1684,6 +1737,59 @@ mod tests {
         opened(false);
         assert!(opened(true), "a new one");
         assert!(!opened(true));
+    }
+    thread_local! {
+        static DRAWN: std::cell::RefCell<Vec<(bool, String)>> = const { std::cell::RefCell::new(vec![]) };
+    }
+    /// One frame in which windows are windows: for each, whether it kept its
+    /// last picture, and the text that was drawn.
+    pub(crate) fn windows_drawn(
+        ctx: &egui::Context,
+        run: impl FnMut(&egui::Context),
+    ) -> Vec<(bool, String)> {
+        ctx.set_embed_viewports(false);
+        egui::Context::set_immediate_viewport_renderer(|ctx, window| {
+            let id = window.ids.this;
+            let mut draw = window.viewport_ui_cb;
+            let mut input = egui::RawInput {
+                viewport_id: id,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400., 500.))),
+                ..Default::default()
+            };
+            input.viewports.entry(id).or_default();
+            let out = ctx.run(input, |ctx| draw(ctx));
+            let rest = Id::new("eframe_rest").with(id);
+            let kept = ctx.data_mut(|d| d.remove_temp::<bool>(rest)).is_some();
+            let text = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
+                _ => None,
+            });
+            let text = text.collect::<Vec<_>>().join("|");
+            DRAWN.with(|d| d.borrow_mut().push((kept, text)));
+        });
+        let _ = ctx.run(egui::RawInput::default(), run);
+        DRAWN.with(|d| d.take())
+    }
+
+    /// A new table is laid out twice in its first frame, and the second time
+    /// there was nothing to draw: the dialog opened empty.
+    #[test]
+    fn a_dialog_with_a_table_never_shows_empty() {
+        let ctx = egui::Context::default();
+        for frame in 0..4 {
+            let drawn = windows_drawn(&ctx, |ctx| {
+                let mut open = true;
+                dialog(ctx, "table", "표", [200., 80.], false, &mut open, |ui| {
+                    // Another one comes later on.
+                    for id in 0..=usize::from(frame > 1) {
+                        egui::Grid::new(id).show(ui, |ui| ui.label("내용"));
+                    }
+                });
+            });
+            let (kept, text) = &drawn[0];
+            assert!(*kept || text.contains("내용"), "frame {frame}: {text}");
+            assert_eq!(*kept, frame == 0 || frame == 2, "frame {frame}");
+        }
     }
     #[test]
     fn light_design_switch_updates_palette_and_accent() {

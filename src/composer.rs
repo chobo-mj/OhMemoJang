@@ -2507,10 +2507,9 @@ fn sticker_selection_popup(
                 .unwrap_or_else(|| popup_ctx.input(|i| i.focused));
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(popup_ctx.style().visuals.panel_fill))
-                .show(popup_ctx, |ui| {
-                    if let Some(mut draw) = draw.take() {
-                        draw(ui);
-                    }
+                .show(popup_ctx, |ui| match draw.take() {
+                    Some(mut draw) => draw(ui),
+                    None => crate::ui::second_layout(ui.ctx()),
                 });
         });
         None

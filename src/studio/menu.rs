@@ -77,14 +77,18 @@ pub(crate) fn menu_window<R>(
     paper: Option<Color32>,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Shown<R> {
-    // Its height is known once its content was laid out: until then it is
-    // not shown, so it never appears at a wrong size.
+    // Its height is known once its content was laid out, and a list in it
+    // takes its own only when there is room: until two frames agree it is not
+    // shown, so it never appears at a wrong size.
     #[derive(Clone, Copy)]
     struct Laid {
         pass: u64,
         height: f32,
         put: (Pos2, Vec2),
+        /// Frames it was laid out in without being shown; none once it was.
+        hidden: Option<u8>,
     }
+    const PATIENCE: u8 = 6;
     let key = egui::Id::new("menu_window").with(id);
     let pass = ctx.cumulative_pass_nr();
     let laid = ctx
@@ -118,6 +122,7 @@ pub(crate) fn menu_window<R>(
         result: None,
     };
     let mut height = size.y;
+    let mut hidden = laid.map_or(Some(0), |l| l.hidden);
     let mut add = Some(add);
     ctx.show_viewport_immediate(id, builder, |ctx, _| {
         crate::ui::in_program_look(ctx, || {
@@ -125,10 +130,6 @@ pub(crate) fn menu_window<R>(
             shown.focused = ctx.input(|v| v.viewport().focused == Some(true));
             shown.escape = ctx.input(|v| v.key_pressed(egui::Key::Escape));
             crate::win_style::shape(ctx, 1.);
-            if laid.is_none() {
-                let rest = egui::Id::new("eframe_rest").with(ctx.viewport_id());
-                ctx.data_mut(|d| d.insert_temp(rest, true));
-            }
             // Windows rounds the corners and adds the shadow.
             let mut frame = egui::Frame::popup(&ctx.style())
                 .shadow(egui::epaint::Shadow::NONE)
@@ -153,6 +154,10 @@ pub(crate) fn menu_window<R>(
                             ui.set_width(width - 16.);
                             add.take().map(|f| f(ui))
                         });
+                    if r.inner.is_none() {
+                        crate::ui::second_layout(ui.ctx());
+                        return;
+                    }
                     shown.result = r.inner;
                     height = (r.response.rect.height() + 16.).ceil();
                 };
@@ -162,12 +167,23 @@ pub(crate) fn menu_window<R>(
                     content(ui);
                 }
             });
+            let same = laid.is_some_and(|l| (l.height - height).abs() <= 0.5);
+            hidden = hidden.filter(|n| !same && *n < PATIENCE).map(|n| n + 1);
+            if hidden.is_some() {
+                crate::ui::keep_picture(ctx);
+            }
         });
     });
     if laid.is_none_or(|l| (l.height - height).abs() > 0.5) {
         ctx.request_repaint();
     }
-    ctx.data_mut(|d| d.insert_temp(key, Laid { pass, height, put }));
+    let laid = Laid {
+        pass,
+        height,
+        put,
+        hidden,
+    };
+    ctx.data_mut(|d| d.insert_temp(key, laid));
     shown
 }
 

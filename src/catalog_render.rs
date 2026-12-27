@@ -1290,7 +1290,7 @@ impl App {
     pub(super) fn revamp_body_search_hint(&mut self, ui: &mut egui::Ui, query: &str) {
         ui.horizontal(|ui| {
             ui::hint(ui, format!("‘{query}’ — 제목과 이름에는 없어요"));
-            if ui.small_button("본문에서도 찾기").clicked() {
+            if ui.button("본문에서도 찾기").clicked() {
                 self.revamp_nav_act(NavAct::BodySearch);
             }
         });

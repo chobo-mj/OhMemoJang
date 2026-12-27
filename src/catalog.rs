@@ -3012,6 +3012,7 @@ impl App {
         let day = n.date;
         let mut done = n.done_on(day);
         let complete_enabled = !self.catalog_selecting();
+        let usual = std::mem::replace(&mut ui.spacing_mut().interact_size.y, height);
         let r = ui
             .horizontal(|ui| {
                 if self
@@ -3051,6 +3052,7 @@ impl App {
                 )
             })
             .inner;
+        ui.spacing_mut().interact_size.y = usual;
         #[cfg(feature = "catalog-revamp")]
         let r = match origin {
             Some(path) => r.on_hover_text(format!("소속: {path}")),

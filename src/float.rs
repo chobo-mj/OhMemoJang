@@ -248,6 +248,39 @@ mod tests {
         close(&ctx, id);
         assert!(!is_open(&ctx, id));
     }
+    /// Its size is that of its content, which takes a few frames to know: a
+    /// list in it takes the height it needs only when there is room.
+    #[test]
+    fn a_menu_is_not_seen_before_its_size_is_right() {
+        let ctx = egui::Context::default();
+        let id = Id::new("m");
+        open_at(&ctx, id, Pos2::new(10., 10.), 200.);
+        let mut seen = vec![];
+        for _ in 0..8 {
+            let mut height = 0.;
+            let drawn = crate::ui::tests::windows_drawn(&ctx, |ctx| {
+                menu(ctx, id, |ui| {
+                    let table = egui::Grid::new("t");
+                    table.show(ui, |ui| ui.label("표"));
+                    egui::ScrollArea::vertical()
+                        .max_height(300.)
+                        .show(ui, |ui| {
+                            for n in 0..12 {
+                                ui.label(format!("줄 {n}"));
+                            }
+                        });
+                    height = ui.min_rect().height();
+                });
+            });
+            let (kept, text) = &drawn[0];
+            assert!(*kept || text.contains("줄 3"), "{text}");
+            seen.push((!kept).then_some(height.round()));
+        }
+        assert_eq!(seen[0], None);
+        let shown: Vec<_> = seen.iter().flatten().collect();
+        assert!(shown.len() >= 4, "{seen:?}");
+        assert!(shown.iter().all(|h| *h == shown[0]), "{seen:?}");
+    }
     #[test]
     fn the_window_of_an_open_menu_hears_of_it_once() {
         let ctx = egui::Context::default();

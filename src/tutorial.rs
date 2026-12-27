@@ -1269,9 +1269,11 @@ fn tip_window(
                         .inner_margin(egui::Margin::same(18)),
                 )
                 .show(ctx, |ui| {
-                    if let Some(add) = add.take() {
-                        add(ui);
-                    }
+                    let Some(add) = add.take() else {
+                        crate::ui::second_layout(ui.ctx());
+                        return;
+                    };
+                    add(ui);
                     let needed = (ui.min_rect().height() + 38.).ceil();
                     if (needed - height).abs() > 1. {
                         ctx.data_mut(|d| d.insert_temp(key, needed));

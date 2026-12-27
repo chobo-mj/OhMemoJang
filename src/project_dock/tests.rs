@@ -385,6 +385,30 @@ fn several_projects_can_be_ticked_before_it_unfolds() {
 }
 
 #[test]
+fn another_memo_takes_the_place_of_the_open_one_in_the_same_frame() {
+    let mut a = app();
+    a.data.notes[1].project = Some(1);
+    for (i, body) in [(0, "첫째 글"), (1, "둘째 글")] {
+        a.data.notes[i].clear_schedule();
+        a.data.notes[i].body = body.into();
+    }
+    a.select_dock_note(0);
+    let ctx = egui::Context::default();
+    let size = Vec2::new(390., 560.);
+    let _ = draw(&mut a, &ctx, size, vec![]);
+    let texts = draw(&mut a, &ctx, size, vec![]);
+    assert!(find(&texts, "첫째 글").is_some());
+    let title = a.data.notes[1].title.clone();
+    let at = find(&texts, &title).unwrap().rect.center();
+    for events in click(at) {
+        // Never a frame without a memo: that would be a blink.
+        let texts = draw(&mut a, &ctx, size, events);
+        assert!(find(&texts, "첫째 글").is_some() != find(&texts, "둘째 글").is_some());
+    }
+    assert_eq!(a.project_dock.selected, Some(1));
+}
+
+#[test]
 fn a_new_memo_goes_into_the_project_and_away_again_if_left_blank() {
     let mut a = app();
     let before = a.data.notes.len();
@@ -438,7 +462,16 @@ fn the_first_line_becomes_the_title_unless_it_was_emptied_by_hand() {
     a.data.notes[id].body.push('\n');
     let _ = draw(&mut a, &ctx, size, vec![]);
     assert_eq!(a.data.notes[id].title, "우유 사기");
+    // In another window: when this one is left, not while the other is
+    // written in.
+    a.data.notes[id].title.clear();
+    a.data.notes[id].body = "빵".into();
+    let _ = draw(&mut a, &ctx, size, vec![]);
+    assert_eq!(a.data.notes[id].title, "");
+    let _ = draw(&mut a, &ctx, size, vec![egui::Event::WindowFocused(false)]);
+    assert_eq!(a.data.notes[id].title, "빵");
     // Emptied by hand it stays empty.
+    a.data.notes[id].body = "빵\n우유".into();
     a.data.notes[id].title.clear();
     a.project_dock.title_cleared = true;
     let _ = draw(&mut a, &ctx, size, vec![]);

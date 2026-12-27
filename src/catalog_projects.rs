@@ -760,6 +760,8 @@ impl App {
         }
         let progress = project_check_progress(note);
         ui.push_id(("project_memo", id), |ui| {
+            // Or a row higher than this has its check above the middle.
+            ui.spacing_mut().interact_size.y = height;
             ui.horizontal(|ui| {
                 ui.add_space(self.project_indent(ui, depth));
                 if self
