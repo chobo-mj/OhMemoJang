@@ -92,7 +92,12 @@ fn frames_with(
             .insert(0, "malgun".into());
         ctx.set_fonts(fonts);
     }
-    crate::ui::apply(&ctx, false, false, egui::FontFamily::Proportional, 14.);
+    crate::ui::apply(
+        &ctx,
+        crate::ui::Palette::light(1),
+        egui::FontFamily::Proportional,
+        14.,
+    );
     let mut run = |a: &mut App, moved: bool, extra: Vec<egui::Event>| {
         let mut events = if moved {
             vec![egui::Event::PointerMoved(egui::pos2(

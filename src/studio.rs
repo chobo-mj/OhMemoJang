@@ -2266,18 +2266,6 @@ impl App {
                 if icon_button(ui, Icon::Plus, "새 스티커 메모").clicked() {
                     self.new_sticker();
                 }
-                if engaged {
-                    // In a window of its own, so a short sticker does not cut
-                    // off the color picker it can open.
-                    let r = icon_button(ui, Icon::Palette, "메모 색상");
-                    let popup_id = ui.make_persistent_id(("color_popup", i));
-                    if r.clicked() {
-                        ui.memory_mut(|m| m.toggle_popup(popup_id));
-                    }
-                    crate::float::popup(ui, popup_id, &r, 270., |ui| {
-                        crate::desktop::color_choices(ui, &mut self.data.notes[i].color)
-                    });
-                }
             } else {
                 if icon_button(ui, Icon::Fold, "메모 접기").clicked() {
                     w.fold();
@@ -2325,22 +2313,6 @@ impl App {
                 if r.clicked() {
                     toggle_menu(ctx, w, MenuKind::More, r.rect);
                 }
-            }
-            if mode == Mode::Editor {
-                crate::ui::icon_menu(ui, Icon::Opacity, "메모 투명도", |ui| {
-                    crate::ui::caption(ui, "투명도");
-                    let mut opacity = self.data.notes[i].document.opacity * 100.;
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut opacity, 20.0..=100.)
-                                .integer()
-                                .suffix("%"),
-                        )
-                        .changed()
-                    {
-                        self.data.notes[i].document.opacity = opacity / 100.;
-                    }
-                });
             }
             if engaged {
                 let n = &self.data.notes[i];
@@ -2430,10 +2402,10 @@ impl App {
 }
 /// Said when a close-locked memo window is asked to close by its X button,
 /// Alt+F4 or a double Escape.
-const CLOSE_LOCKED: &str = "닫기 버튼이 잠겨 있어요 · 우클릭 메뉴의 ‘이 스티커 닫기’로 닫아요";
+const CLOSE_LOCKED: &str = "닫기를 잠가 두었어요 · ⋯ 의 ‘이 메모 닫기’로 닫아요";
 /// Whether a memo window's footer shows the format buttons above its tabs:
 /// only the editor window does. A sticker's font, styles and opacity are in
-/// its right-click menus ("글꼴…", "투명도").
+/// on its panel ("더보기").
 fn footer_tools(mode: Mode, engaged: bool) -> bool {
     engaged && mode == Mode::Editor
 }
@@ -2449,10 +2421,10 @@ fn header_controls(mode: Mode, engaged: bool) -> usize {
         (Mode::Sticker, true) => 6,
         // Always on top, done, fold, close.
         (Mode::Sticker, false) => 4,
-        // More, opacity, schedule, always on top, maximize, close.
-        (_, true) => 6,
-        // Opacity, always on top.
-        (_, false) => 2,
+        // More, schedule, always on top, maximize, close.
+        (_, true) => 5,
+        // Always on top.
+        (_, false) => 1,
     }
 }
 /// The project / linked-memo buttons on a sticker's tab row, and the space

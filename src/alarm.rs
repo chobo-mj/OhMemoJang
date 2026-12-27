@@ -337,7 +337,7 @@ impl App {
         ctx.show_viewport_immediate(id, builder, |ctx, _| {
             self.theme(ctx);
             crate::win_style::shape(ctx, 1.);
-            let tone = self.app_tone(ctx);
+            let tone = self.app_tone();
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::NONE

@@ -1159,25 +1159,38 @@ impl Desktop {
 
 pub fn color_choices(ui: &mut egui::Ui, color: &mut Color32) {
     let key = ui.make_persistent_id("custom_color_open");
+    // All on one line where they fit.
+    let gap = 5.;
+    let n = PALETTE.len() as f32 + 1.;
+    let side = ((ui.available_width() - gap * (n - 1.)) / n)
+        .floor()
+        .clamp(18., 24.);
+    let r = side * 0.5 - 1.;
+    let dot = |ui: &mut egui::Ui, fill: Color32, chosen: bool, name: &str| {
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, chosen, name)
+        });
+        let p = ui.painter();
+        p.circle_filled(rect.center(), r, fill);
+        let line = egui::Stroke::new(1.0_f32, Color32::from_black_alpha(36));
+        p.circle_stroke(rect.center(), r, line);
+        if chosen || response.has_focus() {
+            let ring = egui::Stroke::new(2.0_f32, crate::ui::accent(ui));
+            p.circle_stroke(rect.center(), r + 1.5, ring);
+        }
+        (
+            rect,
+            response.on_hover_cursor(egui::CursorIcon::PointingHand),
+        )
+    };
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::splat(6.);
-        for c in PALETTE {
-            let (rect, r) = ui.allocate_exact_size(Vec2::splat(24.), egui::Sense::click());
-            let selected = *color == c;
-            ui.painter().circle_filled(rect.center(), 11., c);
-            ui.painter().circle_stroke(
-                rect.center(),
-                11.,
-                egui::Stroke::new(1.0_f32, Color32::from_black_alpha(30)),
-            );
-            if selected {
-                ui.painter().circle_stroke(
-                    rect.center(),
-                    12.5,
-                    egui::Stroke::new(2.0_f32, crate::ui::accent(ui)),
-                );
-            }
-            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        ui.spacing_mut().item_spacing = Vec2::splat(gap);
+        for (k, c) in PALETTE.into_iter().enumerate() {
+            if dot(ui, c, *color == c, &format!("색 {}", k + 1))
+                .1
+                .clicked()
+            {
                 *color = c;
             }
         }
@@ -1185,38 +1198,19 @@ pub fn color_choices(ui: &mut egui::Ui, color: &mut Color32) {
         // color button opened it as a popup of its own, and a click in it
         // was a click outside the color menu, which then closed.
         let open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
-        let (rect, r) = ui.allocate_exact_size(Vec2::splat(24.), egui::Sense::click());
         let custom = !PALETTE.contains(color);
-        ui.painter().circle_filled(
-            rect.center(),
-            11.,
-            if custom { *color } else { Color32::WHITE },
-        );
-        ui.painter().circle_stroke(
-            rect.center(),
-            11.,
-            egui::Stroke::new(1.0_f32, Color32::from_black_alpha(60)),
-        );
+        let fill = if custom { *color } else { Color32::WHITE };
+        let (rect, response) = dot(ui, fill, custom || open, "다른 색");
         if !custom {
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 "+",
-                egui::FontId::proportional(16.),
+                egui::FontId::proportional(side * 0.62),
                 Color32::from_gray(90),
             );
         }
-        if custom || open {
-            ui.painter().circle_stroke(
-                rect.center(),
-                12.5,
-                egui::Stroke::new(2.0_f32, crate::ui::accent(ui)),
-            );
-        }
-        if r.on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("기타 색상")
-            .clicked()
-        {
+        if response.on_hover_text("다른 색").clicked() {
             ui.data_mut(|d| d.insert_temp(key, !open));
         }
     });

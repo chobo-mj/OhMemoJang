@@ -183,41 +183,6 @@ struct App {
     focus_search: bool,
     hotkey_status: String,
 }
-/// What the theme of a window depends on, for a window drawn while the
-/// program's state is borrowed elsewhere.
-struct Look {
-    dark: bool,
-    brighter: bool,
-    light: usize,
-    font: String,
-    font_size: f32,
-}
-impl Look {
-    fn apply(&self, ctx: &egui::Context) {
-        let selected = egui::FontFamily::Name(self.font.clone().into());
-        let family = if ctx.fonts(|f| f.families().contains(&selected)) {
-            selected
-        } else {
-            egui::FontFamily::Proportional
-        };
-        if self.dark {
-            ui::apply(ctx, true, self.brighter, family, self.font_size * 4. / 3.);
-        } else {
-            ui::apply_light(ctx, self.light, family, self.font_size * 4. / 3.);
-        }
-    }
-    fn tone(&self, ctx: &egui::Context) -> ui::Tone {
-        if self.dark {
-            ui::theme_tone(true, self.brighter)
-        } else {
-            ui::light_tone(ui::palette_variant(ctx, self.light))
-        }
-    }
-    fn apply_tone(&self, ctx: &egui::Context) -> ui::Tone {
-        self.apply(ctx);
-        self.tone(ctx)
-    }
-}
 /// Side of an icon button in the icon-only sidebar.
 const COMPACT_ICON: f32 = 38.;
 impl App {
@@ -225,6 +190,9 @@ impl App {
         system::log_display();
         // Ctrl and + or − is for the text of a memo, not for all windows.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        // One style for all windows, whatever Windows itself is set to: the
+        // program's own setting decides between light and dark.
+        cc.egui_ctx.set_theme(egui::Theme::Light);
         let mut fonts = egui::FontDefinitions::default();
         // Font files are mapped, not read: each file is shared by the faces
         // that come from it and only the parts in use occupy memory.
@@ -398,32 +366,17 @@ impl App {
     fn theme(&self, ctx: &egui::Context) {
         self.look().apply(ctx);
     }
-    fn app_tone(&self, ctx: &egui::Context) -> ui::Tone {
-        self.look().tone(ctx)
+    fn app_tone(&self) -> ui::Tone {
+        self.look().palette().tone
     }
-    fn look(&self) -> Look {
-        Look {
+    fn look(&self) -> ui::Look {
+        ui::Look {
             dark: self.dark,
             brighter: self.dark_brighter,
             light: self.light_theme,
             font: self.desktop.font.clone(),
             font_size: self.desktop.font_size,
         }
-    }
-    fn theme_with(&self, ctx: &egui::Context, dark: bool, brighter: bool) {
-        let selected = egui::FontFamily::Name(self.desktop.font.clone().into());
-        let family = if ctx.fonts(|f| f.families().contains(&selected)) {
-            selected
-        } else {
-            egui::FontFamily::Proportional
-        };
-        ui::apply(
-            ctx,
-            dark,
-            brighter,
-            family,
-            self.desktop.font_size * 4. / 3.,
-        );
     }
     /// Registers every global shortcut on its own: one another program
     /// holds does not keep the others from working.
@@ -600,7 +553,7 @@ impl eframe::App for App {
             self.wrap_up(ctx, &quit::QUIT);
             return;
         }
-        self.theme(ctx);
+        self.look().set_for_program(ctx);
         // A lock expiring while the app slept must precede hover and drop.
         self.auto_relock();
         self.finish_sticker_drag(ctx);
@@ -663,8 +616,10 @@ impl eframe::App for App {
         self.check_alarms(ctx);
         self.tray_notice(ctx);
         let look = self.look();
-        self.clipboard
-            .clipboy_window(ctx, &|c: &egui::Context| look.apply_tone(c));
+        self.clipboard.clipboy_window(ctx, &|c: &egui::Context| {
+            look.apply(c);
+            look.palette().tone
+        });
         // Last: every window has said where its parts are.
         self.tutorial_window(ctx);
         self.keep_prefs();
@@ -788,7 +743,7 @@ impl App {
             |ctx, _| {
                 self.theme(ctx);
                 win_style::shape(ctx, 1.);
-                let tone = self.app_tone(ctx);
+                let tone = self.app_tone();
                 egui::CentralPanel::default()
                     .frame(
                         egui::Frame::NONE
@@ -945,7 +900,7 @@ impl App {
         self.desktop.purge_save = None;
     }
     fn main_ui(&mut self, ctx: &egui::Context) {
-        let tone = self.app_tone(ctx);
+        let tone = self.app_tone();
         if self.sidebar {
             let left = ctx.screen_rect().left();
             let edge = left + self.sidebar_width;

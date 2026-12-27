@@ -2389,8 +2389,8 @@ mod tests {
             for (mode, color) in [(4, 0), (4, 22), (5, 0), (5, 19), (6, 3), (6, 23), (1, 10)] {
                 let ctx = egui::Context::default();
                 match theme {
-                    3 => ui::apply(&ctx, true, false, family.clone(), 14.),
-                    v => ui::apply_light(&ctx, v, family.clone(), 14.),
+                    3 => ui::apply(&ctx, ui::Palette::dark(false), family.clone(), 14.),
+                    v => ui::apply(&ctx, ui::Palette::light(v), family.clone(), 14.),
                 }
                 let mut app = app();
                 let view = style::ViewStyle {

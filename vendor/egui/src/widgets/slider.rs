@@ -787,10 +787,11 @@ impl Slider<'_> {
                     }
                 };
 
+                // OhMemoJang: the accent color; the selection's is too pale here.
                 ui.painter().rect_filled(
                     trailing_rail_rect,
                     corner_radius,
-                    ui.visuals().selection.bg_fill,
+                    ui.visuals().selection.stroke.color,
                 );
             }
 
@@ -803,9 +804,17 @@ impl Slider<'_> {
                 style::HandleShape::Circle => {
                     ui.painter().add(epaint::CircleShape {
                         center,
-                        radius: radius + visuals.expansion,
-                        fill: visuals.bg_fill,
-                        stroke: visuals.fg_stroke,
+                        // OhMemoJang: a white knob like that of a switch.
+                        radius: (radius - 1.5).max(5.0) + visuals.expansion,
+                        fill: Color32::WHITE,
+                        stroke: Stroke::new(
+                            if response.hovered() || response.dragged() || response.has_focus() {
+                                2.0
+                            } else {
+                                1.5
+                            },
+                            ui.visuals().selection.stroke.color,
+                        ),
                     });
                 }
                 style::HandleShape::Rect { aspect_ratio } => {

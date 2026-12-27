@@ -72,6 +72,37 @@ pub const THEMES: [CalTheme; 3] = [
     },
 ];
 
+impl CalTheme {
+    /// The same colors for what is not the calendar itself: buttons, menus.
+    fn palette(&self) -> ui::Palette {
+        let mix = |a, b, t| ui::lerp_color(a, b, t);
+        let base = if self.dark {
+            ui::Palette::dark(false)
+        } else {
+            ui::Palette::light(1)
+        };
+        ui::Palette {
+            tone: ui::Tone {
+                bg: self.bg,
+                sidebar: self.card,
+                field: mix(self.card, self.line, 0.35),
+                hover: self.select,
+                pressed: mix(self.select, self.line, 0.6),
+                line: self.line,
+                line_strong: mix(self.line, self.faint, 0.35),
+                ink: self.ink,
+                muted: self.muted,
+                faint: self.faint,
+                accent_soft: self.select,
+            },
+            accent: self.today,
+            blue: self.sat,
+            faint_bg: self.card,
+            ..base
+        }
+    }
+}
+
 /// The calendar window while it stands on the desktop.
 struct Standing {
     hwnd: isize,
@@ -305,7 +336,7 @@ impl App {
         ctx.show_viewport_immediate(id, builder, |ctx, _| {
             let theme = self.cal.theme.checked_sub(1).and_then(|t| THEMES.get(t));
             if let Some(theme) = theme {
-                self.theme_with(ctx, theme.dark, false);
+                self.look().apply_with(ctx, theme.palette());
             } else {
                 // Follow all aspects of the selected workspace design,
                 // including the calendar layout, when no override is set.

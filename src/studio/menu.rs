@@ -120,45 +120,48 @@ pub(crate) fn menu_window<R>(
     let mut height = size.y;
     let mut add = Some(add);
     ctx.show_viewport_immediate(id, builder, |ctx, _| {
-        crate::tutorial::mark(ctx, crate::tutorial::Spot::Popup, ctx.screen_rect());
-        shown.focused = ctx.input(|v| v.viewport().focused == Some(true));
-        shown.escape = ctx.input(|v| v.key_pressed(egui::Key::Escape));
-        crate::win_style::shape(ctx, 1.);
-        if laid.is_none() {
-            let rest = egui::Id::new("eframe_rest").with(ctx.viewport_id());
-            ctx.data_mut(|d| d.insert_temp(rest, true));
-        }
-        // Windows rounds the corners and adds the shadow.
-        let mut frame = egui::Frame::popup(&ctx.style())
-            .shadow(egui::epaint::Shadow::NONE)
-            .corner_radius(0.)
-            .stroke(egui::Stroke::NONE)
-            .inner_margin(egui::Margin::same(8));
-        if let Some(paper) = paper {
-            frame = frame.fill(paper);
-        }
-        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+        crate::ui::in_program_look(ctx, || {
+            crate::tutorial::mark(ctx, crate::tutorial::Spot::Popup, ctx.screen_rect());
+            shown.focused = ctx.input(|v| v.viewport().focused == Some(true));
+            shown.escape = ctx.input(|v| v.key_pressed(egui::Key::Escape));
+            crate::win_style::shape(ctx, 1.);
+            if laid.is_none() {
+                let rest = egui::Id::new("eframe_rest").with(ctx.viewport_id());
+                ctx.data_mut(|d| d.insert_temp(rest, true));
+            }
+            // Windows rounds the corners and adds the shadow.
+            let mut frame = egui::Frame::popup(&ctx.style())
+                .shadow(egui::epaint::Shadow::NONE)
+                .corner_radius(0.)
+                .stroke(egui::Stroke::NONE)
+                .inner_margin(egui::Margin::same(8));
             if let Some(paper) = paper {
-                paper_style(ui, paper);
+                frame = frame.fill(paper);
             }
-            let v = &mut ui.style_mut().visuals.widgets;
-            v.inactive.weak_bg_fill = Color32::TRANSPARENT;
-            v.inactive.bg_fill = Color32::TRANSPARENT;
-            ui.style_mut().spacing.button_padding = Vec2::new(10., 5.);
-            ui.style_mut().spacing.item_spacing.y = 2.;
-            let mut content = |ui: &mut egui::Ui| {
-                let r = ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                    ui.set_width(width - 16.);
-                    add.take().map(|f| f(ui))
-                });
-                shown.result = r.inner;
-                height = (r.response.rect.height() + 16.).ceil();
-            };
-            if laid.is_some_and(|l| l.height > most) {
-                egui::ScrollArea::vertical().show(ui, content);
-            } else {
-                content(ui);
-            }
+            egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+                if let Some(paper) = paper {
+                    paper_style(ui, paper);
+                }
+                let v = &mut ui.style_mut().visuals.widgets;
+                v.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                v.inactive.bg_fill = Color32::TRANSPARENT;
+                ui.style_mut().spacing.button_padding = Vec2::new(10., 5.);
+                ui.style_mut().spacing.item_spacing.y = 2.;
+                let mut content = |ui: &mut egui::Ui| {
+                    let r =
+                        ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                            ui.set_width(width - 16.);
+                            add.take().map(|f| f(ui))
+                        });
+                    shown.result = r.inner;
+                    height = (r.response.rect.height() + 16.).ceil();
+                };
+                if laid.is_some_and(|l| l.height > most) {
+                    egui::ScrollArea::vertical().show(ui, content);
+                } else {
+                    content(ui);
+                }
+            });
         });
     });
     if laid.is_none_or(|l| (l.height - height).abs() > 0.5) {
@@ -479,11 +482,16 @@ impl App {
                     done = true;
                 }
                 if tile(ui, Icon::Trash, "삭제", false)
-                    .on_hover_text("휴지통으로 · 되돌릴 수 있어요")
+                    .on_hover_text("휴지통으로 보내요 · Shift를 누른 채 누르면 완전히 지워요")
                     .clicked()
                 {
-                    self.trash_note(i);
-                    w.open = false;
+                    if ui.input(|v| v.modifiers.shift) {
+                        // Asked first: this cannot be undone.
+                        self.request_purge(i);
+                    } else {
+                        self.trash_note(i);
+                        w.open = false;
+                    }
                     done = true;
                 }
             });
@@ -581,7 +589,7 @@ impl App {
                 done = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_button(ui, Icon::Settings, "메모창 설정").clicked() {
+                if icon_button(ui, Icon::Settings, "메모 설정").clicked() {
                     self.settings_here(&ctx, crate::settings::MEMO);
                     done = true;
                 }
@@ -593,17 +601,12 @@ impl App {
                 if crate::icons::toggle_icon(
                     ui,
                     Icon::Lock,
-                    "닫기 버튼 잠금 · 실수로 닫히지 않아요",
+                    "닫기 잠금 · 실수로 닫히지 않아요",
                     close_locked,
                 )
                 .clicked()
                 {
                     self.data.notes[i].close_locked = !close_locked;
-                }
-                if icon_button(ui, Icon::Close, "영구 삭제 · 되돌릴 수 없어요").clicked()
-                {
-                    self.request_purge(i);
-                    done = true;
                 }
             });
         });

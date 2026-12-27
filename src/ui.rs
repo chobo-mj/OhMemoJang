@@ -12,23 +12,90 @@ pub const ACCENT_SOFT: Color32 = Color32::from_rgb(228, 229, 253);
 pub const BLUE: Color32 = Color32::from_rgb(71, 100, 201);
 const CORAL: Color32 = Color32::from_rgb(217, 87, 56);
 
-fn variant_key(ctx: &egui::Context) -> Id {
-    Id::new(("workspace-light-variant", ctx.viewport_id()))
-}
-
-/// Light 1 uses the yellow paper palette only in the main workspace.
-pub fn palette_variant(ctx: &egui::Context, variant: usize) -> usize {
-    if variant == 0 && ctx.viewport_id() != crate::main_viewport() {
-        1
-    } else {
-        variant
-    }
-}
-pub fn paper(ui: &Ui) -> bool {
-    variant(ui) == 0 && ui.ctx().viewport_id() == crate::main_viewport()
-}
 pub const MEMO_YELLOW: Color32 = Color32::from_rgb(255, 218, 95);
 const OCHRE: Color32 = Color32::from_rgb(117, 79, 10);
+
+/// The colors of a window: those of the program, or of its own theme (the
+/// calendar's).
+#[derive(Clone, Copy, PartialEq)]
+pub struct Palette {
+    pub tone: Tone,
+    pub accent: Color32,
+    /// Links, Saturdays.
+    pub blue: Color32,
+    /// Behind groups of settings and other quiet areas.
+    pub faint_bg: Color32,
+    pub dark: bool,
+    /// Which light design: 0 paper, 1 coral, 2 indigo.
+    pub variant: usize,
+}
+impl Palette {
+    pub fn dark(brighter: bool) -> Self {
+        Self {
+            tone: theme_tone(true, brighter),
+            accent: CORAL,
+            blue: Color32::from_rgb(56, 110, 196),
+            faint_bg: if brighter {
+                Color32::from_rgb(54, 54, 52)
+            } else {
+                Color32::from_rgb(35, 35, 34)
+            },
+            dark: true,
+            variant: 1,
+        }
+    }
+    pub fn light(variant: usize) -> Self {
+        let variant = variant.min(2);
+        Self {
+            tone: light_tone(variant),
+            accent: accent_for(variant),
+            blue: if variant < 2 {
+                Color32::from_rgb(56, 110, 196)
+            } else {
+                BLUE
+            },
+            faint_bg: match variant {
+                0 => Color32::WHITE,
+                1 => Color32::from_rgb(250, 250, 248),
+                _ => Color32::from_rgb(241, 244, 251),
+            },
+            dark: false,
+            variant,
+        }
+    }
+}
+
+/// The palette last installed for this window, or the program's.
+fn palette(ui: &Ui) -> Palette {
+    let own = Id::new(("palette", ui.ctx().viewport_id()));
+    let p = ui.data(|d| {
+        d.get_temp::<Palette>(own)
+            .or_else(|| d.get_temp(Id::new("palette")))
+    });
+    let dark = ui.visuals().dark_mode;
+    match p {
+        Some(p) if p.dark == dark => p,
+        // The paper of a memo is light in a dark program too.
+        _ if dark => Palette::dark(false),
+        _ => Palette::light(1),
+    }
+}
+pub fn variant(ui: &Ui) -> usize {
+    palette(ui).variant
+}
+/// The yellow paper design.
+pub fn paper(ui: &Ui) -> bool {
+    variant(ui) == 0
+}
+pub fn accent(ui: &Ui) -> Color32 {
+    palette(ui).accent
+}
+fn blue(ui: &Ui) -> Color32 {
+    palette(ui).blue
+}
+pub fn t(ui: &Ui) -> Tone {
+    palette(ui).tone
+}
 
 /// Fill for selected controls on the main workspace.
 pub fn workspace_highlight(ui: &Ui) -> Color32 {
@@ -38,15 +105,6 @@ pub fn workspace_highlight(ui: &Ui) -> Color32 {
         t(ui).accent_soft
     }
 }
-
-/// The palette variant is local to each viewport.
-pub fn variant_ctx(ctx: &egui::Context) -> usize {
-    let key = variant_key(ctx);
-    ctx.data(|d| d.get_temp::<usize>(key)).unwrap_or(1)
-}
-pub fn variant(ui: &Ui) -> usize {
-    variant_ctx(ui.ctx())
-}
 pub fn accent_for(variant: usize) -> Color32 {
     match variant {
         0 => OCHRE,
@@ -54,28 +112,78 @@ pub fn accent_for(variant: usize) -> Color32 {
         _ => CORAL,
     }
 }
-pub fn accent(ui: &Ui) -> Color32 {
-    let key = variant_key(ui.ctx());
-    let selected = ui.ctx().data(|d| d.get_temp::<usize>(key));
-    selected
-        .map(|v| accent_for(palette_variant(ui.ctx(), v)))
-        .unwrap_or(CORAL)
+
+/// What the program looks like: the colors and the font of all its windows.
+#[derive(Clone, PartialEq)]
+pub struct Look {
+    pub dark: bool,
+    pub brighter: bool,
+    /// The light design (see [`Palette::light`]).
+    pub light: usize,
+    pub font: String,
+    /// In points, as in a word processor.
+    pub font_size: f32,
 }
-fn blue(ui: &Ui) -> Color32 {
-    let key = variant_key(ui.ctx());
-    if ui
-        .ctx()
-        .data(|d| d.get_temp::<usize>(key))
-        .is_none_or(|v| v < 2)
-    {
-        Color32::from_rgb(56, 110, 196)
-    } else {
-        BLUE
+impl Look {
+    pub fn palette(&self) -> Palette {
+        if self.dark {
+            Palette::dark(self.brighter)
+        } else {
+            Palette::light(self.light)
+        }
+    }
+    /// Installs the look for the window `ctx` draws.
+    pub fn apply(&self, ctx: &egui::Context) {
+        self.apply_with(ctx, self.palette());
+    }
+    /// The same with other colors.
+    pub fn apply_with(&self, ctx: &egui::Context, palette: Palette) {
+        let selected = egui::FontFamily::Name(self.font.clone().into());
+        let family = if ctx.fonts(|f| f.families().contains(&selected)) {
+            selected
+        } else {
+            egui::FontFamily::Proportional
+        };
+        apply(ctx, palette, family, self.font_size * 4. / 3.);
+    }
+    /// Makes this the look of every window that does not install its own
+    /// ([`in_program_look`]).
+    pub fn set_for_program(&self, ctx: &egui::Context) {
+        let palette = self.palette();
+        ctx.data_mut(|d| {
+            d.insert_temp(Id::new("palette"), palette);
+            d.insert_temp(Id::new("program_look"), self.clone());
+        });
+        self.apply(ctx);
     }
 }
 
+type Applied = (Palette, egui::FontFamily, u32);
+fn applied_key() -> Id {
+    Id::new("ui-applied")
+}
+/// Draws a dialog or a menu in the program's own look, whatever the window
+/// around it looks like, which goes on in its look afterwards.
+pub fn in_program_look<R>(ctx: &egui::Context, draw: impl FnOnce() -> R) -> R {
+    let look = ctx.data(|d| d.get_temp::<Look>(Id::new("program_look")));
+    let Some(look) = look else {
+        return draw();
+    };
+    let applied = |ctx: &egui::Context| ctx.data(|d| d.get_temp::<Applied>(applied_key()));
+    let before = (ctx.style(), applied(ctx));
+    look.apply(ctx);
+    let out = draw();
+    if let (style, Some(was)) = before {
+        if applied(ctx).as_ref() != Some(&was) {
+            ctx.set_style(style);
+            ctx.data_mut(|d| d.insert_temp(applied_key(), was));
+        }
+    }
+    out
+}
+
 /// Color tokens resolved for the current light or dark theme.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Tone {
     pub bg: Color32,
     pub sidebar: Color32,
@@ -177,61 +285,20 @@ pub fn theme_tone(dark: bool, brighter: bool) -> Tone {
         base
     }
 }
-pub fn t(ui: &Ui) -> Tone {
-    let visuals = ui.visuals();
-    if !visuals.dark_mode {
-        let key = variant_key(ui.ctx());
-        if let Some(variant) = ui.ctx().data(|d| d.get_temp::<usize>(key)) {
-            return light_tone(palette_variant(ui.ctx(), variant));
-        }
-    }
-    theme_tone(visuals.dark_mode, visuals.panel_fill == BRIGHTER_DARK_BG)
-}
 
-/// Install visuals and spacing for a whole context. `body` is the body size in points.
-pub fn apply(ctx: &egui::Context, dark: bool, brighter: bool, family: egui::FontFamily, body: f32) {
-    let key = variant_key(ctx);
-    ctx.data_mut(|d| d.remove::<usize>(key));
-    apply_inner(ctx, dark, brighter, None, family, body);
-}
-
-/// Install one of the workspace's three light designs.
-pub fn apply_light(ctx: &egui::Context, variant: usize, family: egui::FontFamily, body: f32) {
-    let variant = variant.min(2);
-    let key = variant_key(ctx);
-    ctx.data_mut(|d| d.insert_temp(key, variant));
-    apply_inner(
-        ctx,
-        false,
-        false,
-        Some(palette_variant(ctx, variant)),
-        family,
-        body,
-    );
-}
-
-fn apply_inner(
-    ctx: &egui::Context,
-    dark: bool,
-    brighter: bool,
-    variant: Option<usize>,
-    family: egui::FontFamily,
-    body: f32,
-) {
+/// Installs colors, spacing and text sizes for the window `ctx` draws. `body`
+/// is the size of ordinary text in points of the screen.
+pub fn apply(ctx: &egui::Context, palette: Palette, family: egui::FontFamily, body: f32) {
+    let own = Id::new(("palette", ctx.viewport_id()));
+    ctx.data_mut(|d| d.insert_temp(own, palette));
     // Every window asks for its look every frame; the style is shared, so
     // build and install it only when what it is made of has changed.
-    let key = egui::Id::new("ui-applied");
-    let want = (dark, brighter, variant, family.clone(), body.to_bits());
-    if ctx.data(|d| d.get_temp::<(bool, bool, Option<usize>, egui::FontFamily, u32)>(key))
-        == Some(want.clone())
-    {
+    let want: Applied = (palette, family.clone(), body.to_bits());
+    if ctx.data(|d| d.get_temp::<Applied>(applied_key())).as_ref() == Some(&want) {
         return;
     }
-    ctx.data_mut(|d| d.insert_temp(key, want));
-    let c = variant
-        .map(light_tone)
-        .unwrap_or_else(|| theme_tone(dark, brighter));
-    let active_accent = variant.map(accent_for).unwrap_or(CORAL);
+    ctx.data_mut(|d| d.insert_temp(applied_key(), want));
+    let (c, dark) = (palette.tone, palette.dark);
     let mut v = if dark {
         egui::Visuals::dark()
     } else {
@@ -239,27 +306,13 @@ fn apply_inner(
     };
     v.panel_fill = c.bg;
     v.window_fill = c.bg;
-    v.faint_bg_color = if dark && brighter {
-        Color32::from_rgb(54, 54, 52)
-    } else if dark {
-        Color32::from_rgb(35, 35, 34)
-    } else if variant == Some(0) {
-        Color32::WHITE
-    } else if variant == Some(1) {
-        Color32::from_rgb(250, 250, 248)
-    } else {
-        Color32::from_rgb(241, 244, 251)
-    };
+    v.faint_bg_color = palette.faint_bg;
     v.extreme_bg_color = c.field;
     v.code_bg_color = c.field;
     v.override_text_color = Some(c.ink);
-    v.hyperlink_color = if variant.is_none_or(|v| v < 2) {
-        Color32::from_rgb(56, 110, 196)
-    } else {
-        BLUE
-    };
+    v.hyperlink_color = palette.blue;
     v.selection.bg_fill = c.accent_soft;
-    v.selection.stroke = Stroke::new(1.0_f32, active_accent);
+    v.selection.stroke = Stroke::new(1.0_f32, palette.accent);
     v.window_corner_radius = CornerRadius::same(10);
     v.menu_corner_radius = CornerRadius::same(8);
     v.window_stroke = Stroke::new(1.0_f32, c.line);
@@ -1114,61 +1167,63 @@ pub fn dialog<R>(
     let mut close = false;
     let raise = ctx.data_mut(|d| d.remove_temp::<bool>(raise_key(vid)).unwrap_or(false));
     ctx.show_viewport_immediate(vid, builder, |ctx, class| {
-        crate::tutorial::mark(ctx, crate::tutorial::Spot::Popup, ctx.screen_rect());
-        if raise {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        }
-        if class == ViewportClass::Embedded {
-            let mut keep = true;
-            egui::Window::new(title)
-                .id(Id::new(("embedded_dialog", vid)))
-                .open(&mut keep)
-                .default_width(wanted.x)
+        in_program_look(ctx, || {
+            crate::tutorial::mark(ctx, crate::tutorial::Spot::Popup, ctx.screen_rect());
+            if raise {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+            if class == ViewportClass::Embedded {
+                let mut keep = true;
+                egui::Window::new(title)
+                    .id(Id::new(("embedded_dialog", vid)))
+                    .open(&mut keep)
+                    .default_width(wanted.x)
+                    .show(ctx, |ui| {
+                        if let Some(f) = add.take() {
+                            out = Some(f(ui));
+                        }
+                    });
+                close = !keep;
+                return;
+            }
+            if first {
+                if let Some((hwnd, owner)) = crate::win_style::hwnd(ctx).zip(shown.owner) {
+                    crate::win_style::own(hwnd, owner);
+                }
+            }
+            crate::win_style::shape(ctx, 1.);
+            crate::win_style::resize_edges(ctx, 5.);
+            let fill = ctx.style().visuals.window_fill;
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(fill).inner_margin(egui::Margin {
+                    left: 20,
+                    right: 20,
+                    top: 0,
+                    bottom: 18,
+                }))
                 .show(ctx, |ui| {
-                    if let Some(f) = add.take() {
-                        out = Some(f(ui));
+                    close |= dialog_bar(ui, title);
+                    let mut content = |ui: &mut Ui| {
+                        if let Some(f) = add.take() {
+                            out = Some(f(ui));
+                        }
+                    };
+                    if cramped {
+                        // The screen is too low for all of it.
+                        egui::ScrollArea::vertical()
+                            .auto_shrink(false)
+                            .show(ui, content);
+                    } else {
+                        content(ui);
                     }
                 });
-            close = !keep;
-            return;
-        }
-        if first {
-            if let Some((hwnd, owner)) = crate::win_style::hwnd(ctx).zip(shown.owner) {
-                crate::win_style::own(hwnd, owner);
+            if ctx.input(|i| i.viewport().close_requested())
+                || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            {
+                close = true;
             }
-        }
-        crate::win_style::shape(ctx, 1.);
-        crate::win_style::resize_edges(ctx, 5.);
-        let fill = ctx.style().visuals.window_fill;
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(fill).inner_margin(egui::Margin {
-                left: 20,
-                right: 20,
-                top: 0,
-                bottom: 18,
-            }))
-            .show(ctx, |ui| {
-                close |= dialog_bar(ui, title);
-                let mut content = |ui: &mut Ui| {
-                    if let Some(f) = add.take() {
-                        out = Some(f(ui));
-                    }
-                };
-                if cramped {
-                    // The screen is too low for all of it.
-                    egui::ScrollArea::vertical()
-                        .auto_shrink(false)
-                        .show(ui, content);
-                } else {
-                    content(ui);
-                }
-            });
-        if ctx.input(|i| i.viewport().close_requested())
-            || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-        {
-            close = true;
-        }
+        });
     });
     if close {
         *open = false;
@@ -1556,22 +1611,47 @@ mod tests {
                 };
                 input.viewports.entry(viewport).or_default();
                 let _ = ctx.run(input, |ctx| {
-                    apply_light(ctx, variant, egui::FontFamily::Proportional, 14.);
+                    apply(
+                        ctx,
+                        Palette::light(variant),
+                        egui::FontFamily::Proportional,
+                        14.,
+                    );
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        let expected = if viewport != crate::main_viewport() && variant == 0 {
-                            1
-                        } else {
-                            variant
-                        };
                         assert_eq!(super::variant(ui), variant);
-                        assert_eq!(paper(ui), expected == 0);
-                        assert_eq!(t(ui).bg, light_tone(expected).bg);
-                        assert_eq!(accent(ui), accent_for(expected));
-                        assert_eq!(ui.visuals().selection.stroke.color, accent_for(expected));
+                        assert_eq!(paper(ui), variant == 0);
+                        assert_eq!(t(ui).bg, light_tone(variant).bg);
+                        assert_eq!(accent(ui), accent_for(variant));
+                        assert_eq!(ui.visuals().selection.stroke.color, accent_for(variant));
                     });
                 });
             }
         }
+    }
+
+    #[test]
+    fn a_dialog_has_the_programs_look_and_leaves_that_of_its_window_alone() {
+        let ctx = egui::Context::default();
+        let look = Look {
+            dark: true,
+            brighter: false,
+            light: 1,
+            font: "없는 글꼴".into(),
+            font_size: 10.5,
+        };
+        let own = Palette::light(2);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            look.set_for_program(ctx);
+            look.apply_with(ctx, own);
+            let before = ctx.style();
+            let mut inside = None;
+            in_program_look(ctx, || inside = Some(ctx.style().visuals.panel_fill));
+            assert_eq!(inside, Some(tone(true).bg));
+            assert_eq!(ctx.style(), before);
+            // And installing the window's own look again still works.
+            look.apply_with(ctx, own);
+            assert_eq!(ctx.style().visuals.panel_fill, own.tone.bg);
+        });
     }
 
     #[test]
@@ -1596,7 +1676,7 @@ mod tests {
     #[test]
     fn sweeping_over_a_toolbar_pops_no_tooltips_until_the_pointer_rests() {
         let ctx = egui::Context::default();
-        apply(&ctx, false, false, egui::FontFamily::Proportional, 14.);
+        apply(&ctx, Palette::light(1), egui::FontFamily::Proportional, 14.);
         let i = ctx.style().interaction.clone();
         assert!(!i.show_tooltips_only_when_still);
         assert_eq!(i.tooltip_grace_time, 0.);
