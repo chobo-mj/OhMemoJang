@@ -348,6 +348,80 @@ impl App {
         self.catalog.revamp.peek = false;
     }
 
+    /// Only exact, compatible AND constraints are safe creation defaults.
+    /// A subtree does not identify a particular folder. Never mark done,
+    /// create a schedule or convert the new memo to a wiki automatically.
+    pub(super) fn revamp_smart_defaults(
+        &self,
+    ) -> Option<(Option<usize>, super::projects::ProjectLocation, bool)> {
+        use super::projects::ProjectLocation;
+        use super::query::{Combine, Condition};
+        let tab = self.revamp_tab();
+        let Some(id) = self.catalog.revamp.mine[tab] else {
+            return (self.catalog.revamp.smart[tab] == Some(super::nav::Smart::Starred))
+                .then_some((None, ProjectLocation::root(None), true));
+        };
+        let def = self.catalog.m5.smart(id)?;
+        let q = &def.query;
+        if !def.shows_in(tab) || q.combine != Combine::All || !q.problems(self, true).is_empty() {
+            return None;
+        }
+        fn agree<T: Copy + Eq>(slot: &mut Option<T>, value: T) -> Option<()> {
+            if slot.is_some_and(|v| v != value) {
+                return None;
+            }
+            *slot = Some(value);
+            Some(())
+        }
+        let (mut folder, mut project, mut inner, mut starred) = (None, None, None, None);
+        for condition in &q.conditions {
+            match *condition {
+                Condition::Folder {
+                    folder: f,
+                    below: false,
+                } => agree(&mut folder, f)?,
+                Condition::Project { project: p } => agree(&mut project, p)?,
+                Condition::ProjectFolder {
+                    folder: f,
+                    below: false,
+                } => {
+                    agree(
+                        &mut project,
+                        Some(self.catalog.project_folders.get(f)?.project),
+                    )?;
+                    agree(&mut inner, f)?;
+                }
+                Condition::Starred { starred: s } => agree(&mut starred, s)?,
+                _ => {}
+            }
+        }
+        let folder = folder.flatten();
+        let place = ProjectLocation {
+            project: project.flatten(),
+            folder: inner,
+        };
+        if folder.is_some_and(|f| !self.revamp_rule_folder_ok(f))
+            || (place.project.is_some() && !self.revamp_rule_place_ok(place))
+        {
+            return None;
+        }
+        Some((folder, place, starred.unwrap_or(false)))
+    }
+
+    pub(super) fn revamp_new_smart_memo(&mut self) -> Option<usize> {
+        let (folder, place, starred) = self.revamp_smart_defaults()?;
+        let id = self.revamp_create_project_memo(place);
+        if let Some(f) = folder {
+            self.catalog.assign_notes(&[id], Some(f));
+        }
+        self.data.notes[id].starred = starred;
+        self.catalog.selected = Some(id);
+        self.catalog.selected_day = None;
+        self.catalog.revamp.scroll_to = Some(super::revamp::ScrollTo::Memo(id));
+        self.saving.request();
+        Some(id)
+    }
+
     /// Open the editor for a new smart folder of the current view.
     pub(super) fn revamp_new_mine(&mut self) {
         if !self.catalog.m5.can_add() {

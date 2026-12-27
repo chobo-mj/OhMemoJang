@@ -314,6 +314,13 @@ impl App {
         }
         self.catalog.revamp.applied[tab] = true;
         let view = self.catalog.nav.views[tab].sanitized();
+        if self.catalog.selected.is_none() {
+            if let Some(id) = view.last_memo.filter(|&id| self.catalog_actionable(id)) {
+                self.catalog.selected = Some(id);
+                self.catalog.revamp.auto_selected = Some(id);
+                self.catalog.revamp.scroll_to = Some(ScrollTo::Memo(id));
+            }
+        }
         if self.catalog.revamp.smart[tab].is_none() {
             self.catalog.revamp.smart[tab] = view.smart_scope();
         }
@@ -424,6 +431,15 @@ impl App {
     /// everything: the unfiled memos, the completed and wiki sections and
     /// the smart groups' lists as well.
     pub(super) fn revamp_expand_all(&mut self, open: bool) {
+        if self.revamp_cards_shown() {
+            self.revamp_nav_mut().fold_status = if open {
+                vec![]
+            } else {
+                ProjectStatus::ALL.iter().map(|s| s.code()).collect()
+            };
+            self.saving.request();
+            return;
+        }
         if self.catalog.tab == FOLDER_TAB {
             for folder in self.catalog.folders.iter_mut().filter(|f| !f.deleted) {
                 folder.open = open;
@@ -852,6 +868,9 @@ impl App {
                 SCHEDULES[nav.schedule as usize].to_string(),
                 NavAct::Schedule(0),
             ));
+        }
+        if nav.both_unfiled {
+            out.push(("미지정만".into(), NavAct::BothUnfiled));
         }
         if nav.starred {
             out.push(("중요만".to_string(), NavAct::Starred));
@@ -1780,6 +1799,9 @@ impl App {
     /// selected and shown, otherwise unfiled (a smart group never forces a
     /// state on it).
     pub(super) fn revamp_new_folder_memo(&mut self) -> usize {
+        if let Some(id) = self.revamp_new_smart_memo() {
+            return id;
+        }
         let hidden = self.catalog_hidden_mask();
         let target = self
             .catalog
@@ -2188,7 +2210,11 @@ impl Catalog {
             return None;
         }
         let mut new_id = HashMap::new();
+        let hidden = top.effective(&self.hidden_folders);
         for old in top.subtree(f) {
+            if hidden[old] {
+                continue;
+            }
             let id = self.folders.len();
             let source = &self.folders[old];
             let (title, parent) = if old == f {
@@ -2502,6 +2528,25 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn m7_pin_survives_trash_until_purged() {
+        let mut a = app();
+        let pinned = |a: &App| {
+            a.catalog
+                .nav
+                .group_note(NodeKey::Folder(0))
+                .and_then(|n| n.pinned)
+        };
+        a.revamp_toggle_pin(Location::Folder(Some(0)), 0);
+        for deleted in [true, false] {
+            a.data.notes[0].deleted = deleted;
+            a.revamp_projection(today());
+            assert_eq!(pinned(&a), Some(0));
+        }
+        a.data.notes[0].purged = true;
+        a.revamp_projection(today());
+        assert_eq!(pinned(&a), None);
+    }
+    #[test]
     fn duplicating_a_folder_copies_its_structure_and_styles_but_no_memos() {
         let mut app = app();
         app.catalog.set_group_style(
@@ -2517,18 +2562,18 @@ pub(super) mod tests {
         let folders = app.catalog.folders.len();
         let copy = app.catalog.duplicate_folder(0).expect("a copy");
         assert_eq!(copy, folders);
+        assert_eq!(
+            app.catalog.folders.len(),
+            folders + 3,
+            "hidden branch skipped"
+        );
         let added: Vec<_> = app.catalog.folders[folders..]
             .iter()
             .map(|f| (f.title.as_str(), f.parent))
             .collect();
         assert_eq!(
             added,
-            [
-                ("A 사본", None),
-                ("B", Some(copy)),
-                ("B1", Some(copy + 1)),
-                ("C", Some(copy)),
-            ]
+            [("A 사본", None), ("B", Some(copy)), ("B1", Some(copy + 1)),]
         );
         assert_eq!(
             app.catalog

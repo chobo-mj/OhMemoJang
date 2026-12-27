@@ -92,6 +92,18 @@ impl Pattern {
             .map(|start| hay[start].0)
     }
 
+    pub(super) fn matches_note(&self, n: &Note, body: bool) -> bool {
+        self.matches(&n.title.to_lowercase())
+            || (body
+                && !n.locked
+                && (self.matches(&n.body.to_lowercase())
+                    || n.document
+                        .tabs
+                        .iter()
+                        .skip(1)
+                        .any(|t| self.matches(&t.body.to_lowercase()))))
+    }
+
     pub(super) fn matches(&self, hay: &str) -> bool {
         self.find(hay).is_some()
     }
@@ -188,6 +200,8 @@ pub(super) fn visible(entries: &[Entry], query: &str) -> Vec<usize> {
 
 /// The dialog while it is open.
 pub(super) struct Picker {
+    both: bool,
+    first: Option<Entry>,
     /// The view it was opened in (another view closes it).
     pub tab: usize,
     /// The memos it moves, as they were picked.
@@ -236,6 +250,8 @@ impl App {
             tab,
             ids,
             entries,
+            both: false,
+            first: None,
             query: String::new(),
             cursor: 0,
             scroll: false,
@@ -358,7 +374,162 @@ impl App {
                 entries.insert(0, entry);
             }
         }
+        if self.catalog.nav.views[tab].skip_archive {
+            entries.retain(|e| match &e.dest {
+                Dest::Place(place) => self.revamp_move_allowed(*place),
+                Dest::Suggest(v) => v
+                    .iter()
+                    .all(|c| c.place.is_none_or(|(_, to)| self.revamp_move_allowed(to))),
+                _ => true,
+            });
+        }
         entries
+    }
+
+    fn revamp_move_allowed(&self, place: ProjectLocation) -> bool {
+        self.valid_project_location(place)
+            && (!self.catalog.nav.views[self.revamp_tab()].skip_archive
+                || place.project.is_none_or(|p| {
+                    self.catalog.nav.status(p) != super::nav::ProjectStatus::Archived
+                }))
+    }
+
+    fn revamp_pair_move(&mut self, ids: &[usize], a: &Dest, b: &Dest) -> bool {
+        let (f, place) = match (a, b) {
+            (Dest::Folder(f), Dest::Place(p)) | (Dest::Place(p), Dest::Folder(f)) => (*f, *p),
+            _ => return false,
+        };
+        if !self.revamp_move_allowed(place)
+            || f.is_some_and(|id| !self.revamp_rule_folder_ok(id))
+            || !ids.iter().all(|&id| self.catalog_actionable(id))
+        {
+            return false;
+        }
+        let changes = ids
+            .iter()
+            .filter_map(|&id| {
+                let old = self.catalog.assignments.get(&id).copied();
+                let before = self.project_note_location(id);
+                (old != f || before != place).then_some(Classify {
+                    id,
+                    folder: (old != f).then_some((old, f)),
+                    place: (before != place).then_some((before, place)),
+                })
+            })
+            .collect();
+        let edits = self.catalog.revamp.edits;
+        self.catalog_apply_new(Edit::Classify(changes));
+        self.catalog.revamp.edits != edits
+    }
+
+    /// What can be made of the typed name, for the memos to move into: the
+    /// kind of the open view first.
+    fn revamp_new_places(&self, tab: usize, name: &str) -> Vec<(String, Dest)> {
+        let folders = tab == FOLDER_TAB;
+        let mut out = vec![];
+        let parent = self
+            .catalog
+            .folder_selected
+            .filter(|&f| folders && self.revamp_rule_folder_ok(f));
+        if let Some(f) = parent {
+            let above = &self.catalog.folders[f].title;
+            out.push((
+                format!("‘{above}’ 아래에 ‘{name}’ 폴더 만들기"),
+                Dest::Folder(Some(f)),
+            ));
+        }
+        let place = self
+            .revamp_project_target()
+            .filter(|p| !folders && p.project.is_some() && self.revamp_move_allowed(*p));
+        if let Some(place) = place {
+            let above = match place.folder {
+                Some(f) => &self.catalog.project_folders[f].title,
+                None => &self.data.projects[place.project.unwrap_or_default()],
+            };
+            out.push((
+                format!("‘{above}’ 아래에 ‘{name}’ 폴더 만들기"),
+                Dest::Place(place),
+            ));
+        }
+        let folder = (format!("‘{name}’ 폴더 만들기"), Dest::Folder(None));
+        let project = (
+            format!("‘{name}’ 프로젝트 만들기"),
+            Dest::Place(ProjectLocation::root(None)),
+        );
+        out.extend(if folders {
+            [folder, project]
+        } else {
+            [project, folder]
+        });
+        out
+    }
+
+    fn revamp_create_and_move(&mut self, ids: &[usize], name: &str, target: Dest) -> bool {
+        let name = name.trim();
+        if name.is_empty() || ids.is_empty() || !ids.iter().all(|&id| self.catalog_actionable(id)) {
+            return false;
+        }
+        let same = |s: &str| s.trim().to_lowercase() == name.to_lowercase();
+        let dest = match target {
+            Dest::Folder(parent) => {
+                if parent.is_some_and(|f| !self.revamp_rule_folder_ok(f))
+                    || self
+                        .catalog
+                        .folders
+                        .iter()
+                        .any(|f| !f.deleted && f.parent == parent && same(&f.title))
+                {
+                    return false;
+                }
+                let old = self.catalog.folder_selected;
+                self.catalog.folder_selected = parent;
+                let f = self.catalog.create_folder();
+                self.catalog.folder_selected = old;
+                self.catalog.rename = None;
+                self.catalog.rename_focus = false;
+                self.catalog.folders[f].title = name.to_owned();
+                Dest::Folder(Some(f))
+            }
+            Dest::Place(place) if place.project.is_none() => {
+                if self
+                    .data
+                    .projects
+                    .iter()
+                    .enumerate()
+                    .any(|(p, s)| !self.extra.deleted_projects.contains(&p) && same(s))
+                {
+                    return false;
+                }
+                let Some(p) = self.project_named(name) else {
+                    return false;
+                };
+                Dest::Place(ProjectLocation::root(Some(p)))
+            }
+            Dest::Place(place) => {
+                if !self.revamp_move_allowed(place)
+                    || self.catalog.project_folders.iter().any(|f| {
+                        Some(f.project) == place.project
+                            && f.parent == place.folder
+                            && same(&f.title)
+                    })
+                {
+                    return false;
+                }
+                let f = self.catalog.project_folders.len();
+                let old = self.catalog.project_branch;
+                self.create_project_folder(place);
+                self.catalog.project_branch = old;
+                self.catalog.project_folder_rename = None;
+                self.catalog.project_folders[f].title = name.to_owned();
+                Dest::Place(ProjectLocation {
+                    folder: Some(f),
+                    ..place
+                })
+            }
+            _ => return false,
+        };
+        self.saving.request();
+        self.revamp_move_apply(ids, &Entry::new(dest, name.to_owned(), Icon::Folder))
     }
 
     /// The rules' suggestion for one memo as an entry.
@@ -451,6 +622,7 @@ impl App {
             (up, down, i.key_pressed(egui::Key::Enter), escape)
         });
         let mut chosen = None;
+        let mut create = None;
         let title = match picker.ids.as_slice() {
             [id] => {
                 let title = self.data.notes[*id].title.trim();
@@ -499,6 +671,19 @@ impl App {
                         if picker.query != typed {
                             picker.cursor = 0;
                         }
+                        if let Some(first) = &picker.first {
+                            let next = match first.dest {
+                                Dest::Folder(_) => "프로젝트",
+                                _ => "폴더",
+                            };
+                            ui.label(format!("{} · 이제 {next}를 고르세요", first.label));
+                        } else {
+                            let mut pair = picker.both;
+                            let r = ui.checkbox(&mut pair, "폴더와 프로젝트를 함께 고르기");
+                            if r.changed() && !enter {
+                                picker.both = pair;
+                            }
+                        }
                         let rows = visible(&picker.entries, &picker.query.trim().to_lowercase());
                         if !rows.is_empty() {
                             if down {
@@ -523,6 +708,17 @@ impl App {
                                 chosen = Some(k);
                             }
                         }
+                        let name = picker.query.trim();
+                        if !picker.both && !name.is_empty() {
+                            ui.separator();
+                            for (text, dest) in self.revamp_new_places(picker.tab, name) {
+                                let r = crate::icons::menu_item(ui, Icon::FolderPlus, &text, None)
+                                    .on_hover_text("되돌려도 새로 만든 곳은 남아요");
+                                if r.clicked() && !enter {
+                                    create = Some(dest);
+                                }
+                            }
+                        }
                         ui.add_space(4.);
                         ui::hint(ui, "↑↓ 고르기 · Enter 이동 · Esc 닫기 · Ctrl+Z 되돌리기");
                         field
@@ -535,13 +731,37 @@ impl App {
                     .interact_pos()
                     .is_some_and(|p| !area.response.rect.contains(p))
         });
-        if chosen.is_some() || escape {
+        if chosen.is_some() || create.is_some() || escape {
             // The list has the keyboard again: Ctrl+Z, the arrows.
             ctx.memory_mut(|m| m.request_focus(catalog_list_focus()));
         }
+        if let Some(dest) = create.filter(|_| !enter) {
+            if self.revamp_create_and_move(&picker.ids, &picker.query, dest) {
+                return;
+            }
+            self.toast = "같은 이름이 있거나 옮길 수 없는 곳이에요".into();
+        }
         if let Some(k) = chosen {
             let entry = picker.entries[k].clone();
-            self.revamp_move_apply(&picker.ids, &entry);
+            if let Some(first) = picker.first {
+                if self.revamp_pair_move(&picker.ids, &first.dest, &entry.dest) {
+                    self.revamp_retoast("폴더와 프로젝트로 함께 옮겼어요".into());
+                } else {
+                    self.toast = "이미 그곳에 있어요".into();
+                }
+            } else if picker.both && !entry.suggested() {
+                let folder = matches!(entry.dest, Dest::Folder(_));
+                picker
+                    .entries
+                    .retain(|e| !e.suggested() && matches!(e.dest, Dest::Folder(_)) != folder);
+                picker.first = Some(entry);
+                picker.query.clear();
+                picker.cursor = 0;
+                area.inner.request_focus();
+                self.catalog.revamp.picker = Some(picker);
+            } else {
+                self.revamp_move_apply(&picker.ids, &entry);
+            }
             return;
         }
         if escape || outside {
@@ -676,6 +896,66 @@ mod tests {
 
     fn text(t: &str) -> Vec<egui::Event> {
         vec![egui::Event::Text(t.into())]
+    }
+
+    #[test]
+    fn m8_pair_is_one_command_and_new_places_survive_undo() {
+        let mut a = app();
+        let dest = Dest::Place(ProjectLocation::root(Some(0)));
+        assert!(a.revamp_pair_move(&[5], &Dest::Folder(Some(1)), &dest));
+        assert_eq!(a.catalog.assignments.get(&5), Some(&1));
+        assert_eq!(a.data.notes[5].project, Some(0));
+        a.catalog_history(false);
+        assert!(!a.catalog.assignments.contains_key(&5));
+        assert_eq!(a.data.notes[5].project, None);
+        let n = a.catalog.folders.len();
+        assert!(a.revamp_create_and_move(&[5], " 새 위치 ", Dest::Folder(None)));
+        assert_eq!(a.catalog.assignments.get(&5), Some(&n));
+        a.catalog_history(false);
+        assert_eq!(a.catalog.folders[n].title, "새 위치");
+        assert!(!a.revamp_create_and_move(&[5], "새 위치", Dest::Folder(None)));
+        assert!(a.revamp_create_and_move(
+            &[5],
+            "신규 프로젝트",
+            Dest::Place(ProjectLocation::root(None))
+        ));
+        assert!(a.revamp_create_and_move(&[5], "내부", dest));
+        assert!(a.project_note_location(5).folder.is_some());
+    }
+
+    #[test]
+    fn m8_archive_exclusion_agrees_with_move_and_work_counts() {
+        let mut a = app();
+        let today = Local::now().date_naive();
+        a.catalog
+            .nav
+            .set_status(0, super::super::nav::ProjectStatus::Archived);
+        let before = a.revamp_summary(today).active;
+        a.revamp_nav_act(super::super::render::NavAct::SkipArchive);
+        let after = a.revamp_summary(today).active;
+        assert_eq!(before - after, 2);
+        let entries = a.revamp_move_entries(FOLDER_TAB, &[5]);
+        assert!(!entries
+            .iter()
+            .any(|e| matches!(e.dest,Dest::Place(p) if p.project==Some(0))));
+        a.catalog.revamp.three[FOLDER_TAB] = true;
+        a.catalog.revamp.smart[FOLDER_TAB] = Some(super::super::nav::Smart::Active);
+        assert_eq!(a.revamp_projection(today).1.order.len(), after);
+    }
+
+    #[test]
+    fn m8_body_search_obeys_lock_and_updates_when_edited() {
+        let mut a = app();
+        a.catalog.nav.views[FOLDER_TAB].body_search = true;
+        a.catalog.revamp.query[FOLDER_TAB] = "unique-body".into();
+        let today = Local::now().date_naive();
+        a.data.notes[1].body = "Unique-Body".into();
+        assert!(a.revamp_projection(today).1.order.contains(&1));
+        a.data.notes[1].locked = true;
+        assert!(!a.revamp_projection(today).1.order.contains(&1));
+        a.data.notes[1].locked = false;
+        a.data.notes[1].body.clear();
+        assert!(!a.revamp_projection(today).1.order.contains(&1));
     }
 
     #[test]
@@ -1021,22 +1301,28 @@ mod tests {
         let mut app = app();
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
+        app.data.notes[1].body = "본문에만 있는 말".into();
         app.catalog.revamp.query[FOLDER_TAB] = "본문에만".into();
         run(&mut app, &ctx, 1200., vec![]);
         let out = run(&mut app, &ctx, 1200., vec![]);
-        let at = button(&out, "본문까지 찾기 — 전체 검색에서 ‘본문에만’").center();
+        let at = button(&out, "본문에서도 찾기").center();
         click(&mut app, &ctx, 1200., at);
-        assert_eq!(app.search, "본문에만");
-        assert!(app.extra.search_mode);
-        assert_eq!(app.page, 0, "the app's search results");
-        // Found by title: no offer.
-        app.page = 4;
-        app.catalog.revamp.query[FOLDER_TAB] = "메모 1".into();
-        run(&mut app, &ctx, 1200., vec![]);
-        let out = run(&mut app, &ctx, 1200., vec![]);
-        assert!(!super::super::panes::tests::named(&out)
-            .iter()
-            .any(|(_, l, _)| l.starts_with("본문까지 찾기")));
+        // Right here: the view and its search stay.
+        assert!(app.catalog.nav.views[FOLDER_TAB].body_search);
+        assert_eq!(app.catalog.revamp.query[FOLDER_TAB], "본문에만");
+        assert!(!app.extra.search_mode);
+        let today = Local::now().date_naive();
+        assert!(app.revamp_projection(today).1.order.contains(&1));
+        // On, or found by title: no offer.
+        for (query, bodies) in [("본문에만", true), ("메모 1", false)] {
+            app.catalog.nav.views[FOLDER_TAB].body_search = bodies;
+            app.catalog.revamp.query[FOLDER_TAB] = query.into();
+            run(&mut app, &ctx, 1200., vec![]);
+            let out = run(&mut app, &ctx, 1200., vec![]);
+            assert!(!super::super::panes::tests::named(&out)
+                .iter()
+                .any(|(_, l, _)| l.starts_with("본문에서도 찾기")));
+        }
     }
 
     #[test]

@@ -269,6 +269,12 @@ pub(super) enum CardChange {
 /// A change of what the view remembers, asked from a toolbar menu.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum NavAct {
+    Kanban,
+    BodySearch,
+    Descendants,
+    SkipArchive,
+    Labels,
+    BothUnfiled,
     Sort(u8),
     GroupSort(u8),
     Status(u8),
@@ -680,6 +686,9 @@ impl App {
         if nav.schedule != 0 {
             parts.push(SCHEDULES[nav.schedule as usize]);
         }
+        if nav.both_unfiled {
+            parts.push("미지정만");
+        }
         if nav.starred {
             parts.push("중요만");
         }
@@ -700,7 +709,9 @@ impl App {
             Tool::NewMemo,
             Icon::StickyPlus,
             "새 메모",
-            if folder_view {
+            if self.revamp_smart_defaults().is_some() {
+                "새 메모 — 이 목록의 폴더·프로젝트·중요를 그대로 넣어요".into()
+            } else if folder_view {
                 match self
                     .catalog
                     .folder_selected
@@ -1102,6 +1113,13 @@ impl App {
             });
         } else {
             let mut tools = self.revamp_tools();
+            if self.catalog.nav.views[tab].labels {
+                for s in &mut tools {
+                    if matches!(s.tool, Tool::NewMemo | Tool::NewFolder) {
+                        s.kind = Kind::Labeled;
+                    }
+                }
+            }
             // A few at hand, the rest by name behind one button. While memos
             // are being selected all of them are about the selection.
             let first = |s: &Spec| self.catalog.selection.active || s.at_hand();
@@ -1211,7 +1229,9 @@ impl App {
     }
 
     fn revamp_search_field(&self, ui: &mut egui::Ui, edits: &mut Edits, width: f32) {
-        let hint = if self.catalog.tab == FOLDER_TAB {
+        let hint = if self.catalog.nav.views[self.revamp_tab()].body_search {
+            "이름·제목·본문 검색"
+        } else if self.catalog.tab == FOLDER_TAB {
             "폴더·메모 제목 검색"
         } else {
             "프로젝트·메모 제목 검색"
@@ -1223,7 +1243,9 @@ impl App {
             hint,
             width,
         )
-        .on_hover_text("제목·그룹 이름에서 찾아요 · 초성(ㄱㄱ)도 돼요 · 단축키 /");
+        .on_hover_text(
+            "제목·그룹 이름에서 찾아요 · 본문까지 찾으려면 필터에서 켜요 · 초성(ㄱㄱ)도 돼요 · 단축키 /",
+        );
         if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             edits.query.clear();
         }
@@ -1255,31 +1277,15 @@ impl App {
         ctx.memory_mut(|m| m.request_focus(Self::revamp_search_id(self.catalog.tab)));
     }
 
-    /// The search found no title or group name: the body search of the
-    /// whole app is one click away (it reads bodies, locked ones excepted).
+    /// The search found no title or group name: searching the texts as well
+    /// is one click away, right here (locked memos excepted).
     pub(super) fn revamp_body_search_hint(&mut self, ui: &mut egui::Ui, query: &str) {
         ui.horizontal(|ui| {
-            ui::hint(
-                ui,
-                format!("‘{query}’ — 제목·그룹 이름에 없어요. 본문까지 찾으려면"),
-            );
-            if icons::small_icon(
-                ui,
-                Icon::Search,
-                &format!("본문까지 찾기 — 전체 검색에서 ‘{query}’"),
-            )
-            .clicked()
-            {
-                self.revamp_search_bodies(query);
+            ui::hint(ui, format!("‘{query}’ — 제목과 이름에는 없어요"));
+            if ui.small_button("본문에서도 찾기").clicked() {
+                self.revamp_nav_act(NavAct::BodySearch);
             }
         });
-    }
-
-    /// Hand the search to the app's search, which reads bodies too.
-    pub(super) fn revamp_search_bodies(&mut self, query: &str) {
-        self.search = query.to_string();
-        self.extra.search_mode = true;
-        self.page = 0;
     }
 
     fn revamp_tool_inline(&self, ui: &mut egui::Ui, spec: &Spec, edits: &mut Edits) -> Option<Act> {
@@ -1498,12 +1504,9 @@ impl App {
                     });
                     out
                 };
-                // Cards list open memos only.
-                if !self.revamp_cards_shown() {
-                    let status = NavAct::Status;
-                    act = act.or(menu(ui, "상태", &STATUS_FILTERS, nav.status, status));
-                }
+                let status = NavAct::Status;
                 act = act
+                    .or(menu(ui, "상태", &STATUS_FILTERS, nav.status, status))
                     .or(menu(ui, "만든 날", &PERIODS, nav.period, NavAct::Period))
                     .or(menu(ui, "유형", &KINDS, nav.kind, NavAct::Kind))
                     .or(menu(ui, "일정", &SCHEDULES, nav.schedule, NavAct::Schedule))
@@ -1514,6 +1517,36 @@ impl App {
                         nav.search_scope,
                         NavAct::SearchScope,
                     ));
+                for (icon, name, tip, on, toggle) in [
+                    (
+                        Icon::Search,
+                        "본문에서도 찾기",
+                        "검색할 때 본문과 다른 탭도 봐요. 잠긴 메모는 빼요",
+                        nav.body_search,
+                        NavAct::BodySearch,
+                    ),
+                    (
+                        Icon::Folder,
+                        "폴더도 프로젝트도 없는 메모만",
+                        "아직 어디에도 넣지 않은 메모예요",
+                        nav.both_unfiled,
+                        NavAct::BothUnfiled,
+                    ),
+                    (
+                        Icon::EyeOff,
+                        "보관한 프로젝트 빼기",
+                        "업무 요약, 스마트 그룹, 옮길 곳 목록에서 빼요",
+                        nav.skip_archive,
+                        NavAct::SkipArchive,
+                    ),
+                ] {
+                    if icons::menu_item(ui, icon, name, Some(on))
+                        .on_hover_text(tip)
+                        .clicked()
+                    {
+                        act = Some(Act::Nav(toggle));
+                    }
+                }
                 if icons::menu_item(ui, Icon::Star, "중요 메모만", Some(nav.starred)).clicked()
                 {
                     act = Some(Act::Nav(NavAct::Starred));
@@ -1535,11 +1568,25 @@ impl App {
                         continue;
                     }
                     let icon = [Icon::SplitView, Icon::Grid, Icon::Sidebar, Icon::Cards][k];
-                    if Self::revamp_choice(ui, icon, name, nav.layout as usize == k) {
+                    if Self::revamp_choice(
+                        ui,
+                        icon,
+                        name,
+                        nav.layout as usize == k
+                            && !(k == usize::from(super::nav::LAYOUT_CARDS) && nav.kanban),
+                    ) {
                         act = Some(Act::Nav(NavAct::Layout(k as u8)));
                     }
                 }
                 if tab == PROJECT_TAB {
+                    if Self::revamp_choice(
+                        ui,
+                        Icon::Cards,
+                        "칸반 — 상태마다 한 열, 끌어서 상태 바꾸기",
+                        nav.layout == super::nav::LAYOUT_CARDS && nav.kanban,
+                    ) {
+                        act = Some(Act::Nav(NavAct::Kanban));
+                    }
                     ui.menu_button("카드 설정", |ui| {
                         let cards = self.catalog.m5.cards.sanitized();
                         for (k, density) in super::cards::Density::ALL.into_iter().enumerate() {
@@ -1595,6 +1642,13 @@ impl App {
                         nav.details,
                         NavAct::Details,
                     ),
+                    (
+                        Icon::Folder,
+                        "3분할 목록에 하위 폴더까지",
+                        nav.descendants,
+                        NavAct::Descendants,
+                    ),
+                    (Icon::Edit, "단추에 이름 표시", nav.labels, NavAct::Labels),
                     (Icon::Folder, "빈 폴더 표시", nav.show_empty, NavAct::Empty),
                     (Icon::Filter, "스마트 그룹 표시", nav.smart, NavAct::Smart),
                     (Icon::Calendar, "미분류 날짜별", nav.dates, NavAct::Dates),
@@ -1878,22 +1932,54 @@ impl App {
                     NavAct::Kind(k) => nav.kind = k,
                     NavAct::Schedule(k) => nav.schedule = k,
                     NavAct::SearchScope(k) => nav.search_scope = k,
+                    NavAct::BodySearch => nav.body_search = !nav.body_search,
+                    NavAct::Descendants => nav.descendants = !nav.descendants,
+                    NavAct::SkipArchive => nav.skip_archive = !nav.skip_archive,
+                    NavAct::Labels => nav.labels = !nav.labels,
+                    NavAct::BothUnfiled => {
+                        nav.both_unfiled = !nav.both_unfiled;
+                        if nav.both_unfiled && nav.layout == super::nav::LAYOUT_CARDS {
+                            nav.layout = super::nav::LAYOUT_THREE;
+                        }
+                    }
                     NavAct::Starred => nav.starred = !nav.starred,
                     NavAct::ClearFilters => {
+                        nav.both_unfiled = false;
                         nav.status = 0;
                         nav.period = 0;
                         nav.kind = 0;
                         nav.schedule = 0;
                         nav.starred = false;
                     }
-                    NavAct::Layout(k) => nav.layout = k,
+                    NavAct::Kanban => {
+                        nav.kanban = true;
+                        nav.layout = super::nav::LAYOUT_CARDS;
+                        nav.both_unfiled = false;
+                    }
+                    NavAct::Layout(k) => {
+                        nav.layout = k;
+                        nav.kanban = false;
+                        if k == super::nav::LAYOUT_CARDS {
+                            nav.both_unfiled = false;
+                        }
+                    }
                     NavAct::Details => nav.details = !nav.details,
                     NavAct::Empty => nav.show_empty = !nav.show_empty,
                     NavAct::Smart => nav.smart = !nav.smart,
                     NavAct::Dates => nav.dates = !nav.dates,
                     _ => {}
                 }
-                if matches!(other, NavAct::Layout(_)) {
+                if matches!(other, NavAct::BothUnfiled) && nav.both_unfiled {
+                    let node = if self.revamp_tab() == FOLDER_TAB {
+                        super::index::Location::Folder(None)
+                    } else {
+                        super::index::Location::Project(ProjectBranch::Unfiled)
+                    };
+                    self.revamp_select(node, true);
+                    self.catalog.revamp.folder_unfiled_open = true;
+                    self.catalog.project_expanded.insert(ProjectBranch::Unfiled);
+                }
+                if matches!(other, NavAct::Layout(_) | NavAct::Kanban) {
                     self.catalog.revamp.peek = false;
                     self.catalog.revamp.card_return = false;
                 }
@@ -1907,11 +1993,12 @@ impl App {
         let tab = self.catalog.tab.min(1);
         match tool {
             Tool::NewMemo => {
-                if tab == FOLDER_TAB {
-                    self.revamp_new_folder_memo();
+                let id = if tab == FOLDER_TAB {
+                    self.revamp_new_folder_memo()
                 } else {
-                    self.revamp_new_project_memo();
-                }
+                    self.revamp_new_project_memo()
+                };
+                self.catalog.revamp.travel.created = Some(id);
             }
             Tool::NewFolder => {
                 if self.catalog.tab == FOLDER_TAB {
@@ -2026,7 +2113,10 @@ impl App {
     }
 
     pub(super) fn revamp_new_project_memo(&mut self) -> usize {
-        // A smart group never forces a place on a new memo: unfiled.
+        if let Some(id) = self.revamp_new_smart_memo() {
+            return id;
+        }
+        // An ambiguous smart group has no destination.
         let target = if self.catalog.revamp.smart[PROJECT_TAB].is_some()
             || self.catalog.revamp.mine[PROJECT_TAB].is_some()
         {

@@ -5,7 +5,8 @@ param(
     [string]$Id = '',
     [int]$Start = 1,
     [ValidateSet('patch','draft','host','incoming','base')]
-    [string]$Side = 'patch'
+    [string]$Side = 'patch',
+    [ValidateSet('Full','Upgrade')][string]$Route = 'Full'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -19,24 +20,34 @@ function Invoke-Git {
 function Get-Digest($path) { (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash }
 function Read-Text($path) { [IO.File]::ReadAllText($path,$utf8).Replace("`r`n","`n") }
 
-$kit = $PSScriptRoot
+$prefix = if ($Route -eq 'Upgrade') { 'upgrade/' } else { '' }
+$kit = if ($prefix) { "$PSScriptRoot\upgrade" } else { $PSScriptRoot }
 $seen = @{}
-foreach ($line in (Get-Content -Encoding UTF8 -LiteralPath "$kit\SHA256SUMS.txt")) {
+foreach ($line in (Get-Content -Encoding UTF8 -LiteralPath "$PSScriptRoot\SHA256SUMS.txt")) {
     if ($line -cnotmatch '^([a-f0-9]{64})  ([A-Za-z0-9_./-]+)$') { throw "Bad checksum record: $line" }
     $hash,$name = $Matches[1],$Matches[2]
     if ($name.Contains('..') -or $name.StartsWith('/') -or $seen.ContainsKey($name)) { throw "Invalid path: $name" }
-    if ((Get-Digest "$kit\$name") -ne $hash) { throw "Checksum mismatch: $name" }
+    if ((Get-Digest "$PSScriptRoot\$name") -ne $hash) { throw "Checksum mismatch: $name" }
     $seen[$name] = $true
 }
-if (!$seen['manifest.json'] -or !$seen['Import.ps1']) { throw 'Incomplete checksum list.' }
+if (!$seen[$prefix+'manifest.json'] -or !$seen['Import.ps1'] -or !$seen['Upgrade.ps1']) { throw 'Incomplete checksum list.' }
 $m = Get-Content -Raw -Encoding UTF8 -LiteralPath "$kit\manifest.json" | ConvertFrom-Json
+$count = if ($Route -eq 'Upgrade') { 16 } else { 36 }
+if ($m.route -ne $Route -or $m.files.Count -ne $count -or $m.end -cnotmatch '^[0-9a-f]{40}$') { throw 'Wrong route or manifest.' }
+$ids = @{}
+$paths = @{}
 foreach ($f in $m.files) {
-    if ($f.path -cnotmatch '^src/[a-z0-9_]+\.rs$' -or !$seen[$f.patch] -or $f.id -cnotmatch '^\d{2}$') { throw 'Invalid manifest.' }
+    if ($f.path -cnotmatch '^src/[a-z0-9_]+\.rs$' -or $f.id -cnotmatch '^\d{2}$') { throw 'Bad path or ID.' }
+    $stem = [IO.Path]::GetFileNameWithoutExtension($f.path)
+    if ($ids[$f.id] -or $paths[$f.path] -or !$seen["files/$($f.id).md"] -or
+        $f.patch -cne "patches/$($f.id)-$stem.patch" -or !$seen[$prefix+$f.patch]) { throw 'Invalid manifest.' }
+    $ids[$f.id] = $true
+    $paths[$f.path] = $true
     if ($f.status -eq 'A') {
-        if (!$seen["modules/$($f.path)"]) { throw 'Missing module.' }
-    } elseif ($f.status -ne 'M' -or !$seen["base/$($f.path)"] -or !$seen["incoming/$($f.path)"]) { throw 'Missing merge inputs.' }
+        if (!$seen[$prefix+"modules/$($f.path)"]) { throw 'Missing module.' }
+    } elseif ($f.status -ne 'M' -or !$seen[$prefix+"base/$($f.path)"] -or !$seen[$prefix+"incoming/$($f.path)"]) { throw 'Missing merge inputs.' }
 }
-if ($Mode -eq 'Verify') { "OK $($seen.Count) checksums, $($m.files.Count) files, source $($m.end)"; return }
+if ($Mode -eq 'Verify') { "OK $Route $($seen.Count) checksums, $($m.files.Count) files, source $($m.end)"; return }
 
 $root = (Get-Location).Path
 if ($root -ne (Get-Item -LiteralPath (Invoke-Git rev-parse --show-toplevel)).FullName) { throw 'Run at repository root.' }
@@ -64,7 +75,7 @@ $patch = Join-Path $kit $f.patch
 $source = if ($f.status -eq 'A') { 'modules' } else { 'incoming' }
 $incoming = "$kit\$source\$($f.path)"
 $base = "$kit\base\$($f.path)"
-$work = "$root\target\catalog-port\$($m.end)\$Id"
+$work = "$root\target\catalog-port\$($m.end)\$Route\$Id"
 $draft = "$work\merge.rs"
 if ($Mode -eq 'Slice') {
     if ($Start -lt 1) { throw 'Start at line 1 or higher.' }
@@ -83,7 +94,8 @@ if ($Mode -eq 'Slice') {
     return
 }
 $branch = Invoke-Git branch --show-current
-if ($branch -notlike 'catalog-port-*') { throw 'Use a dedicated catalog-port-* branch.' }
+if ($branch -notlike "catalog-port-m9-$Route*") { throw "Use a dedicated catalog-port-m9-$Route branch." }
+if (Invoke-Git diff --cached --name-only) { throw 'Review and commit staged files first.' }
 if (Invoke-Git status --porcelain -- $f.path) { throw "Uncommitted target: $($f.path)" }
 if (Invoke-Git ls-files -u) { throw 'Resolve existing Git conflicts first.' }
 $state = Get-State $f
@@ -106,10 +118,12 @@ if ($Mode -eq 'Draft') {
     & git merge-file --diff3 -L HOST -L BASE -L INCOMING -- $draft "$work\base.rs" "$work\incoming.rs"
     $n = $LASTEXITCODE
     if ($n -lt 0 -or $n -gt 127) { throw "merge-file failed: $n" }
+    [IO.File]::WriteAllText("$work\branch.txt",$branch,$utf8)
     [IO.File]::WriteAllText("$work\original.sha256",(Get-Digest $file),$utf8)
     "$Id draft only, $n conflicts. Review $draft"
     return
 }
+if ([IO.File]::ReadAllText("$work\branch.txt") -cne $branch) { throw 'Draft belongs to another branch.' }
 if ((Get-Digest $file) -ne [IO.File]::ReadAllText("$work\original.sha256")) { throw 'Host changed after Draft.' }
 $merged = Read-Text $draft
 if (!$merged.Trim() -or $merged -match '(?m)^(<<<<<<<|\|{7}|=======|>>>>>>>)') { throw 'Empty draft or unresolved conflict.' }

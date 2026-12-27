@@ -201,7 +201,7 @@ impl Smart {
     pub(super) fn rule(self) -> &'static str {
         match self {
             Self::Today => "오늘 만든 미완료 메모",
-            Self::Week => "오늘부터 7일 전까지 만든 미완료 메모",
+            Self::Week => "오늘 포함 최근 7일간 만든 미완료 메모",
             Self::DueToday => "오늘 일정이 있는 미완료 메모",
             Self::Overdue => "일정이나 기한이 지났는데 완료하지 않은 메모 (반복 일정 제외)",
             Self::Stale => "만든 지 31일 이상 지난 미완료 메모",
@@ -308,7 +308,7 @@ pub(super) fn kinds(
         let age = (today - note.created.date()).num_days();
         out |= bit(Smart::Active, true)
             | bit(Smart::Today, age == 0)
-            | bit(Smart::Week, (0..=7).contains(&age))
+            | bit(Smart::Week, (0..7).contains(&age))
             | bit(Smart::Stale, age >= 31)
             | bit(Smart::Unscheduled, note.date.is_none())
             | bit(Smart::Starred, note.starred)
@@ -397,6 +397,15 @@ fn lenient_key<'de, D: Deserializer<'de>>(d: D) -> Result<Option<NodeKey>, D::Er
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct NavPrefs {
+    pub last_tab: usize,
+    pub last_memo: Option<usize>,
+    pub body_search: bool,
+    pub descendants: bool,
+    pub skip_archive: bool,
+    pub labels: bool,
+    pub both_unfiled: bool,
+    pub kanban: bool,
+
     /// `LAYOUTS` index.
     pub layout: u8,
     /// `SORTS` index (memos in every group).
@@ -466,6 +475,14 @@ pub(super) const PRESET_LIMIT: usize = 20;
 impl Default for NavPrefs {
     fn default() -> Self {
         Self {
+            last_tab: 0,
+            last_memo: None,
+            body_search: false,
+            descendants: false,
+            skip_archive: false,
+            labels: false,
+            both_unfiled: false,
+            kanban: false,
             layout: 0,
             sort: 0,
             group_sort: 0,
@@ -518,6 +535,8 @@ impl NavPrefs {
     fn settled(&self) -> Self {
         let d = Self::default();
         Self {
+            last_tab: 0,
+            last_memo: None,
             selected: d.selected,
             smart_scope: d.smart_scope,
             mine_scope: d.mine_scope,
@@ -555,7 +574,12 @@ impl NavPrefs {
 
     /// Any of the period, kind, schedule, importance or status filters.
     pub(super) fn filtering(&self) -> bool {
-        self.period != 0 || self.kind != 0 || self.schedule != 0 || self.starred || self.status != 0
+        self.both_unfiled
+            || self.period != 0
+            || self.kind != 0
+            || self.schedule != 0
+            || self.starred
+            || self.status != 0
     }
 
     /// Whether a memo passes the period, kind, schedule and importance
@@ -563,9 +587,9 @@ impl NavPrefs {
     pub(super) fn passes(&self, note: &Note, today: NaiveDate, open: bool) -> bool {
         let age = (today - note.created.date()).num_days();
         (match self.period {
-            1 => age <= 0,
-            2 => age <= 7,
-            3 => age <= 30,
+            1 => age == 0,
+            2 => (0..7).contains(&age),
+            3 => (0..30).contains(&age),
             _ => true,
         }) && (match self.kind {
             1 => !open,
@@ -942,6 +966,13 @@ impl NavStore {
         }
     }
 
+    pub(super) fn skip_work(&self, tab: usize, note: &Note) -> bool {
+        self.views[tab].skip_archive
+            && note
+                .project
+                .is_some_and(|p| self.status(p) == ProjectStatus::Archived)
+    }
+
     pub(super) fn status(&self, project: usize) -> ProjectStatus {
         self.statuses
             .get(&project)
@@ -1176,8 +1207,17 @@ mod tests {
         let old = note(day(-31));
         assert!(Smart::Stale.holds(&old, Bucket::Active, today, false));
         assert!(!Smart::Week.holds(&old, Bucket::Active, today, false));
-        assert!(Smart::Week.holds(&note(day(-7)), Bucket::Active, today, false));
-        assert!(!Smart::Week.holds(&note(day(-8)), Bucket::Active, today, false));
+        assert!(Smart::Week.holds(&note(day(-6)), Bucket::Active, today, false));
+        assert!(!Smart::Week.holds(&note(day(-7)), Bucket::Active, today, false));
+        for (period, days) in [(1, 1), (2, 7), (3, 30)] {
+            let nav = NavPrefs {
+                period,
+                ..Default::default()
+            };
+            assert!(nav.passes(&note(day(1 - days)), today, false));
+            assert!(!nav.passes(&note(day(-days)), today, false));
+            assert!(!nav.passes(&note(day(1)), today, false));
+        }
         let mut due = note(day(-2));
         due.date = Some(today);
         assert!(Smart::DueToday.holds(&due, Bucket::Active, today, false));

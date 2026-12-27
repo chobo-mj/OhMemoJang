@@ -58,6 +58,7 @@ impl App {
             None if !ready => return false,
             _ => {}
         }
+        self.revamp_queue_rule_check(i);
         // Written with the record this save is making.
         self.data.notes.untracked_mut()[i].content_modified_at = Some(Local::now().naive_local());
         self.catalog.activity.revision += 1;
