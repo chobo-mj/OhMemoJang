@@ -663,7 +663,7 @@ mod tests {
             let (x, y) = (i as u32 % w, i as u32 / w);
             // Lines of "text" on a plain ground, and one photo-like part.
             if x > 2600 && y > 1200 {
-                let v = (x * 7919 ^ y * 104_729).to_le_bytes();
+                let v = ((x * 7919) ^ (y * 104_729)).to_le_bytes();
                 p[..3].copy_from_slice(&[v[0], v[1], (x / 9) as u8]);
             } else if y % 24 < 14 && (x / 3 + y * 5) % 7 < 3 {
                 p[..3].copy_from_slice(&[40, 40, 44]);

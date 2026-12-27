@@ -1,10 +1,10 @@
 ; Per-user, offline Windows x64 installer.
 ; Input is a strictly staged directory, never the source tree or user data.
 #ifndef AppVersion
-  #define AppVersion "2.7.1"
+  #define AppVersion "3.0.0"
 #endif
 #ifndef ReleaseLabel
-  #define ReleaseLabel "2.7.1"
+  #define ReleaseLabel "3.0.0"
 #endif
 #ifndef StageDir
   #define StageDir "..\dist\portable\OhMemoJang"

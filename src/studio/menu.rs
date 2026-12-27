@@ -940,7 +940,7 @@ mod tests {
             .next();
         // The field is the last row of the list.
         let at = field.unwrap_or_else(|| {
-            let last = shown.iter().filter(|(n, _)| n.starts_with("#  ")).last();
+            let last = shown.iter().rfind(|(n, _)| n.starts_with("#  "));
             last.expect("projects").1.center() + Vec2::new(0., 32.)
         });
         let button = |pressed| egui::Event::PointerButton {

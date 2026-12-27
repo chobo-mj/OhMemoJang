@@ -601,6 +601,7 @@ impl App {
     /// `side` is `Some(on)` where the header should carry the side-by-side
     /// toggle (the main window's calendar); returns true when it was clicked.
     pub fn calendar_grid_with(&mut self, ui: &mut egui::Ui, side: Option<bool>) -> bool {
+        let start = ui.cursor().top();
         let mut toggled = false;
         let today = Local::now().date_naive();
         let (tone, sun, sat, today_mark) = self.calendar_tone(ui);
@@ -742,11 +743,14 @@ impl App {
         };
         // Beside the day's list it has the whole height for itself.
         let alone = side == Some(true) || (self.cal.painting && self.cal.horizontal);
+        // What is left below the headings, however far it is scrolled.
+        let room = ui.clip_rect().height() - (ui.cursor().top() - start) - 6.;
+        let room = (room / rows as f32).floor();
         let height = if alone {
-            let room = (ui.clip_rect().bottom() - ui.cursor().top() - 6.) / rows as f32;
-            room.floor().clamp(74., 260.)
+            room.clamp(74., 260.)
         } else {
-            height
+            // All weeks in sight; the day's list comes below them.
+            height.min(room.max(74.))
         };
         let (all, _) =
             ui.allocate_exact_size(Vec2::new(width, rows as f32 * height), Sense::hover());

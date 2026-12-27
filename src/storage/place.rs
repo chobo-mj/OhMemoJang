@@ -186,7 +186,9 @@ mod tests {
             Some(Refused::Elsewhere("PC-7 (lee)".into()))
         );
         // Taken anyway, shared within the program, and gone with it.
-        let own = Owner::take(&dir, true).ok().expect("taken");
+        let Ok(own) = Owner::take(&dir, true) else {
+            panic!("taken anyway");
+        };
         assert!(Owner::take(&dir, false).is_ok());
         let said = std::fs::read_to_string(&mark).unwrap();
         assert!(said.starts_with(&here()), "{said}");

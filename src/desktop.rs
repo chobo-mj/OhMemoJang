@@ -881,7 +881,7 @@ impl App {
                     }
                     // The dots hide that the keyboard is in Korean mode: the
                     // same keys would not open the memo tomorrow.
-                    let korean = |s: &str| s.chars().any(|c| !c.is_ascii());
+                    let korean = |s: &str| !s.is_ascii();
                     if korean(&self.desktop.lock_input) || korean(&self.desktop.lock_confirm) {
                         crate::ui::hint(ui, "한글로 입력하고 있어요 (한/영 키)");
                     }
