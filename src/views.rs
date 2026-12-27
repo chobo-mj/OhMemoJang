@@ -805,13 +805,6 @@ impl App {
             );
             let day = first + Duration::days(slot as i64);
             let weekday = day.weekday().num_days_from_sunday();
-            // Days of the months before and after: faint, but a memo or a
-            // schedule can be added on them like on any other day.
-            let fade = if weeks == 0 && day.month() != self.month.month() {
-                0.45
-            } else {
-                1.
-            };
             if tiles {
                 let tile = rect.shrink(2.);
                 let tile_fill = if day == self.day {
@@ -897,99 +890,15 @@ impl App {
                     egui::StrokeKind::Inside,
                 );
             }
-            // Holidays are worked out offline (lunar dates and substitutes).
-            let holiday = crate::holidays::name(day);
-            let datecolor = if holiday.is_some() || weekday == 0 {
-                sun
-            } else if weekday == 6 || crate::holidays::is_blue_friday(day) {
-                sat
-            } else {
-                tone.ink
-            }
-            .gamma_multiply(fade);
-            let number = rect.min
-                + if spaced_header {
-                    Vec2::new(19., 20.)
-                } else {
-                    Vec2::new(17., 18.)
-                };
-            if day == today {
-                ui.painter()
-                    .circle_filled(number, if tiles { 12. } else { 11. }, today_mark);
-            }
-            ui.painter().text(
-                number,
-                egui::Align2::CENTER_CENTER,
-                day.day().to_string(),
-                egui::FontId::proportional(if tiles { 13. } else { 12.5 }),
-                if day == today {
-                    Color32::WHITE
-                } else {
-                    datecolor
-                },
-            );
-            if let Some(name) = &holiday {
-                // The name beside the day number, cut to the cell.
-                let left = number.x + 15.;
-                let room = rect.right() - left - 6.;
-                if room > 14. {
-                    let galley = ui.painter().layout(
-                        name.clone(),
-                        egui::FontId::proportional(10.5),
-                        sun.gamma_multiply(fade),
-                        f32::INFINITY,
-                    );
-                    let clip = Rect::from_min_max(
-                        egui::pos2(left, rect.top()),
-                        egui::pos2(left + room, rect.top() + 30.),
-                    );
-                    ui.painter()
-                        .with_clip_rect(clip.intersect(ui.clip_rect()))
-                        .galley(
-                            egui::pos2(left, number.y - galley.size().y / 2.),
-                            galley,
-                            sun,
-                        );
-                }
-                ui.interact(
-                    Rect::from_center_size(number, Vec2::splat(22.)),
-                    ui.id().with(("holiday", day)),
-                    Sense::hover(),
-                )
-                .on_hover_text(name.as_str());
-            }
-            // The first day of each lunar month, faint, in the top right.
-            if let Some((month, leap)) = crate::holidays::lunar_month_start(day) {
-                ui.painter().text(
-                    rect.right_top() + Vec2::new(-8., 9.),
-                    egui::Align2::RIGHT_TOP,
-                    format!("{} {month}.1", if leap { "윤" } else { "음" }),
-                    egui::FontId::proportional(10.),
-                    tone.faint.gamma_multiply(0.75),
-                );
-            }
-            if ui.rect_contains_pointer(rect)
-                && self.stand_allows(crate::calendar_dock::StandFeature::NewMemo)
-            {
-                let plus =
-                    Rect::from_min_size(rect.right_top() + Vec2::new(-26., 5.), Vec2::splat(22.));
-                // Solid under the + so it stands out over the lunar date.
-                ui.painter().rect(
-                    plus,
-                    6.,
-                    tone.bg,
-                    Stroke::new(1.2_f32, ui::accent(ui)),
-                    egui::StrokeKind::Inside,
-                );
-                overlay(ui, plus, slot + 25000, |ui| {
-                    if icons::small_icon(ui, icons::Icon::Plus, "이 날짜에 새 스티커").clicked()
-                    {
-                        self.new_sticker_on(day);
-                        self.day = day;
-                    }
-                });
-            }
         }
+        let grid = crate::date_line::Grid {
+            all,
+            first,
+            rows,
+            col,
+            height,
+        };
+        self.date_lines(ui, grid);
         if self.cal.painting
             && self.cal.standing_active()
             && ui.input(|i| i.pointer.primary_released())
@@ -1314,7 +1223,7 @@ impl App {
         let hide_done = self.prefs.cal_hide_done;
         let band = (self.prefs.cal_font + 8.5).round();
         let step = band + 2.;
-        let capacity = (((height - 36.) / step).floor() as usize).max(1);
+        let capacity = (((height - crate::date_line::LINE - 3.) / step).floor() as usize).max(1);
         // Bands and lanes of every week row, reused until something changes.
         let mut cache = std::mem::take(&mut self.lists);
         let key = crate::lists::key((first, rows, hide_done, self.data.notes.len()));
@@ -1382,11 +1291,11 @@ impl App {
                     let rect = Rect::from_min_max(
                         egui::pos2(
                             all.left() + from as f32 * col + if open_left { 5. } else { 0. },
-                            row_top + 33. + lane as f32 * step,
+                            row_top + crate::date_line::LINE + lane as f32 * step,
                         ),
                         egui::pos2(
                             all.left() + (c + 1) as f32 * col - if open_right { 5. } else { 0. },
-                            row_top + 33. + lane as f32 * step + band,
+                            row_top + crate::date_line::LINE + lane as f32 * step + band,
                         ),
                     );
                     self.calendar_band(
@@ -1407,7 +1316,7 @@ impl App {
                     ui.painter().text(
                         egui::pos2(
                             all.left() + c as f32 * col + 9.,
-                            row_top + 33. + shown as f32 * step + band / 2.,
+                            row_top + crate::date_line::LINE + shown as f32 * step + band / 2.,
                         ),
                         egui::Align2::LEFT_CENTER,
                         format!("+{n}개 더보기"),
@@ -1836,7 +1745,7 @@ impl App {
     }
     /// Colors of the month grid: the app's own, or the calendar window's
     /// theme. Returns the tone and the Sunday, Saturday and today marks.
-    fn calendar_tone(&self, ui: &egui::Ui) -> (ui::Tone, Color32, Color32, Color32) {
+    pub(crate) fn calendar_tone(&self, ui: &egui::Ui) -> (ui::Tone, Color32, Color32, Color32) {
         let mut tone = ui::t(ui);
         match self.cal.active() {
             Some(t) => {
@@ -2444,7 +2353,7 @@ fn group_header(ui: &mut egui::Ui, label: &str, count: usize) {
     ui.add_space(2.);
     ui::divider(ui);
 }
-fn overlay(ui: &mut egui::Ui, rect: Rect, id: usize, f: impl FnOnce(&mut egui::Ui)) {
+pub fn overlay(ui: &mut egui::Ui, rect: Rect, id: usize, f: impl FnOnce(&mut egui::Ui)) {
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect));
     f(&mut child);
 }

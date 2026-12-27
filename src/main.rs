@@ -9,6 +9,7 @@ mod clipboard_history;
 mod clipboard_html;
 mod composer;
 mod content_collections;
+mod date_line;
 mod desktop;
 mod dragging;
 mod extras;
