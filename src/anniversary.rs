@@ -652,6 +652,65 @@ mod tests {
         assert_eq!(read_date("1/5", true, today), Some(d("2027-01-05")));
     }
 
+    /// Written into the line and Enter: it is in the list and the calendar,
+    /// and its reminders are there to choose; the past ones do not ring.
+    #[test]
+    fn a_day_is_added_in_one_line() {
+        use egui::{Event, Key, PointerButton};
+        let today = Local::now().date_naive();
+        let mut a = App::sample(today);
+        let ctx = egui::Context::default();
+        let frame = |a: &mut App, events: Vec<Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(520., 600.),
+                )),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| a.my_days_settings(ui));
+            });
+            crate::date_line::tests::texts(&out)
+        };
+        let click = |a: &mut App, text: &str| {
+            let texts = frame(a, vec![]);
+            let found = texts.iter().rev().find(|t| t.0 == text);
+            let pos = found.unwrap_or_else(|| panic!("no {text}")).1.center();
+            frame(a, vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                let button = Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                };
+                frame(a, vec![button]);
+            }
+        };
+        let day = today + Duration::days(1);
+        frame(&mut a, vec![]);
+        click(&mut a, "12-31");
+        frame(&mut a, vec![Event::Text(day.format("%m/%d").to_string())]);
+        click(&mut a, "결혼기념일");
+        frame(&mut a, vec![Event::Text("이사한 날".into())]);
+        let enter = Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        frame(&mut a, vec![enter]);
+        assert_eq!(a.extra.my_days.len(), 6);
+        assert!(crate::holidays::day(day).names().contains("이사한 날"));
+        // A week before it is over: set now, it has nothing to say.
+        click(&mut a, "일주일 전");
+        assert_eq!(a.extra.my_days[5].lead, [7]);
+        assert_eq!(a.extra.my_days[5].due(Local::now().naive_local()), None);
+    }
+
     #[test]
     fn saves_from_before_have_the_ready_made_days_and_odd_ones_do_no_harm() {
         assert_eq!(loaded(&[]), ready_made());

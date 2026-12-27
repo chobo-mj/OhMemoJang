@@ -414,7 +414,7 @@ pub(crate) mod tests {
     }
 
     /// The texts of a frame, with where their ink is.
-    fn texts(out: &egui::FullOutput) -> Vec<(String, Rect)> {
+    pub(crate) fn texts(out: &egui::FullOutput) -> Vec<(String, Rect)> {
         fn walk(shape: &egui::Shape, into: &mut Vec<(String, Rect)>) {
             match shape {
                 egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, into)),
