@@ -143,9 +143,9 @@ impl Camera {
     /// camera is for) as `target/pictures/<file>.png`. Returns its size.
     pub fn save(&self, window: &str, file: &str) -> [usize; 2] {
         let film = self.film.borrow();
-        let picture = film.pictures.get(window).unwrap_or_else(|| {
-            let known: Vec<_> = film.pictures.keys().collect();
-            panic!("no window {window:?}, but {known:?}")
+        let picture = film.pictures.get(window);
+        let picture = picture.unwrap_or_else(|| {
+            panic!("no window {window:?}, but {:?}", self.windows());
         });
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/pictures");
         std::fs::create_dir_all(&dir).unwrap();

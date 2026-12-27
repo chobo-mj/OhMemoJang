@@ -62,6 +62,7 @@ const THUMB: f32 = 48.;
 enum Act {
     Paste(i64),
     Copy(i64),
+    Sticker(i64),
     Pin(i64, bool),
     Delete(i64),
     Clear,
@@ -180,6 +181,23 @@ impl Clipboy {
         } else {
             self.note = Some(("복사하지 못했어요".into(), now));
         }
+    }
+
+    /// An item has been read to become a sticker, or could not be.
+    pub(super) fn taken(&mut self, ok: bool, now: f64) {
+        if !self.open {
+            return;
+        }
+        if ok && !self.keep {
+            self.close();
+            return;
+        }
+        let what = if ok {
+            "스티커로 띄웠어요"
+        } else {
+            "읽지 못했어요"
+        };
+        self.note = Some((what.into(), now));
     }
 }
 
@@ -333,6 +351,12 @@ impl ClipboardHistory {
                     self.boy.paste = false;
                     self.send(Cmd::Restore(id));
                 }
+                Act::Sticker(id) => {
+                    let item = self.boy.items.iter().find(|m| m.id == id).cloned();
+                    if let Some(item) = item {
+                        self.send(Cmd::Take(item));
+                    }
+                }
                 Act::Pin(id, on) => {
                     for m in self.items.iter_mut().chain(self.boy.items.iter_mut()) {
                         if m.id == id {
@@ -456,10 +480,14 @@ impl Clipboy {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
         let painter = ui.painter_at(rect);
         let id = ui.id().with(("clipboy_row", m.id));
-        // Right side: × at the top, then 복사 and the pin.
+        // Right side: the sticker and × at the top, then 복사 and the pin.
         let close = Rect::from_min_size(
             Pos2::new(rect.right() - 22., rect.top() + 3.),
             Vec2::splat(20.),
+        );
+        let sticker = Rect::from_center_size(
+            Pos2::new(rect.right() - 37., close.center().y),
+            Vec2::splat(22.),
         );
         let buttons_y = rect.center().y + 7.;
         let pin =
@@ -492,6 +520,9 @@ impl Clipboy {
         let close_r = ui
             .interact(close, id.with("close"), Sense::click())
             .on_hover_text("이 기록 지우기");
+        let sticker_r = ui
+            .interact(sticker, id.with("sticker"), Sense::click())
+            .on_hover_text("스티커로 띄우기");
         if paste.hovered() {
             painter.rect_filled(rect.shrink2(Vec2::new(0., 2.)), 8., tone.hover);
         }
@@ -540,6 +571,7 @@ impl Clipboy {
         for (r, hovered) in [
             (copy, copy_r.hovered()),
             (pin, pin_r.hovered()),
+            (sticker, sticker_r.hovered()),
             (close, close_r.hovered()),
         ] {
             if hovered {
@@ -560,10 +592,13 @@ impl Clipboy {
             if m.pinned { ui::accent(ui) } else { tone.faint },
         );
         crate::icons::paint_icon(&painter, close.shrink(4.), Icon::Close, tone.muted);
+        crate::icons::paint_icon(&painter, sticker.shrink(3.5), Icon::StickyPlus, tone.muted);
         if paste.clicked() {
             acts.push(Act::Paste(m.id));
         } else if copy_r.clicked() {
             acts.push(Act::Copy(m.id));
+        } else if sticker_r.clicked() {
+            acts.push(Act::Sticker(m.id));
         } else if pin_r.clicked() {
             acts.push(Act::Pin(m.id, !m.pinned));
         } else if close_r.clicked() {
@@ -1117,8 +1152,40 @@ fn fit(work: [i32; 4], x: i32, top: i32, bottom: i32, size: Vec2, scale: f32) ->
 }
 
 #[cfg(test)]
+impl ClipboardHistory {
+    pub(super) fn clipboy_picture(&mut self, name: &str, look: &dyn Fn(&egui::Context)) {
+        let mut cam = crate::picture::Camera::new(SIZE);
+        for _ in 0..3 {
+            let at = egui::Event::PointerMoved(Pos2::new(302., 62.));
+            cam.frame(vec![at], |ctx| {
+                look(ctx);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let tone = ui::t(ui);
+                    self.boy.ui(ui, tone, 0., true, &mut vec![]);
+                });
+            });
+        }
+        cam.save("", name);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sticker_made_of_an_item_closes_it_like_a_paste() {
+        let mut boy = Clipboy::default();
+        boy.toggle(1., None);
+        boy.taken(false, 1.);
+        assert!(boy.open && boy.note.is_some(), "it says that it failed");
+        boy.taken(true, 1.);
+        assert!(!boy.open);
+        boy.toggle(2., None);
+        boy.keep = true;
+        boy.taken(true, 2.);
+        assert!(boy.open, "pinned it stays");
+    }
 
     #[test]
     fn it_opens_under_the_cursor_and_stays_on_the_monitor() {

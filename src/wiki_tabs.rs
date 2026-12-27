@@ -5,7 +5,7 @@
 use crate::extras::WikiRename;
 use crate::icons::{self, Icon};
 use crate::*;
-use egui::{pos2, Color32, Rect, Vec2};
+use egui::{Color32, Rect, Vec2};
 
 /// A tab on its way to another place, and where on it it is held.
 #[derive(Clone, Copy)]
@@ -339,6 +339,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::pos2;
     fn app(tabs: usize) -> App {
         let mut a = App::sample(NaiveDate::from_ymd_opt(2026, 12, 27).unwrap());
         a.extra.wiki_tabs = (1..=tabs).map(|n| format!("위키 {n}")).collect();

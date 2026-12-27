@@ -269,7 +269,7 @@ pub fn infer_title(title: &mut String, body: &str) {
         }
     });
     if let Some(t) = found {
-        *title = t;
+        *title = shorten(&t, 80);
     }
 }
 impl App {

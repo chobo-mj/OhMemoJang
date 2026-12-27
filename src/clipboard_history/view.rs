@@ -11,6 +11,8 @@ use eframe::egui::{
 
 pub(super) const ROW_H: f32 = 60.0;
 pub(super) const ROW_GAP: f32 = 6.0;
+/// The buttons at the end of a row.
+const BUTTONS_W: f32 = 120.;
 const FILTERS: [&str; 5] = ["전체", "텍스트", "링크", "표", "이미지"];
 
 fn kind_label(kind: &str) -> (&'static str, Color32) {
@@ -43,6 +45,7 @@ fn megabytes(bytes: i64) -> String {
 
 enum Act {
     Restore(i64),
+    Sticker(i64),
     Delete(i64),
     Select(i64),
     Pin(i64, bool),
@@ -100,6 +103,11 @@ impl ClipboardHistory {
                     self.open_detail(id);
                 }
                 Act::Restore(id) => self.restore(id, now),
+                Act::Sticker(id) => {
+                    if let Some(item) = self.items.iter().find(|m| m.id == id) {
+                        self.send(Cmd::Take(item.clone()));
+                    }
+                }
                 // The list reloads in its new order once the worker saved it.
                 Act::Pin(id, on) => {
                     if let Some(m) = self.items.iter_mut().find(|m| m.id == id) {
@@ -702,24 +710,24 @@ fn row(
         }
     }
     let text_left = left.right() + 24.;
-    // Right side, in order: comment, pin, 복사, 삭제. Shown while the pointer is
-    // on the row, so a resting list shows only what was copied.
+    // Right side, in order: comment, pin, sticker, 복사, 삭제. Shown while the
+    // pointer is on the row, so a resting list shows only what was copied.
     let edit_id = ui.id().with(("clip_comment", m.id));
     let writing = drafts.contains_key(&m.id) || ui.memory(|mem| mem.has_focus(edit_id));
     let active = selected || writing || ui.rect_contains_pointer(rect);
     let comment_shown = active || !m.comment.is_empty();
     let pin_shown = active || m.pinned;
-    let buttons_w = if active { 92.0 } else { 10.0 };
+    let buttons_w = if active { BUTTONS_W } else { 10.0 };
     let comment_w = (rect.width() * 0.22).clamp(110.0, 200.0);
     let pin_w = 30.0;
     // The place of the comment and the pin is the same with and without the
     // buttons, or a comment would jump under the pointer.
     let extra_w = comment_w + pin_w + 12.0;
-    let right_edge = rect.right() - 92.0 - extra_w;
+    let right_edge = rect.right() - BUTTONS_W - extra_w;
     let text_right = if comment_shown {
         right_edge
     } else if pin_shown {
-        rect.right() - 92.0 - pin_w
+        rect.right() - BUTTONS_W - pin_w
     } else {
         rect.right() - buttons_w
     };
@@ -802,7 +810,25 @@ fn row(
             acts.push(Act::Pin(m.id, !m.pinned));
         }
     }
-    // Buttons at the right end: copy, delete.
+    // Buttons at the right end: sticker, copy, delete.
+    if active {
+        let r = Rect::from_center_size(
+            Pos2::new(rect.right() - BUTTONS_W + 13., rect.center().y),
+            Vec2::splat(26.),
+        );
+        let b = ui
+            .interact(r, ui.id().with(("clip_sticker", m.id)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("스티커로 띄우기");
+        if b.hovered() {
+            painter.rect_filled(r, 6., c.pressed);
+            hit_button = true;
+        }
+        crate::icons::paint_icon(&painter, r.shrink(4.5), Icon::StickyPlus, c.ink);
+        if b.clicked() {
+            acts.push(Act::Sticker(m.id));
+        }
+    }
     let buttons: &[(&str, bool)] = if active {
         &[("복사", false), ("삭제", true)]
     } else {

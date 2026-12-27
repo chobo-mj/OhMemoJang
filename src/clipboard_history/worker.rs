@@ -3,7 +3,7 @@
 //! one serial loop, so a delete can never be overtaken by a late insert.
 use super::formats::*;
 use super::store::{FormatRow, InsertError, ItemMeta, NewItem, Query, Store};
-use super::{Cmd, Event, Policy, Raw, RestoreOutcome, Settings, Shared, WinCmd};
+use super::{Cmd, Copied, Event, Policy, Raw, RestoreOutcome, Settings, Shared, WinCmd};
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
@@ -232,6 +232,7 @@ impl Worker {
             Cmd::Thumb(id) => self.thumb(id),
             Cmd::Detail(id) => self.detail(id),
             Cmd::Full(id) => self.full(id),
+            Cmd::Take(item) => self.take(item),
             Cmd::Restore(id) => self.restore(id),
             Cmd::Comment(id, text) => {
                 self.change(|s| s.set_comment(id, &text));
@@ -469,22 +470,39 @@ impl Worker {
         }
     }
 
+    fn pixels(&self, id: i64) -> Option<(u32, u32, Vec<u8>)> {
+        let format = |key| self.store.as_ref()?.format(id, key).ok().flatten();
+        let png = format(K_PNG).and_then(|b| png_to_rgba(&b));
+        png.or_else(|| {
+            [K_DIBV5, K_DIB].into_iter().find_map(|key| {
+                let b = format(key)?;
+                let d = validate_dib(&b)?;
+                Some((d.width, d.height, dib_to_rgba(&b, &d)))
+            })
+        })
+    }
+
+    /// Everything of an item that a memo can hold.
+    fn take(&mut self, item: ItemMeta) {
+        let format = |key| self.store.as_ref()?.format(item.id, key).ok().flatten();
+        let html = format(K_HTML).and_then(|b| validate_html(&b));
+        let picture = (item.kind == "image")
+            .then(|| self.pixels(item.id))
+            .flatten();
+        let copied = Copied {
+            text: format(K_TEXT).and_then(|b| utf16le_to_string(&b)),
+            html: html.map(|h| h.document.unwrap_or(h.fragment)),
+            picture: picture.map(|(w, h, px)| ([w as usize, h as usize], px)),
+            kind: item.kind,
+            summary: item.summary,
+        };
+        let any = copied.text.is_some() || copied.html.is_some() || copied.picture.is_some();
+        self.emit(Event::Taken(any.then_some(copied)));
+    }
+
     /// Decodes the stored image once, scaled to the preview size.
     fn full(&mut self, id: i64) {
-        let Some(s) = &self.store else { return };
-        let decoded = s
-            .format(id, K_PNG)
-            .ok()
-            .flatten()
-            .and_then(|b| png_to_rgba(&b))
-            .or_else(|| {
-                [K_DIBV5, K_DIB].into_iter().find_map(|k| {
-                    let b = s.format(id, k).ok().flatten()?;
-                    let d = validate_dib(&b)?;
-                    Some((d.width, d.height, dib_to_rgba(&b, &d)))
-                })
-            });
-        if let Some((w, h, px)) = decoded {
+        if let Some((w, h, px)) = self.pixels(id) {
             if let Some((w, h, px)) = fit_rgba(w, h, px, FULL_PREVIEW_SIDE) {
                 self.emit(Event::Full {
                     id,
@@ -721,6 +739,68 @@ mod tests {
         let mut v = string_to_utf16le(s);
         v.extend([0, 0]);
         v
+    }
+
+    #[test]
+    fn an_item_is_taken_whole_for_a_memo() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut w = Worker {
+            store: Some(Store::memory()),
+            path: PathBuf::new(),
+            failed: None,
+            shared: Arc::new(Shared::new()),
+            tx,
+            ctx: egui::Context::default(),
+            policy: Policy::default(),
+            last_tidy: None,
+            tidy_path: PathBuf::new(),
+            watermark: 0,
+        };
+        let page = "<html><style>.a{color:red}</style><body><!--StartFragment--><table>\
+                    <tr><td class=a>가</td><td>나</td></tr></table><!--EndFragment--></body></html>";
+        let head = |a: usize, b: usize, c: usize, d: usize| {
+            format!(
+                "Version:0.9\r\nStartHTML:{a:08}\r\nEndHTML:{b:08}\r\n\
+                 StartFragment:{c:08}\r\nEndFragment:{d:08}\r\n"
+            )
+        };
+        let at = head(0, 0, 0, 0).len();
+        let from = at + page.find("<table").unwrap();
+        let to = at + page.find("<!--End").unwrap();
+        let html = head(at, at + page.len(), from, to) + page;
+        let picture = rgba_to_png(2, 1, &[9, 8, 7, 255, 1, 2, 3, 255]).unwrap();
+        let copies = [
+            vec![(K_TEXT, u16s("가\t나")), (K_HTML, html.into_bytes())],
+            vec![(K_PNG, picture)],
+        ];
+        for (n, formats) in copies.into_iter().enumerate() {
+            let item = build_item(raw(formats)).unwrap();
+            let store = w.store.as_mut().unwrap();
+            store.insert(&item, &Policy::default(), n as i64).unwrap();
+        }
+        let query = Query {
+            limit: 10,
+            ..Default::default()
+        };
+        let list = w.store.as_ref().unwrap().list(&query).unwrap();
+        for item in list {
+            w.take(item.clone());
+            let Ok(Event::Taken(Some(copied))) = rx.try_recv() else {
+                panic!("nothing was taken of {}", item.kind);
+            };
+            assert_eq!(copied.kind, item.kind);
+            if item.kind == "table" {
+                assert_eq!(copied.text.as_deref(), Some("가\t나"));
+                assert!(copied.html.unwrap().contains(".a{color:red}"), "its styles");
+                assert!(copied.picture.is_none());
+            } else {
+                let pixels = vec![9, 8, 7, 255, 1, 2, 3, 255];
+                assert_eq!(copied.picture, Some(([2, 1], pixels)));
+            }
+            // Deleted meanwhile.
+            w.take(ItemMeta { id: 99, ..item });
+            assert!(matches!(rx.try_recv(), Ok(Event::Taken(None))));
+        }
     }
 
     #[test]

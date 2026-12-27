@@ -7,6 +7,7 @@ mod chrome;
 mod clipboard_copy;
 mod clipboard_history;
 mod clipboard_html;
+mod clipboard_sticker;
 mod composer;
 mod content_collections;
 mod desktop;
@@ -600,6 +601,7 @@ impl eframe::App for App {
         self.finish_sticker_drag(ctx);
         self.finish_note_drag(ctx);
         self.clipboard.poll(ctx);
+        self.stickers_from_copies();
         if self.page != 7 {
             self.clipboard.idle();
         }

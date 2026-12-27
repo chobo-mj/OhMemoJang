@@ -154,6 +154,8 @@ pub enum Cmd {
     Detail(i64),
     /// Enlarged image preview (decoded on demand).
     Full(i64),
+    /// All of an item, for a memo made of it.
+    Take(ItemMeta),
     Restore(i64),
     /// The user's comment on an item ("" removes it).
     Comment(i64, String),
@@ -184,6 +186,17 @@ pub enum RestoreOutcome {
     /// The clipboard was emptied but no content could be published.
     Cleared,
     Cancelled,
+}
+
+/// What an item holds, in the forms a memo knows.
+pub struct Copied {
+    pub kind: String,
+    pub summary: String,
+    pub text: Option<String>,
+    /// With the page's styles, when it came with them.
+    pub html: Option<String>,
+    /// Size and RGBA pixels.
+    pub picture: Option<([usize; 2], Vec<u8>)>,
 }
 
 /// Worker / clipboard thread → UI.
@@ -218,6 +231,8 @@ pub enum Event {
         size: [usize; 2],
         rgba: Vec<u8>,
     },
+    /// The answer to `Cmd::Take`; none when it could not be read.
+    Taken(Option<Copied>),
     /// Stored items changed: reload the list.
     Changed,
     Stats {
@@ -438,6 +453,8 @@ pub struct ClipboardHistory {
     wanted: Option<Settings>,
     /// The 클립보이 popup.
     boy: clipboy::Clipboy,
+    /// Items that become stickers.
+    copied: Vec<Copied>,
 }
 
 impl ClipboardHistory {
@@ -545,6 +562,11 @@ impl ClipboardHistory {
         }
     }
 
+    /// Items that were chosen to become stickers and have been read.
+    pub fn take_copied(&mut self) -> Vec<Copied> {
+        std::mem::take(&mut self.copied)
+    }
+
     fn query(&self, after: Option<(i64, i64, i64)>, limit: usize) -> Query {
         Query {
             kind: ["", "text", "link", "table", "image"][self.filter.min(4)].to_owned(),
@@ -647,6 +669,15 @@ impl ClipboardHistory {
                         );
                         self.full = Some((id, tex));
                     }
+                }
+                Event::Taken(copied) => {
+                    let now = ctx.input(|i| i.time);
+                    self.boy.taken(copied.is_some(), now);
+                    if copied.is_none() {
+                        let failed = "기록을 읽을 수 없어요".to_owned();
+                        self.status = Some((failed, now));
+                    }
+                    self.copied.extend(copied);
                 }
                 Event::Changed => {
                     self.needs_refresh = true;
@@ -944,6 +975,96 @@ mod page_tests {
         };
         frame(&mut h, &ctx, 0.8, vec![enter]);
         assert!(cmds.try_iter().any(|c| matches!(c, Cmd::Restore(98))));
+    }
+
+    #[test]
+    fn a_row_has_a_button_that_makes_a_sticker_of_it() {
+        let ctx = egui::Context::default();
+        let (mut h, cmds, events) = page();
+        h.needs_refresh = true;
+        frame(&mut h, &ctx, 0.1, vec![]);
+        answer(&h, &cmds, &events, &[2, 1]);
+        frame(&mut h, &ctx, 0.2, vec![]);
+        // Beside 복사: the page is 1000 wide, the row's buttons end it.
+        let at = egui::pos2(885., 95.);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let mut t = 0.2;
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![press(true)],
+            vec![press(false)],
+        ] {
+            t += 0.1;
+            frame(&mut h, &ctx, t, events);
+        }
+        let asked = (cmds.try_iter()).find_map(|c| match c {
+            Cmd::Take(m) => Some(m.id),
+            _ => None,
+        });
+        assert_eq!(asked, Some(2));
+        assert!(h.detail.is_none(), "the row itself was not chosen");
+        let copied = Copied {
+            kind: "text".into(),
+            summary: "s2".into(),
+            text: Some("글".into()),
+            html: None,
+            picture: None,
+        };
+        events.send(Event::Taken(Some(copied))).unwrap();
+        events.send(Event::Taken(None)).unwrap();
+        frame(&mut h, &ctx, t + 1., vec![]);
+        assert_eq!(h.take_copied().len(), 1);
+        assert!(h.take_copied().is_empty(), "once");
+        assert_eq!(h.status.as_ref().unwrap().0, "기록을 읽을 수 없어요");
+    }
+
+    /// Pictures of the page's rows and of 클립보이.
+    #[test]
+    #[ignore]
+    fn clipboard_pictures() {
+        use crate::picture::Camera;
+        let (mut h, _cmds, _events) = page();
+        let item = |id: i64, kind: &str, summary: &str, meta: &str| ItemMeta {
+            kind: kind.into(),
+            summary: summary.into(),
+            meta: meta.into(),
+            captured_ms: 1_798_000_000_000 - id * 60_000,
+            bytes: 2048 * id,
+            ..self::meta(id)
+        };
+        h.items = vec![
+            item(4, "text", "회의에서 정한 것 정리해서 보내기", "18자"),
+            item(3, "table", "부서 | 담당 | 일정", "3×3"),
+            item(2, "image", "이미지 900×600", "900×600"),
+            item(1, "link", "https://github.com/chobo-mj/OhMemoJang", ""),
+        ];
+        h.boy.listed(0, h.items.clone());
+        for dark in [false, true] {
+            let look = |ctx: &egui::Context| {
+                let palette = if dark {
+                    crate::ui::Palette::dark(false)
+                } else {
+                    crate::ui::Palette::light(0)
+                };
+                crate::ui::apply(ctx, palette, egui::FontFamily::Proportional, 14.);
+            };
+            let name = |n: &str| format!("{n}{}", if dark { "_dark" } else { "" });
+            let mut cam = Camera::new(egui::vec2(900., 420.));
+            for _ in 0..3 {
+                let at = egui::Event::PointerMoved(egui::pos2(500., 95.));
+                cam.frame(vec![at], |ctx| {
+                    look(ctx);
+                    egui::CentralPanel::default().show(ctx, |ui| h.ui(ui));
+                });
+            }
+            cam.save("", &name("clip_page"));
+            h.clipboy_picture(&name("clipboy"), &look);
+        }
     }
 
     #[test]
