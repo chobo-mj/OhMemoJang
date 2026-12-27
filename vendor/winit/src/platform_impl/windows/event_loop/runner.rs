@@ -222,6 +222,25 @@ impl<T> EventLoopRunner<T> {
         }
     }
 
+    /// OhMemoJang: a window asked to be painted while the event handler is busy (a file dialog
+    /// opened by it runs messages of its own). It is remembered and painted right after; asking
+    /// Windows again at once kept a processor core busy until the dialog was closed.
+    pub(crate) fn redraw_later(&self, window_id: WindowId) {
+        let mut buffer = self.event_buffer.borrow_mut();
+        let waiting = buffer.iter().any(|e| {
+            matches!(e, BufferedEvent::Event(Event::WindowEvent {
+                window_id: id,
+                event: WindowEvent::RedrawRequested,
+            }) if *id == window_id)
+        });
+        if !waiting {
+            buffer.push_back(BufferedEvent::Event(Event::WindowEvent {
+                window_id,
+                event: WindowEvent::RedrawRequested,
+            }));
+        }
+    }
+
     pub(crate) fn loop_destroyed(&self) {
         self.move_state_to(RunnerState::Destroyed);
     }

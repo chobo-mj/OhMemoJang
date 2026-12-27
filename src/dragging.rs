@@ -206,13 +206,7 @@ impl App {
                 .iter()
                 .map(|(id, _, _)| self.schedule_origins.get(id).map(|o| (o.x, o.y)))
                 .collect();
-            let standing_handle = self.cal.standing_handle().and_then(|hwnd| {
-                found
-                    .iter()
-                    .position(|(id, _, _)| *id == ViewportId::from_hash_of("calendar"))
-                    .map(|index| (index, hwnd))
-            });
-            match crate::system::window_seen_at(point, &origins, standing_handle) {
+            match crate::system::window_seen_at(point, &origins) {
                 None => return None,
                 Some(Some(k)) => {
                     let (viewport, date, grid) = found[k];

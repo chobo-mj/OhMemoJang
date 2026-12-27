@@ -789,7 +789,7 @@ impl App {
                 }
             }
             let standing_move = self.cal.painting
-                && self.cal.standing_pinned()
+                && self.cal.standing_active()
                 && self.stand_feature_on(crate::calendar_dock::StandFeature::Move);
             if standing_move {
                 if let Some(drag) = r.dnd_release_payload::<StandingScheduleDrag>() {
@@ -909,7 +909,7 @@ impl App {
             }
         }
         if self.cal.painting
-            && self.cal.standing_pinned()
+            && self.cal.standing_active()
             && ui.input(|i| i.pointer.primary_released())
         {
             let ctx = ui.ctx();
@@ -1468,7 +1468,7 @@ impl App {
         open_right: bool,
     ) {
         let band_on = self.stand_allows(crate::calendar_dock::StandFeature::Band);
-        let standing = self.cal.painting && self.cal.standing_pinned();
+        let standing = self.cal.painting && self.cal.standing_active();
         let n = &self.data.notes[i];
         let standing_move = standing
             && self.stand_feature_on(crate::calendar_dock::StandFeature::Move)

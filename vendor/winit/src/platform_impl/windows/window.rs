@@ -12,7 +12,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Graphics::Dwm::{
     DwmEnableBlurBehindWindow, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR,
-    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_BB_BLURREGION,
+    DWMWA_CLOAK, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_BB_BLURREGION,
     DWM_BB_ENABLE, DWM_BLURBEHIND, DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE,
 };
 use windows_sys::Win32::Graphics::Gdi::{
@@ -35,7 +35,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetSystemMenu, GetSystemMetrics, GetWindowPlacement, GetWindowTextLengthW,
     GetWindowTextW, IsWindowVisible, LoadCursorW, PeekMessageW, PostMessageW, RegisterClassExW,
     SetCursor, SetCursorPos, SetForegroundWindow, SetMenuDefaultItem, SetWindowDisplayAffinity,
-    SetWindowPlacement, SetWindowPos, SetWindowTextW, TrackPopupMenu, CS_HREDRAW, CS_OWNDC, CS_VREDRAW,
+    SetWindowPlacement, SetWindowPos, SetWindowTextW, TrackPopupMenu,
     CW_USEDEFAULT, FLASHWINFO, FLASHW_ALL, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY,
     GWLP_HINSTANCE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP,
     HTTOPLEFT, HTTOPRIGHT, MENU_ITEM_STATE, MFS_DISABLED, MFS_ENABLED, MF_BYCOMMAND, NID_READY,
@@ -996,6 +996,20 @@ impl Window {
         });
     }
 
+    /// OhMemoJang: see `WindowExtWindows::set_layered`.
+    #[inline]
+    pub fn set_layered(&self, layered: bool) {
+        let window = self.window;
+        let window_state = Arc::clone(&self.window_state);
+
+        self.thread_executor.execute_in_thread(move || {
+            let _ = &window;
+            WindowState::set_window_flags(window_state.lock().unwrap(), window, |f| {
+                f.set(WindowFlags::LAYERED, layered)
+            });
+        });
+    }
+
     #[inline]
     pub fn set_system_backdrop(&self, backdrop_type: BackdropType) {
         unsafe {
@@ -1242,6 +1256,13 @@ impl InitData<'_> {
             unsafe { DeleteObject(region) };
         }
 
+        if self.attributes.platform_specific.cloaked {
+            let on = 1i32;
+            unsafe {
+                DwmSetWindowAttribute(win.hwnd(), DWMWA_CLOAK as u32, &on as *const _ as _, 4)
+            };
+        }
+
         win.set_skip_taskbar(self.attributes.platform_specific.skip_taskbar);
         win.set_window_icon(self.attributes.window_icon.clone());
         win.set_taskbar_icon(self.attributes.platform_specific.taskbar_icon.clone());
@@ -1319,6 +1340,7 @@ unsafe fn init(
         .set(WindowFlags::NO_BACK_BUFFER, attributes.platform_specific.no_redirection_bitmap);
     window_flags.set(WindowFlags::MARKER_ACTIVATE, attributes.active);
     window_flags.set(WindowFlags::TRANSPARENT, attributes.transparent);
+    window_flags.set(WindowFlags::LAYERED, attributes.platform_specific.layered);
     // WindowFlags::VISIBLE and MAXIMIZED are set down below after the window has been configured.
     window_flags.set(WindowFlags::RESIZABLE, attributes.resizable);
     // Will be changed later using `window.set_enabled_buttons` but we need to set a default here
@@ -1405,11 +1427,10 @@ unsafe fn init(
 unsafe fn register_window_class(class_name: &[u16]) {
     let class = WNDCLASSEXW {
         cbSize: mem::size_of::<WNDCLASSEXW>() as u32,
-        // OhMemoJang: every window is drawn with OpenGL through one context
-        // made current on each window's DC in turn. A window of its own DC
-        // keeps that DC (and its pixel format) for the window's whole life;
-        // Intel's driver draws nothing into windows without it.
-        style: CS_HREDRAW | CS_VREDRAW | CS_OWNDC,
+        // OhMemoJang: windows are drawn by eframe's `soft_present`, which shows
+        // the whole picture again at every new size by itself. Windows need
+        // not declare all of it lost (`CS_HREDRAW | CS_VREDRAW`) each time.
+        style: 0,
         lpfnWndProc: Some(super::event_loop::public_window_callback),
         cbClsExtra: 0,
         cbWndExtra: 0,

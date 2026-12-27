@@ -119,9 +119,21 @@ impl<T: WinitApp> WinitAppWrapper<T> {
                 EventResult::RepaintNow(window_id) => {
                     log::trace!("RepaintNow of {window_id:?}",);
 
-                    if cfg!(target_os = "windows") {
+                    let now = Instant::now();
+                    let just_drawn = self
+                        .last_frames
+                        .get(&window_id)
+                        .is_some_and(|last| now < *last + MIN_FRAME / 2);
+                    if cfg!(target_os = "windows") && !just_drawn {
                         // Fix flickering on Windows, see https://github.com/emilk/egui/pull/2280
+                        self.last_frames.insert(window_id, now);
                         self.winit_app.run_ui_and_paint(event_loop, window_id)
+                    } else if just_drawn {
+                        // OhMemoJang: not more often than a screen can show;
+                        // the latest size is drawn in any case.
+                        self.windows_next_repaint_times
+                            .insert(window_id, self.spaced(window_id, now));
+                        Ok(event_result)
                     } else {
                         // Fix for https://github.com/emilk/egui/issues/2425
                         self.windows_next_repaint_times
@@ -422,6 +434,29 @@ pub fn run_glow(
     let event_loop = create_event_loop(&mut native_options)?;
     let glow_eframe = GlowWinitApp::new(&event_loop, app_name, native_options, app_creator);
     run_and_exit(event_loop, glow_eframe)
+}
+
+// ----------------------------------------------------------------------------
+
+/// OhMemoJang: without a graphics driver.
+#[cfg(all(feature = "soft", target_os = "windows"))]
+pub fn run_soft(
+    app_name: &str,
+    mut native_options: epi::NativeOptions,
+    app_creator: epi::AppCreator<'_>,
+) -> Result {
+    use super::soft_integration::SoftWinitApp;
+
+    if native_options.run_and_return {
+        return with_event_loop(native_options, |event_loop, native_options| {
+            let app = SoftWinitApp::new(event_loop, app_name, native_options, app_creator);
+            run_and_return(event_loop, app)
+        })?;
+    }
+
+    let event_loop = create_event_loop(&mut native_options)?;
+    let app = SoftWinitApp::new(&event_loop, app_name, native_options, app_creator);
+    run_and_exit(event_loop, app)
 }
 
 // ----------------------------------------------------------------------------

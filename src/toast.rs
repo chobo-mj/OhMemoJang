@@ -305,6 +305,9 @@ mod imp {
     /// Register the notification identity now: Windows drops the first
     /// notification sent right after its Start menu shortcut appears.
     pub fn prepare() -> bool {
+        if crate::system::sandboxed() {
+            return false;
+        }
         *READY
             .lock()
             .unwrap_or_else(|e| e.into_inner())

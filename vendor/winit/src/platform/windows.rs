@@ -303,6 +303,10 @@ pub trait WindowExtWindows {
     /// Supported starting with Windows 11 Build 22000.
     fn set_corner_preference(&self, preference: CornerPreference);
 
+    /// OhMemoJang: adds or removes `WS_EX_LAYERED`. The style is remembered,
+    /// so no other change of the window takes it away.
+    fn set_layered(&self, layered: bool);
+
     /// Get the raw window handle for this [`Window`] without checking for thread affinity.
     ///
     /// Window handles in Win32 have a property called "thread affinity" that ties them to their
@@ -405,6 +409,11 @@ impl WindowExtWindows for Window {
     #[inline]
     fn set_corner_preference(&self, preference: CornerPreference) {
         self.window.set_corner_preference(preference)
+    }
+
+    #[inline]
+    fn set_layered(&self, layered: bool) {
+        self.window.set_layered(layered)
     }
 
     #[cfg(feature = "rwh_06")]
@@ -535,6 +544,14 @@ pub trait WindowAttributesExtWindows {
     ///
     /// Supported starting with Windows 11 Build 22000.
     fn with_corner_preference(self, corners: CornerPreference) -> Self;
+
+    /// OhMemoJang: makes a layered window (`WS_EX_LAYERED`). It shows
+    /// nothing until `UpdateLayeredWindow` gives it a picture.
+    fn with_layered(self, layered: bool) -> Self;
+
+    /// OhMemoJang: the window is made cloaked (`DWMWA_CLOAK`): shown for
+    /// Windows but not on the screen, until it is uncloaked.
+    fn with_cloaked(self, cloaked: bool) -> Self;
 }
 
 impl WindowAttributesExtWindows for WindowAttributes {
@@ -619,6 +636,18 @@ impl WindowAttributesExtWindows for WindowAttributes {
     #[inline]
     fn with_corner_preference(mut self, corners: CornerPreference) -> Self {
         self.platform_specific.corner_preference = Some(corners);
+        self
+    }
+
+    #[inline]
+    fn with_layered(mut self, layered: bool) -> Self {
+        self.platform_specific.layered = layered;
+        self
+    }
+
+    #[inline]
+    fn with_cloaked(mut self, cloaked: bool) -> Self {
+        self.platform_specific.cloaked = cloaked;
         self
     }
 }

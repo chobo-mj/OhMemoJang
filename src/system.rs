@@ -1,5 +1,14 @@
 //! Small Windows integrations: start with Windows and the alert sound.
 
+/// A copy started for a test: `OHMEMOJANG_SANDBOX=1`, with `APPDATA` and
+/// `LOCALAPPDATA` pointing at a folder of its own. It runs beside the user's
+/// copy and leaves the registry, the Start menu and the shortcuts that work
+/// everywhere alone.
+pub fn sandboxed() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OHMEMOJANG_SANDBOX").is_some())
+}
+
 /// Resolve a known client origin to its Z-order. Called only when dropping a memo.
 pub fn window_rank_at_origin(x: f32, y: f32) -> Option<usize> {
     #[cfg(windows)]
@@ -46,28 +55,20 @@ pub fn window_rank_at_origin(x: f32, y: f32) -> Option<usize> {
 pub fn window_seen_at(
     point: eframe::egui::Pos2,
     origins: &[Option<(f32, f32)>],
-    standing: Option<(usize, isize)>,
 ) -> Option<Option<usize>> {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::Foundation::{POINT, RECT};
         use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
-        use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
+        use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            ChildWindowFromPointEx, GetAncestor, GetTopWindow, GetWindow, GetWindowLongW,
-            GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, CWP_SKIPDISABLED,
-            CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GA_ROOT, GWL_EXSTYLE, GW_HWNDNEXT,
-            WS_EX_TRANSPARENT,
+            GetTopWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+            IsIconic, IsWindowVisible, GWL_EXSTYLE, GW_HWNDNEXT, WS_EX_TRANSPARENT,
         };
         let p = POINT {
             x: point.x.round() as i32,
             y: point.y.round() as i32,
         };
-        let standing = standing.and_then(|(index, hwnd)| {
-            let child = hwnd as windows_sys::Win32::Foundation::HWND;
-            let root = GetAncestor(child, GA_ROOT);
-            (!root.is_null() && IsWindowVisible(child) != 0).then_some((index, child, root))
-        });
         let mut window = GetTopWindow(std::ptr::null_mut());
         while !window.is_null() {
             let mut r: RECT = std::mem::zeroed();
@@ -90,32 +91,6 @@ pub fn window_seen_at(
                 if cloaked != 0 {
                     window = GetWindow(window, GW_HWNDNEXT);
                     continue;
-                }
-                if let Some((index, calendar, root)) =
-                    standing.filter(|(_, _, root)| *root == window)
-                {
-                    // An interactive standing calendar can be a child of
-                    // Explorer. Check that child before treating Explorer as
-                    // a different program covering the calendar.
-                    let mut child = root;
-                    loop {
-                        if child == calendar {
-                            return Some(Some(index));
-                        }
-                        let mut local = p;
-                        if ScreenToClient(child, &mut local) == 0 {
-                            break;
-                        }
-                        let next = ChildWindowFromPointEx(
-                            child,
-                            local,
-                            CWP_SKIPDISABLED | CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT,
-                        );
-                        if next.is_null() || next == child {
-                            break;
-                        }
-                        child = next;
-                    }
                 }
                 let mut process = 0;
                 GetWindowThreadProcessId(window, &mut process);
@@ -140,7 +115,7 @@ pub fn window_seen_at(
     }
     #[cfg(not(windows))]
     {
-        let _ = (point, origins, standing);
+        let _ = (point, origins);
         Some(None)
     }
 }
@@ -163,6 +138,9 @@ pub fn migrate_old_data_dirs() {
 /// Start (or stop starting) OhMemoJang when the user signs in to Windows:
 /// the per-user `Run` key, so no administrator rights are needed.
 pub fn set_autostart(on: bool) -> Result<(), String> {
+    if sandboxed() {
+        return Ok(());
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Registry::{
@@ -272,26 +250,42 @@ fn log_dir() -> Option<std::path::PathBuf> {
         .map(|d| std::path::PathBuf::from(d).join("OhMemoJang").join("logs"))
 }
 
-/// Adds a line to a small log in the logs folder, keeping its last 200 lines.
-/// Which graphics driver draws the windows, one line per start in
-/// `logs\gl.log`: the first thing to look at when windows come up white.
-pub fn log_gl(gl: &eframe::glow::Context) {
-    use eframe::glow::HasContext as _;
-    // SAFETY: called on the thread that owns the current GL context, while
-    // it is current (eframe hands it to the app at creation).
-    let (vendor, renderer, version) = unsafe {
-        (
-            gl.get_parameter_string(eframe::glow::VENDOR),
-            gl.get_parameter_string(eframe::glow::RENDERER),
-            gl.get_parameter_string(eframe::glow::VERSION),
-        )
-    };
-    log_line("gl.log", &format!("{vendor} | {renderer} | {version}"));
+/// Notes the Windows build and the monitors at every start in
+/// `logs\display.log`: the first thing to look at when windows look wrong on
+/// somebody else's PC.
+pub fn log_display() {
+    #[cfg(windows)]
+    {
+        let screens: Vec<String> = crate::studio::edge::screens()
+            .iter()
+            .map(|s| {
+                let r = s.work;
+                format!(
+                    "{:.0}x{:.0}{:+.0}{:+.0}@{:.0}%{}",
+                    r.width(),
+                    r.height(),
+                    r.min.x,
+                    r.min.y,
+                    s.scale * 100.,
+                    if s.primary { "*" } else { "" }
+                )
+            })
+            .collect();
+        log_line(
+            "display.log",
+            &format!(
+                "{} | Windows {} | {}",
+                env!("CARGO_PKG_VERSION"),
+                windows_build(),
+                screens.join(" ")
+            ),
+        );
+    }
 }
 
-/// Diagnostic: with `OHMEMOJANG_GL_LOG=<file>` set, eframe/egui_glow debug
-/// messages (GL renderer, chosen pixel format) go to that file.
-pub fn gl_log_init() {
+/// Diagnostic: with `OHMEMOJANG_LOG=<file>` set, messages of the window
+/// system (eframe, winit) go to that file.
+pub fn file_log_init() {
     struct FileLog(std::sync::Mutex<std::fs::File>);
     impl log::Log for FileLog {
         fn enabled(&self, m: &log::Metadata) -> bool {
@@ -307,7 +301,7 @@ pub fn gl_log_init() {
         }
         fn flush(&self) {}
     }
-    let Some(path) = std::env::var_os("OHMEMOJANG_GL_LOG") else {
+    let Some(path) = std::env::var_os("OHMEMOJANG_LOG") else {
         return;
     };
     let Ok(f) = std::fs::File::create(path) else {
@@ -317,6 +311,7 @@ pub fn gl_log_init() {
         log::set_max_level(log::LevelFilter::Debug);
     }
 }
+/// Adds a line to a small log in the logs folder, keeping its last 200 lines.
 pub fn log_line(file: &str, line: &str) {
     let Some(dir) = log_dir() else { return };
     let _ = std::fs::create_dir_all(&dir);
@@ -416,15 +411,6 @@ pub fn shift_down() -> bool {
     }
 }
 
-/// Whether a standing calendar cannot work on Windows build `build`: only
-/// Windows 11 24H2 (build 26100) itself; earlier and later builds support it.
-pub fn standing_unsupported_on(build: u32) -> bool {
-    build == 26100
-}
-/// [`standing_unsupported_on`] for this PC.
-pub fn standing_unsupported() -> bool {
-    standing_unsupported_on(windows_build())
-}
 /// Windows build number (26100 and up: Windows 11 24H2 or later); 0 when it
 /// cannot be read.
 pub fn windows_build() -> u32 {
@@ -474,14 +460,5 @@ mod standing_tests {
         assert!(!super::runs_from_temp(std::path::Path::new(
             r"C:\Users\u\AppData\Local\Programs\OhMemoJang\OhMemoJang.exe"
         )));
-    }
-    #[test]
-    fn only_windows_11_24h2_lacks_the_standing_calendar() {
-        use super::standing_unsupported_on as no;
-        assert!(no(26100), "24H2");
-        assert!(!no(22631), "23H2");
-        assert!(!no(26200), "25H2");
-        assert!(!no(27000), "later");
-        assert!(!no(0), "unknown build");
     }
 }

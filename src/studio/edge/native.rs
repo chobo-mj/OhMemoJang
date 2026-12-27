@@ -11,7 +11,7 @@ use windows_sys::Win32::{
 };
 
 #[cfg(windows)]
-pub(super) fn screens() -> Vec<Screen> {
+pub(crate) fn screens() -> Vec<Screen> {
     unsafe extern "system" fn visit(m: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
         let mut info: MONITORINFOEXW = std::mem::zeroed();
         info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
@@ -63,7 +63,7 @@ pub(super) fn screens() -> Vec<Screen> {
     result
 }
 #[cfg(not(windows))]
-pub(super) fn screens() -> Vec<Screen> {
+pub(crate) fn screens() -> Vec<Screen> {
     Vec::new()
 }
 

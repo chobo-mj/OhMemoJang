@@ -1515,7 +1515,6 @@ pub(crate) fn menu_window<R>(
         .with_decorations(false)
         .with_resizable(false)
         .with_taskbar(false)
-        .with_transparent(true)
         .with_window_level(egui::WindowLevel::AlwaysOnTop);
     let mut shown = Shown {
         size,
@@ -1529,12 +1528,11 @@ pub(crate) fn menu_window<R>(
         shown.focused = ctx.input(|v| v.viewport().focused == Some(true));
         shown.escape = ctx.input(|v| v.key_pressed(egui::Key::Escape));
         crate::win_style::shape(ctx, 1.);
+        // Windows rounds the corners and adds the shadow.
         let mut frame = egui::Frame::popup(&ctx.style())
             .shadow(egui::epaint::Shadow::NONE)
+            .corner_radius(0.)
             .inner_margin(egui::Margin::same(6));
-        if crate::win_style::NATIVE {
-            frame = frame.corner_radius(0.);
-        }
         if let Some(paper) = paper {
             frame = frame
                 .fill(paper)
@@ -1599,7 +1597,7 @@ impl App {
             (origin, grab)
         });
         let carry = if crate::system::left_button_down() {
-            crate::win_style::shaped_hwnd(ctx)
+            crate::win_style::hwnd(ctx)
                 .zip(grab)
                 .map(|(hwnd, grab)| CarriedSticker {
                     hwnd,
@@ -1976,7 +1974,9 @@ impl App {
                 .with_min_inner_size(min)
                 .with_max_inner_size(max)
                 .with_resizable(!locked && mode != Mode::Swatch)
-                .with_transparent(true)
+                // The editor is an ordinary window with a shadow; a sticker
+                // may be translucent and paints its own round corners.
+                .with_transparent(mode != Mode::Editor)
                 .with_decorations(false)
                 .with_taskbar(self.desktop.taskbar)
                 .with_icon(crate::app_icon::window())
@@ -2194,8 +2194,7 @@ impl App {
                 );
                 let base = self.data.notes[i].color;
                 let opacity = self.data.notes[i].document.opacity.clamp(0.2, 1.);
-                // On Windows the OS applies opacity and rounds the corners, so
-                // the paper is painted opaque and square (see `win_style`).
+                // While it is carried over a calendar only its bar shows there.
                 let showing_calendar_bar = self.studio.drag.as_ref().is_some_and(|drag| {
                     drag.note == i
                         && drag
@@ -2203,28 +2202,14 @@ impl App {
                             .as_ref()
                             .is_some_and(|carry| carry.preview.is_some())
                 });
-                if std::mem::replace(&mut w.calendar_bar, showing_calendar_bar)
-                    != showing_calendar_bar
-                {
-                    // A change in layering may discard the previous GL frame.
-                    let paint_once = egui::Id::new("eframe_paint_once").with(ctx.viewport_id());
-                    ctx.data_mut(|data| data.insert_temp(paint_once, true));
-                }
-                crate::win_style::shape_memo(
-                    ctx,
-                    if showing_calendar_bar { 0. } else { opacity },
-                    mode != Mode::Editor,
-                );
-                if let Some(h) = crate::win_style::shaped_hwnd(ctx) {
+                w.calendar_bar = showing_calendar_bar;
+                crate::win_style::shape(ctx, if showing_calendar_bar { 0. } else { opacity });
+                if let Some(h) = crate::win_style::hwnd(ctx) {
                     crate::magnet::track(h, matches!(mode, Mode::Title | Mode::Swatch));
                     w.hwnd = Some(h);
                 }
-                let alpha = if crate::win_style::NATIVE {
-                    1.
-                } else {
-                    opacity
-                };
-                let radius: u8 = if crate::win_style::NATIVE { 0 } else { 12 };
+                let alpha = 1.;
+                let radius: u8 = if mode == Mode::Editor { 0 } else { 12 };
                 let paper = translucent(base, alpha);
                 if mode == Mode::Title {
                     egui::CentralPanel::default()
@@ -2597,11 +2582,7 @@ impl App {
                     }
                 }
                 if mode != Mode::Editor {
-                    let edge_radius = if crate::win_style::NATIVE || mode != Mode::Sticker {
-                        8
-                    } else {
-                        radius
-                    };
+                    let edge_radius = if mode == Mode::Sticker { radius } else { 8 };
                     paint_sticker_edge(ctx, base, edge_radius);
                 }
                 if w.mode != mode || !w.open {

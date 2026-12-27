@@ -38,6 +38,8 @@ pub struct PlatformSpecificWindowAttributes {
     pub title_background_color: Option<Color>,
     pub title_text_color: Option<Color>,
     pub corner_preference: Option<CornerPreference>,
+    pub layered: bool,
+    pub cloaked: bool,
 }
 
 impl Default for PlatformSpecificWindowAttributes {
@@ -57,6 +59,8 @@ impl Default for PlatformSpecificWindowAttributes {
             title_background_color: None,
             title_text_color: None,
             corner_preference: None,
+            layered: false,
+            cloaked: false,
         }
     }
 }
@@ -187,6 +191,7 @@ mod definitions;
 mod dpi;
 mod drop_handler;
 mod event_loop;
+mod frame;
 mod icon;
 mod ime;
 mod keyboard;

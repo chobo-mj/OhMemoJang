@@ -599,7 +599,7 @@ impl App {
                 note(Role::DockDeadline).is_some_and(|d| d.date.is_some() && d.deadline)
             }
             K::Range => !self.range_notes().is_empty(),
-            K::Stand => self.cal.standing_pinned(),
+            K::Stand => self.cal.standing_active(),
             K::End => false,
         }
     }

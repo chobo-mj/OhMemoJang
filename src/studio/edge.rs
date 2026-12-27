@@ -2,6 +2,7 @@
 //! and at most one revealed sticker belong to the current workspace.
 mod native;
 pub(super) use native::place as place_revealed;
+pub(crate) use native::screens;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -100,12 +101,13 @@ impl Window {
     }
 }
 
+/// A monitor; `work` is its area without the taskbar, in physical pixels.
 #[derive(Clone, Debug, PartialEq)]
-struct Screen {
+pub(crate) struct Screen {
     id: String,
-    work: Rect,
-    scale: f32,
-    primary: bool,
+    pub(crate) work: Rect,
+    pub(crate) scale: f32,
+    pub(crate) primary: bool,
 }
 
 // Win32 screen rectangles exclude their right and bottom edges. In particular

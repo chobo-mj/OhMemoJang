@@ -32,7 +32,7 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::Controls::{HOVER_DEFAULT, WM_MOUSELEAVE};
 use windows_sys::Win32::UI::Input::Ime::{GCS_COMPSTR, GCS_RESULTSTR, ISC_SHOWUICOMPOSITIONWINDOW};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::UI::Input::Pointer::{
     POINTER_FLAG_DOWN, POINTER_FLAG_UP, POINTER_FLAG_UPDATE,
@@ -46,6 +46,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
     GetMenu, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW,
     RegisterClassExW, RegisterWindowMessageA, SetCursor, SetWindowPos, TranslateMessage,
+    KillTimer, SetTimer, GWL_EXSTYLE, HTMAXBUTTON, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
+    WM_NCLBUTTONUP, WM_NCMOUSEMOVE, WM_NCPAINT, WM_TIMER,
     CREATESTRUCTW, GIDC_ARRIVAL, GIDC_REMOVAL, GWL_STYLE, GWL_USERDATA, HTCAPTION, HTCLIENT,
     MINMAXINFO, MNC_CLOSE, MSG, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_REMOVE, PT_PEN,
     PT_TOUCH, QS_ALLINPUT, RI_MOUSE_HWHEEL, RI_MOUSE_WHEEL, SC_MINIMIZE, SC_RESTORE,
@@ -968,6 +970,13 @@ fn create_event_target_window() -> HWND {
 /// painted; these windows must be painted anyway, or they stay white.
 static OS_DAMAGED: Mutex<Vec<HWND>> = Mutex::new(Vec::new());
 
+/// The timer that runs while a window is moved or resized (any number no other timer of our
+/// windows uses).
+const SIZE_MOVE_TIMER: usize = 0x4f4d;
+const WM_NCMOUSELEAVE: u32 = 0x02a2;
+const WM_NCUAHDRAWCAPTION: u32 = 0x00ae;
+const WM_NCUAHDRAWFRAME: u32 = 0x00af;
+
 fn mark_os_damaged(window: HWND) {
     if let Ok(mut list) = OS_DAMAGED.lock() {
         if !list.contains(&window) {
@@ -1243,10 +1252,90 @@ unsafe fn public_window_callback_inner(
             userdata
                 .window_state_lock()
                 .set_window_flags_in_place(|f| f.insert(WindowFlags::MARKER_IN_SIZE_MOVE));
+            // OhMemoJang: while an edge or title bar is held, Windows runs its own message
+            // loop and `ControlFlow::WaitUntil` is not looked at. The timer lets what is due
+            // (a postponed frame, an alarm) happen meanwhile.
+            unsafe { SetTimer(window, SIZE_MOVE_TIMER, 15, None) };
             result = ProcResult::Value(0);
         },
 
+        WM_TIMER if wparam == SIZE_MOVE_TIMER => {
+            userdata.send_event(Event::NewEvents(crate::event::StartCause::Poll));
+            result = ProcResult::Value(0);
+        },
+
+        WM_NCHITTEST => {
+            let point = (
+                super::get_x_lparam(lparam as u32) as i32,
+                super::get_y_lparam(lparam as u32) as i32,
+            );
+            result = match unsafe { super::frame::hit_test(window, point) } {
+                Some(part) => ProcResult::Value(part as isize),
+                None => ProcResult::DefWindowProc(wparam),
+            };
+        },
+
+        // OhMemoJang: the program draws its maximize button itself, but Windows has to take it
+        // for one (`WM_NCHITTEST`) to offer the snap layouts. The mouse is passed on as if the
+        // button were an ordinary part of the window.
+        WM_NCMOUSEMOVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONUP | WM_NCLBUTTONDBLCLK
+            if wparam == HTMAXBUTTON as usize =>
+        {
+            use crate::event::ElementState::{Pressed, Released};
+            use crate::event::WindowEvent::{CursorMoved, MouseInput};
+            use crate::event::MouseButton::Left;
+            let window_id = RootWindowId(WindowId(window));
+            let mut point = POINT {
+                x: super::get_x_lparam(lparam as u32) as i32,
+                y: super::get_y_lparam(lparam as u32) as i32,
+            };
+            unsafe { ScreenToClient(window, &mut point) };
+            let position = PhysicalPosition::new(point.x as f64, point.y as f64);
+            unsafe {
+                TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                    cbSize: mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE | TME_NONCLIENT,
+                    hwndTrack: window,
+                    dwHoverTime: HOVER_DEFAULT,
+                })
+            };
+            userdata.window_state_lock().mouse.last_position = Some(position);
+            userdata.send_event(Event::WindowEvent {
+                window_id,
+                event: CursorMoved { device_id: DEVICE_ID, position },
+            });
+            let state = match msg {
+                WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => Some(Pressed),
+                WM_NCLBUTTONUP => Some(Released),
+                _ => None,
+            };
+            if let Some(state) = state {
+                userdata.send_event(Event::WindowEvent {
+                    window_id,
+                    event: MouseInput { device_id: DEVICE_ID, state, button: Left },
+                });
+            }
+            result = ProcResult::Value(0);
+        },
+
+        WM_NCMOUSELEAVE => {
+            use crate::event::WindowEvent::CursorLeft;
+            let inside = userdata
+                .window_state_lock()
+                .mouse
+                .cursor_flags()
+                .contains(CursorFlags::IN_WINDOW);
+            if !inside {
+                userdata.send_event(Event::WindowEvent {
+                    window_id: RootWindowId(WindowId(window)),
+                    event: CursorLeft { device_id: DEVICE_ID },
+                });
+            }
+            result = ProcResult::DefWindowProc(wparam);
+        },
+
         WM_EXITSIZEMOVE => {
+            unsafe { KillTimer(window, SIZE_MOVE_TIMER) };
             let mut state = userdata.window_state_lock();
             if state.dragging {
                 state.dragging = false;
@@ -1321,13 +1410,13 @@ unsafe fn public_window_callback_inner(
             if unsafe { GetUpdateRect(window, ptr::null_mut(), FALSE) } != 0 {
                 mark_os_damaged(window);
             }
-            userdata.window_state_lock().redraw_requested =
-                userdata.event_loop_runner.should_buffer();
+            userdata.window_state_lock().redraw_requested = false;
 
             // We'll buffer only in response to `UpdateWindow`, if win32 decides to redraw the
-            // window outside the normal flow of the event loop. This way mark event as handled
-            // and request a normal redraw with `RedrawWindow`.
-            if !userdata.event_loop_runner.should_buffer() {
+            // window outside the normal flow of the event loop.
+            if userdata.event_loop_runner.should_buffer() {
+                userdata.event_loop_runner.redraw_later(RootWindowId(WindowId(window)));
+            } else {
                 userdata.send_event(Event::WindowEvent {
                     window_id: RootWindowId(WindowId(window)),
                     event: WindowEvent::RedrawRequested,
@@ -2186,7 +2275,44 @@ unsafe fn public_window_callback_inner(
                     unsafe { lose_active_focus(window, userdata) };
                 }
             }
-            result = ProcResult::DefWindowProc(wparam);
+            // OhMemoJang: a window without a frame has nothing to repaint for it. Left to
+            // `DefWindowProc`, the caption it does not have was painted over its content at
+            // every change of the focus, wherever the desktop's compositor does not draw it: the
+            // stickers flickered.
+            let decorated = userdata
+                .window_state_lock()
+                .window_flags
+                .contains(WindowFlags::MARKER_DECORATIONS);
+            result = if decorated {
+                ProcResult::DefWindowProc(wparam)
+            } else {
+                ProcResult::Value(1)
+            };
+        },
+
+        WM_NCPAINT => {
+            let decorated = userdata
+                .window_state_lock()
+                .window_flags
+                .contains(WindowFlags::MARKER_DECORATIONS);
+            result = if decorated {
+                ProcResult::DefWindowProc(wparam)
+            } else {
+                ProcResult::Value(0)
+            };
+        },
+
+        // The unnamed messages with which the classic caption is painted.
+        WM_NCUAHDRAWCAPTION | WM_NCUAHDRAWFRAME => {
+            let decorated = userdata
+                .window_state_lock()
+                .window_flags
+                .contains(WindowFlags::MARKER_DECORATIONS);
+            result = if decorated {
+                ProcResult::DefWindowProc(wparam)
+            } else {
+                ProcResult::Value(0)
+            };
         },
 
         WM_SETFOCUS => {
@@ -2500,7 +2626,11 @@ unsafe fn public_window_callback_inner(
                 result = ProcResult::Value(0);
             } else if msg == TASKBAR_CREATED.get() {
                 let window_state = userdata.window_state_lock();
-                unsafe { set_skip_taskbar(window, window_state.skip_taskbar) };
+                // OhMemoJang: a window made a tool window later has no button either.
+                let tool = unsafe { super::get_window_long(window, GWL_EXSTYLE) } as u32
+                    & WS_EX_TOOLWINDOW
+                    != 0;
+                unsafe { set_skip_taskbar(window, window_state.skip_taskbar || tool) };
                 result = ProcResult::DefWindowProc(wparam);
             } else {
                 result = ProcResult::DefWindowProc(wparam);

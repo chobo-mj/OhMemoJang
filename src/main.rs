@@ -218,9 +218,7 @@ impl Look {
 const COMPACT_ICON: f32 = 38.;
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Result<Self, String> {
-        if let Some(gl) = &cc.gl {
-            system::log_gl(gl);
-        }
+        system::log_display();
         let mut fonts = egui::FontDefinitions::default();
         // Font files are mapped, not read: each file is shared by the faces
         // that come from it and only the parts in use occupy memory.
@@ -291,7 +289,9 @@ impl App {
         if by_windows {
             a.start_notice_at = Some(4.);
         }
-        a.hotkeys = GlobalHotKeyManager::new().ok();
+        if !system::sandboxed() {
+            a.hotkeys = GlobalHotKeyManager::new().ok();
+        }
         wake::set(&cc.egui_ctx);
         if a.desktop.toast_center {
             toast::prepare();
@@ -559,6 +559,12 @@ impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0., 0., 0., 0.]
     }
+    #[cfg(windows)]
+    fn on_exit(&mut self) {
+        self.keep_prefs();
+        self.autosave(0., true);
+    }
+    #[cfg(not(windows))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.keep_prefs();
         self.autosave(0., true);
@@ -817,7 +823,7 @@ impl App {
             .with_maximized(true)
             .with_icon(app_icon::window());
         root.show_viewport_immediate(main_viewport(), builder, |ctx, _| {
-            crate::win_style::main_without_shadow(ctx);
+            crate::win_style::shape(ctx, 1.);
             self.theme(ctx);
             self.drag_input(ctx);
             self.request_main_memo_stack(ctx);
@@ -1695,7 +1701,7 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     system::log_crashes();
-    system::gl_log_init();
+    system::file_log_init();
     let by_windows = std::env::args().any(|x| x == "--tray");
     // A second launch only brings the running copy's main window back.
     if !tray::single_instance() {
@@ -1712,8 +1718,7 @@ fn main() -> eframe::Result {
     system::migrate_old_data_dirs();
     // The root window is an invisible, never-minimized host. Every visible
     // window (main, calendar, stickers, dialogs) is an independent child, so
-    // minimizing the main window leaves stickers alive on the desktop and the
-    // shared GL configuration supports real per-window transparency.
+    // minimizing the main window leaves stickers alive on the desktop.
     let result = eframe::run_native(
         "OhMemoJang",
         eframe::NativeOptions {
@@ -1724,6 +1729,7 @@ fn main() -> eframe::Result {
                 .with_decorations(false)
                 .with_resizable(false)
                 .with_transparent(true)
+                .with_active(false)
                 .with_taskbar(false)
                 .with_icon(app_icon::window()),
             vsync: false,

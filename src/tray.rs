@@ -162,9 +162,14 @@ pub fn single_instance() -> bool {
             CreateEventW, CreateMutexW, SetEvent, WaitForSingleObject, INFINITE,
         };
         let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let own = if crate::system::sandboxed() {
+            ".Sandbox"
+        } else {
+            ""
+        };
         let (mutex, event) = (
-            wide("Local\\OhMemoJang.Running"),
-            wide("Local\\OhMemoJang.Show"),
+            wide(&format!("Local\\OhMemoJang{own}.Running")),
+            wide(&format!("Local\\OhMemoJang{own}.Show")),
         );
         // SAFETY: plain Win32 calls with valid, nul-terminated names. The
         // handles live as long as the process.

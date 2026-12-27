@@ -1,6 +1,5 @@
 //! The detached calendar window, the color box it minimizes to, and the
 //! standing calendar that sits on the desktop like wallpaper.
-use crate::win_style::PxRect;
 use crate::*;
 use egui::{Pos2, Rect, Sense, Stroke};
 
@@ -73,20 +72,9 @@ pub const THEMES: [CalTheme; 3] = [
     },
 ];
 
+/// The calendar window while it stands on the desktop.
 struct Standing {
     hwnd: isize,
-    /// Client area on screen, physical pixels.
-    rect: PxRect,
-    /// The whole window (with title bar) before it was pinned.
-    outer: PxRect,
-    /// The standing button relative to the client origin, physical pixels.
-    button: PxRect,
-    pinned: bool,
-    /// Frames to wait for the title bar to go before moving to the desktop.
-    wait: u8,
-    click: Option<crate::win_style::DesktopClick>,
-    /// Pinned over the desktop icons, taking input (설정 › 캘린더).
-    over_icons: bool,
 }
 
 /// What the standing calendar can let through (설정 › 캘린더 › 스탠딩 캘린더).
@@ -121,12 +109,6 @@ pub struct Dock {
     /// True while the calendar grid is drawn inside the calendar window.
     pub painting: bool,
     standing: Option<Standing>,
-    /// When the standing calendar last went back to a window: the same
-    /// click can reach both the desktop watch and the window, and must not
-    /// pin it again.
-    unpinned_at: Option<f64>,
-    /// Whether the calendar window last drew itself pinned to the desktop.
-    drew_pinned: bool,
     focus_requested: bool,
     /// True: the detached window shows the grid and the day's memos side by
     /// side instead of stacked.
@@ -138,25 +120,10 @@ pub struct Dock {
     /// Frames until the calendar, standing at the last quit, stands on the
     /// desktop again (0: nothing pending).
     stand_on_start: u8,
-    /// The calendar window is left out for one frame, so egui lets its
-    /// (dead) native window go and makes a new one.
-    recreate: bool,
-    /// Times the standing calendar stood again by itself after losing its
-    /// place on the desktop, since the button was last pressed.
-    restands: u8,
 }
 
 impl Dock {
-    /// The calendar stands on the desktop.
-    pub fn standing_pinned(&self) -> bool {
-        self.standing.as_ref().is_some_and(|s| s.pinned)
-    }
-    #[cfg(not(test))]
-    pub fn standing_handle(&self) -> Option<isize> {
-        self.standing.as_ref().filter(|s| s.pinned).map(|s| s.hwnd)
-    }
-
-    /// The calendar is standing on the desktop (or about to).
+    /// The calendar is standing on the desktop.
     pub fn standing_active(&self) -> bool {
         self.standing.is_some()
     }
@@ -182,14 +149,10 @@ impl Default for Dock {
             theme: 0,
             painting: false,
             standing: None,
-            unpinned_at: None,
-            drew_pinned: false,
             focus_requested: false,
             horizontal: false,
             split_frac: 1. / 3.,
             stand_on_start: 0,
-            recreate: false,
-            restands: 0,
         }
     }
 }
@@ -263,14 +226,6 @@ impl Dock {
 fn luminance(c: Color32) -> f32 {
     (0.299 * f32::from(c.r()) + 0.587 * f32::from(c.g()) + 0.114 * f32::from(c.b())) / 255.
 }
-fn px(r: Rect, ppp: f32) -> PxRect {
-    [
-        (r.min.x * ppp).round() as i32,
-        (r.min.y * ppp).round() as i32,
-        (r.max.x * ppp).round() as i32,
-        (r.max.y * ppp).round() as i32,
-    ]
-}
 
 impl App {
     /// Whether `f` works on the standing calendar: only when turned on in
@@ -301,34 +256,6 @@ impl App {
         self.cal.focus_requested = true;
     }
     pub fn calendar_dock(&mut self, ctx: &egui::Context) {
-        // Its window went with the desktop it stood on (Explorer restarted):
-        // never painted into, a new one stands in its place.
-        if self
-            .cal
-            .standing
-            .as_ref()
-            .is_some_and(|s| s.pinned && !crate::win_style::window_alive(s.hwnd))
-        {
-            self.restand(ctx);
-        }
-        // The input option changed while standing: it stands again the
-        // new way (over or under the desktop icons).
-        if self
-            .cal
-            .standing
-            .as_ref()
-            .is_some_and(|s| s.pinned && s.over_icons != self.prefs.stand_input)
-        {
-            self.restore_standing();
-            if self.cal.standing.is_none() {
-                self.cal.stand_on_start = 3;
-            }
-        }
-        if std::mem::take(&mut self.cal.recreate) {
-            // Left out for this frame: egui lets the old window go.
-            ctx.request_repaint();
-            return;
-        }
         match self.cal.state {
             DockState::Window => self.calendar_window(ctx),
             DockState::Box => self.calendar_box(ctx),
@@ -343,14 +270,13 @@ impl App {
             .with_icon(crate::app_icon::window())
             .with_inner_size([860., 760.])
             .with_min_inner_size([480., 420.])
-            .with_decorations(!standing);
+            .with_decorations(false);
         if let Some((at, size)) = self.cal.open_at {
             builder = builder.with_position(at).with_inner_size(size);
         }
         let mut minimize = false;
         let mut close = false;
         let mut stand = false;
-        let mut stand_rect = Rect::NOTHING;
         ctx.show_viewport_immediate(
             egui::ViewportId::from_hash_of("calendar"),
             builder,
@@ -363,17 +289,6 @@ impl App {
                     // including the calendar layout, when no override is set.
                     self.theme(ctx);
                 }
-                // Painted once right after it was pinned under the desktop
-                // icons or let go, even though it looks the same: it moved
-                // to another layer (`vendor/eframe` skips same-looking frames).
-                let pinned = self.cal.standing_pinned();
-                let me = ctx.viewport_id();
-                if pinned != self.cal.drew_pinned {
-                    ctx.data_mut(|d| {
-                        d.insert_temp(egui::Id::new("eframe_paint_once").with(me), true)
-                    });
-                }
-                self.cal.drew_pinned = pinned;
                 if !standing && std::mem::take(&mut self.cal.focus_requested) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -384,14 +299,8 @@ impl App {
                     // the minimize button folds it into the color box.
                     close = true;
                 }
-                let (outer, inner, ppp) = ctx.input(|i| {
-                    let v = i.viewport();
-                    (
-                        v.outer_rect,
-                        v.inner_rect,
-                        v.native_pixels_per_point.unwrap_or(1.),
-                    )
-                });
+                let (outer, inner) =
+                    ctx.input(|i| (i.viewport().outer_rect, i.viewport().inner_rect));
                 if !standing {
                     if let (Some(o), Some(i)) = (outer, inner) {
                         self.cal.window_at = Some((o.min, i.size()));
@@ -407,16 +316,7 @@ impl App {
                     .show(ctx, |ui| {
                         let (pressed, button) = self.calendar_toolbar(ui, &mut minimize);
                         crate::tutorial::mark(ui.ctx(), crate::tutorial::Spot::Stand, button);
-                        stand_rect = button;
-                        let now = ui.input(|i| i.time);
-                        let just_unpinned = self
-                            .cal
-                            .unpinned_at
-                            .is_some_and(|t| (0. ..0.6).contains(&(now - t)));
-                        if pressed && !just_unpinned {
-                            stand = true;
-                            self.cal.restands = 0;
-                        }
+                        stand |= pressed;
                         ui.add_space(6.);
                         self.cal.painting = true;
                         if self.cal.horizontal {
@@ -430,7 +330,6 @@ impl App {
                     });
                 if !standing && self.calendar_view_menu(ctx) {
                     stand = true;
-                    self.cal.restands = 0;
                 }
                 if self.cal.stand_on_start > 0 && !standing {
                     self.cal.stand_on_start -= 1;
@@ -440,40 +339,18 @@ impl App {
                         ctx.request_repaint_after(std::time::Duration::from_millis(50));
                     }
                 }
-                // The calendar keeps its current place on the desktop, so
-                // the stand button's screen rect is known from here. Either
-                // the toolbar icon or the right-click "캘린더 분리하기" menu
-                // entry can trigger this.
                 if stand && !standing {
-                    if let (Some(hwnd), Some(i), Some(o)) =
-                        (crate::win_style::hwnd(ctx), inner, outer)
-                    {
-                        self.cal.standing = Some(Standing {
-                            hwnd,
-                            rect: px(i, ppp),
-                            outer: px(o, ppp),
-                            button: px(stand_rect, ctx.pixels_per_point()),
-                            pinned: false,
-                            wait: 3,
-                            click: None,
-                            over_icons: self.prefs.stand_input,
-                        });
-                    }
-                }
-                if let Some(s) = self.cal.standing.as_mut() {
-                    s.button = px(stand_rect, ctx.pixels_per_point());
-                    if let Some(click) = &s.click {
-                        click.update(s.button);
+                    // It keeps its place; only its level changes.
+                    if let Some(hwnd) = crate::win_style::hwnd(ctx) {
+                        crate::win_style::stand_on_desktop(hwnd);
+                        self.cal.standing = Some(Standing { hwnd });
                     }
                 }
             },
         );
         if standing && stand {
             self.restore_standing();
-            self.cal.unpinned_at = Some(ctx.input(|i| i.time));
             ctx.request_repaint();
-        } else {
-            self.standing_frame(ctx);
         }
         if minimize && self.cal.standing.is_none() {
             self.cal.minimize_to_box();
@@ -548,93 +425,19 @@ impl App {
 
         ui.allocate_rect(rect, Sense::hover());
     }
-    /// At quit: lets go of the standing calendar (its desktop click watch
-    /// ends, and the window leaves the desktop layer before it is destroyed,
-    /// so no picture of it stays on the wallpaper). It is saved as standing,
-    /// to stand again at the next start.
+    /// At quit: the calendar is saved as standing, to stand again at the
+    /// next start.
     pub fn release_standing(&mut self) {
-        if let Some(s) = self.cal.standing.take() {
-            if s.pinned {
-                crate::win_style::let_go_of_desktop(s.hwnd);
-            }
-            if self.cal.state == DockState::Window {
-                self.cal.stand_on_start = 10;
-            }
-        }
-    }
-    /// Pin, poll and unpin the standing calendar.
-    pub(crate) fn restore_standing(&mut self) {
-        if let Some(s) = self.cal.standing.as_ref() {
-            if s.pinned {
-                if !crate::win_style::window_alive(s.hwnd) {
-                    // Gone with the desktop layer it stood on: what it
-                    // showed is cleared, and a new window is made.
-                    crate::win_style::refresh_desktop(s.rect);
-                    self.cal.recreate = true;
-                } else if !crate::win_style::unpin_from_desktop(s.hwnd, s.outer) {
-                    self.toast =
-                        "분리 창으로 돌아오지 못했습니다. 해제 버튼을 다시 눌러 주세요".into();
-                    return;
-                }
-            }
-        }
-        self.cal.standing = None;
-    }
-    /// The standing calendar lost its place on the desktop (Explorer made a
-    /// new desktop layer, or the window went with the old one): it comes
-    /// back as a window and stands again by itself, a few times at most.
-    fn restand(&mut self, ctx: &egui::Context) {
-        self.restore_standing();
-        if self.cal.standing.is_some() {
-            return;
-        }
-        self.cal.restands = self.cal.restands.saturating_add(1);
-        if self.cal.restands <= 3 {
+        if self.cal.standing.take().is_some() && self.cal.state == DockState::Window {
             self.cal.stand_on_start = 10;
-        } else {
-            self.toast = "바탕화면이 바뀌어 스탠딩 캘린더를 분리 창으로 돌려놓았어요".into();
         }
-        ctx.request_repaint();
     }
-    fn standing_frame(&mut self, ctx: &egui::Context) {
-        let Some(s) = self.cal.standing.as_mut() else {
-            return;
-        };
-        if !s.pinned {
-            // Wait until the title bar is gone, then move to the desktop.
-            if s.wait > 0 {
-                s.wait = s.wait.saturating_sub(1);
-                ctx.request_repaint_after(std::time::Duration::from_millis(16));
-                return;
-            }
-            s.pinned = crate::win_style::pin_to_desktop(s.hwnd, s.rect, s.over_icons);
-            if !s.pinned {
-                self.cal.standing = None;
-                return;
-            }
-            s.click =
-                crate::win_style::DesktopClick::watch(s.hwnd, s.button, ctx.clone(), s.over_icons);
-            // Paint it once more where it now stands.
-            ctx.request_repaint();
-            if s.click.is_none() {
-                self.restore_standing();
-                self.toast = "바탕화면 입력 감지를 시작하지 못해 분리 창으로 유지합니다".into();
-                ctx.request_repaint();
-            }
-            return;
+    /// The standing calendar becomes an ordinary window again.
+    pub(crate) fn restore_standing(&mut self) {
+        self.cal.stand_on_start = 0;
+        if let Some(s) = self.cal.standing.take() {
+            crate::win_style::leave_desktop(s.hwnd);
         }
-        if s.click.as_ref().is_some_and(|c| c.lost()) {
-            self.restand(ctx);
-            return;
-        }
-        if s.click.as_ref().is_some_and(|c| c.take()) {
-            // Back where it was, title bar included.
-            self.restore_standing();
-            self.cal.unpinned_at = Some(ctx.input(|i| i.time));
-            ctx.request_repaint();
-        }
-        // Its place on the desktop is kept by the watch's own thread
-        // (`win_style`), without redrawing the program.
     }
     /// Right-click anywhere in the calendar window: month, 1-week or
     /// 2-week view (the same setting as Settings › Calendar), plus
@@ -780,12 +583,6 @@ impl App {
                 );
                 stand_rect = r.rect;
                 stand = r.clicked();
-                // Standing does not work on Windows 11 24H2 itself (the
-                // button stays, to try anyway).
-                if !standing && crate::system::standing_unsupported() {
-                    ui.label(RichText::new("지원 안 됨").color(tone.muted).size(10.5))
-                        .on_hover_text("Windows 11 24H2에서는 스탠딩 캘린더가 동작하지 않아요");
-                }
                 if standing {
                     ui.label(
                         RichText::new("바탕화면에 고정됨 · 아이콘을 다시 누르면 해제")
@@ -824,7 +621,7 @@ impl App {
                     .box_native
                     .input(ctx, false, false, false, size, size, 7.);
                 let color = self.cal.box_color;
-                let radius = if crate::win_style::NATIVE { 0 } else { 10 };
+                let radius = 10;
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE.fill(color).corner_radius(radius))
                     .show(ctx, |ui| {
@@ -966,18 +763,9 @@ mod standing_tests {
     use super::*;
 
     #[test]
-    fn standing_button_accepts_normal_click_and_shortcut_restores_pending_pin() {
+    fn the_standing_button_works_while_standing_and_the_shortcut_brings_it_back() {
         let mut app = App::sample(chrono::NaiveDate::from_ymd_opt(2026, 11, 17).unwrap());
-        app.cal.standing = Some(Standing {
-            hwnd: 0,
-            rect: [0, 0, 860, 760],
-            outer: [0, 0, 860, 800],
-            button: [0; 4],
-            pinned: false,
-            wait: 3,
-            click: None,
-            over_icons: false,
-        });
+        app.cal.standing = Some(Standing { hwnd: 0 });
         let ctx = egui::Context::default();
         let mut button = Rect::NOTHING;
         let mut clicked = false;
@@ -1031,70 +819,15 @@ mod standing_tests {
             Some((day, true)),
             "the detached calendar takes drops"
         );
-        app.cal.standing = Some(Standing {
-            hwnd: 0,
-            rect: [0, 0, 860, 760],
-            outer: [0, 0, 860, 800],
-            button: [0; 4],
-            pinned: true,
-            wait: 0,
-            click: None,
-            over_icons: false,
-        });
+        app.cal.standing = Some(Standing { hwnd: 0 });
         assert_eq!(app.schedule_target_at(cell.center(), 0.2), None);
-    }
-
-    #[test]
-    fn a_standing_calendar_whose_window_is_gone_comes_back_and_stands_again() {
-        let mut app = App::sample(chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
-        app.cal.state = DockState::Window;
-        let gone = || Standing {
-            // No window has this handle: gone with its desktop layer.
-            hwnd: 0,
-            rect: [0, 0, 860, 760],
-            outer: [0, 0, 860, 800],
-            button: [0; 4],
-            pinned: true,
-            wait: 0,
-            click: None,
-            over_icons: false,
-        };
-        let ctx = egui::Context::default();
-        for round in 1..=4u8 {
-            app.cal.standing = Some(gone());
-            let _ = ctx.run(egui::RawInput::default(), |ctx| app.calendar_dock(ctx));
-            assert!(
-                app.cal.standing.is_none(),
-                "never painted into the dead window"
-            );
-            assert!(!app.cal.recreate, "left out for one frame, then made anew");
-            assert_eq!(app.cal.state, DockState::Window);
-            assert_eq!(app.cal.restands, round);
-            // Stands again by itself three times; then it stays a window.
-            assert_eq!(app.cal.stand_on_start > 0, round <= 3);
-            app.cal.stand_on_start = 0;
-        }
-        // The main window's calendar button also gets a dead one back.
-        app.cal.standing = Some(gone());
-        app.show_calendar();
-        assert!(app.cal.standing.is_none());
-        assert!(app.cal.recreate);
     }
 
     #[test]
     fn a_calendar_standing_at_quit_is_saved_as_standing() {
         let mut app = App::sample(chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
         app.cal.state = DockState::Window;
-        app.cal.standing = Some(Standing {
-            hwnd: 0,
-            rect: [0, 0, 860, 760],
-            outer: [0, 0, 860, 800],
-            button: [0; 4],
-            pinned: true,
-            wait: 0,
-            click: None,
-            over_icons: false,
-        });
+        app.cal.standing = Some(Standing { hwnd: 0 });
         app.release_standing();
         assert!(app.cal.standing.is_none());
         let mut s = crate::storage::SettingsRec::default();
@@ -1121,16 +854,7 @@ mod standing_tests {
             app.data.notes[i].title = "Shift this schedule".into();
             app.data.notes[i].duration = 3;
             if standing {
-                app.cal.standing = Some(Standing {
-                    hwnd: 0,
-                    rect: [0, 0, 1000, 800],
-                    outer: [0, 0, 1000, 800],
-                    button: [0; 4],
-                    pinned: true,
-                    wait: 0,
-                    click: None,
-                    over_icons: true,
-                });
+                app.cal.standing = Some(Standing { hwnd: 0 });
                 app.cal.painting = true;
                 app.prefs.stand_input = true;
                 app.prefs.stand_band = false;
@@ -1198,16 +922,7 @@ mod standing_tests {
         ];
         // Not standing: everything works.
         assert!(all.iter().all(|&f| app.stand_feature_on(f)));
-        app.cal.standing = Some(Standing {
-            hwnd: 0,
-            rect: [0, 0, 860, 760],
-            outer: [0, 0, 860, 800],
-            button: [0; 4],
-            pinned: true,
-            wait: 0,
-            click: None,
-            over_icons: false,
-        });
+        app.cal.standing = Some(Standing { hwnd: 0 });
         // Off by default: nothing.
         assert!(!app.prefs.stand_input);
         assert!(all.iter().all(|&f| !app.stand_feature_on(f)));
@@ -1247,13 +962,5 @@ mod standing_tests {
         );
         app.prefs.stand_drop = false;
         assert!(app.sticker_preview_at(cell.center(), 0.2).is_none());
-    }
-
-    #[test]
-    fn button_pixels_follow_ui_scale_without_adding_stale_screen_origin() {
-        let button = Rect::from_min_max(Pos2::new(120., 14.), Pos2::new(152., 46.));
-        assert_eq!(px(button, 1.), [120, 14, 152, 46]);
-        assert_eq!(px(button, 1.5), [180, 21, 228, 69]);
-        assert_eq!(px(button, 2.), [240, 28, 304, 92]);
     }
 }

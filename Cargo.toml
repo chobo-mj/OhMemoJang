@@ -9,7 +9,6 @@ default = ["catalog-revamp"]
 catalog-revamp = []
 
 [dependencies]
-eframe = "=0.31.1"
 log = "0.4"
 chrono = { version = "0.4", features = ["serde"] }
 global-hotkey = "0.7"
@@ -26,6 +25,15 @@ sha2 = "0.10"
 rusqlite = { version = "0.42", features = ["bundled"] }
 memmap2 = "0.9"
 ico = "0.3"
+
+# Windows are drawn on the CPU, without a graphics driver (vendor/eframe/src/soft).
+[target.'cfg(windows)'.dependencies.eframe]
+version = "=0.31.1"
+default-features = false
+features = ["accesskit", "default_fonts", "soft"]
+
+[target.'cfg(not(windows))'.dependencies]
+eframe = "=0.31.1"
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = "0.26"
@@ -44,5 +52,7 @@ strip = true
 
 [patch.crates-io]
 eframe = { path = "vendor/eframe" }
+# One font atlas per monitor scale; see `FONT_ATLAS_PER_SCALE`.
+egui = { path = "vendor/egui" }
 # Emoji typed with Win+. come as two key presses; see vendor/winit keyboard.rs.
 winit = { path = "vendor/winit" }

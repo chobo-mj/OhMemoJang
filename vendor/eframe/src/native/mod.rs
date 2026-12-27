@@ -14,3 +14,8 @@ mod glow_integration;
 
 #[cfg(feature = "wgpu")]
 mod wgpu_integration;
+
+#[cfg(all(feature = "soft", target_os = "windows"))]
+mod soft_integration;
+#[cfg(all(feature = "soft", target_os = "windows"))]
+mod soft_present;

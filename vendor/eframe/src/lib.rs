@@ -160,6 +160,10 @@ pub use epi::*;
 
 pub(crate) mod stopwatch;
 
+#[cfg(feature = "soft")]
+#[allow(missing_docs)]
+pub mod soft;
+
 // ----------------------------------------------------------------------------
 // When compiling for web
 
@@ -179,11 +183,11 @@ pub use web::{WebLogger, WebRunner};
 // When compiling natively
 
 #[cfg(not(target_arch = "wasm32"))]
-#[cfg(any(feature = "glow", feature = "wgpu"))]
+#[cfg(any(feature = "glow", feature = "wgpu", feature = "soft"))]
 mod native;
 
 #[cfg(not(target_arch = "wasm32"))]
-#[cfg(any(feature = "glow", feature = "wgpu"))]
+#[cfg(any(feature = "glow", feature = "wgpu", feature = "soft"))]
 #[cfg(feature = "persistence")]
 pub use native::file_storage::storage_dir;
 
@@ -235,7 +239,7 @@ pub mod icon_data;
 /// # Errors
 /// This function can fail if we fail to set up a graphics context.
 #[cfg(not(target_arch = "wasm32"))]
-#[cfg(any(feature = "glow", feature = "wgpu"))]
+#[cfg(any(feature = "glow", feature = "wgpu", feature = "soft"))]
 #[allow(clippy::needless_pass_by_value)]
 pub fn run_native(
     app_name: &str,
@@ -274,6 +278,12 @@ pub fn run_native(
         Renderer::Wgpu => {
             log::debug!("Using the wgpu renderer");
             native::run::run_wgpu(app_name, native_options, app_creator)
+        }
+
+        #[cfg(all(feature = "soft", target_os = "windows"))]
+        Renderer::Soft => {
+            log::debug!("Drawing on the CPU");
+            native::run::run_soft(app_name, native_options, app_creator)
         }
     }
 }
@@ -315,7 +325,7 @@ pub fn run_native(
 /// # Errors
 /// This function can fail if we fail to set up a graphics context.
 #[cfg(not(target_arch = "wasm32"))]
-#[cfg(any(feature = "glow", feature = "wgpu"))]
+#[cfg(any(feature = "glow", feature = "wgpu", feature = "soft"))]
 pub fn run_simple_native(
     app_name: &str,
     native_options: NativeOptions,
