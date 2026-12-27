@@ -273,6 +273,32 @@ pub fn infer_title(title: &mut String, body: &str) {
     }
 }
 impl App {
+    /// The title of memo `i` was changed in one of its fields.
+    pub(crate) fn title_edited(&mut self, i: usize) {
+        if self.data.notes[i].title.is_empty() {
+            self.untitled.insert(i);
+        } else {
+            self.untitled.remove(&i);
+        }
+    }
+    /// A memo without a title gets its first line for one. Not if the title
+    /// was emptied by hand; and not one with a password, whose first line
+    /// would stand in every list once it is locked.
+    pub(crate) fn name_by_first_line(&mut self, i: usize) {
+        let secret = self.desktop.passwords.contains_key(&i)
+            || self.desktop.lock_target.is_some_and(|(id, ..)| id == i);
+        let wanted = self.data.notes.get(i).is_some_and(|n| {
+            n.title.trim().is_empty()
+                && !n.body.trim().is_empty()
+                && n.document.active == 0
+                && !n.locked
+                && !n.purged
+        });
+        if wanted && !secret && !self.untitled.contains(&i) {
+            let n = &mut self.data.notes[i];
+            infer_title(&mut n.title, &n.body);
+        }
+    }
     pub fn open_sticker(&mut self, i: usize, day: Option<NaiveDate>) {
         if self.data.notes[i].locked {
             self.ask_unlock(i, Unlocked::Sticker);
@@ -317,6 +343,7 @@ impl App {
         let mut done_changed = false;
         let completion_enabled = !self.catalog_selecting();
         let mut action = None;
+        let mut titled = false;
         let fill = self.data.notes[i].color;
         egui::Frame::NONE
             .fill(fill)
@@ -329,7 +356,7 @@ impl App {
                     if n.starred {
                         ui.label(RichText::new("★").color(crate::studio::STAR).size(20.));
                     }
-                    ui.add(
+                    let title = ui.add(
                         egui::TextEdit::multiline(&mut n.title)
                             .font(egui::FontId::proportional(22.))
                             .desired_rows(1)
@@ -337,6 +364,7 @@ impl App {
                             .frame(false)
                             .hint_text("제목"),
                     );
+                    titled = title.changed();
                     ui.add_space((ui.available_width() - 24.).max(0.));
                     done_changed = ui
                         .add_enabled(completion_enabled, |ui: &mut egui::Ui| {
@@ -404,6 +432,9 @@ impl App {
                     });
                 });
             });
+        if titled {
+            self.title_edited(i);
+        }
         if done_changed {
             self.done_at(i, day, done);
         }

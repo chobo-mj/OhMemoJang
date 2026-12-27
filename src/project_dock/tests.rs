@@ -408,6 +408,115 @@ fn another_memo_takes_the_place_of_the_open_one_in_the_same_frame() {
     assert_eq!(a.project_dock.selected, Some(1));
 }
 
+/// A click opens the memo below the list, maybe right over the row that was
+/// clicked: the second click of a double click still means that row.
+#[test]
+fn a_double_click_takes_out_a_row_the_open_memo_covers() {
+    let mut a = app();
+    for i in 0..14 {
+        let id = a.new_memo_in(ProjectBranch::Project(1)).unwrap();
+        a.data.notes[id].title = format!("줄 {i}");
+    }
+    let ctx = egui::Context::default();
+    let size = Vec2::new(390., 560.);
+    let mut time = 0.;
+    let mut frame = |a: &mut App, events: Vec<egui::Event>, later: f64| {
+        time += later;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            a.theme(ctx);
+            egui::CentralPanel::default().show(ctx, |ui| a.dock_contents(ui));
+        });
+    };
+    frame(&mut a, vec![], 0.);
+    frame(&mut a, vec![], 0.1);
+    // Low in the list, where the memo will be.
+    let at = Pos2::new(150., 430.);
+    for events in click(at) {
+        frame(&mut a, events, 0.02);
+    }
+    let id = a.project_dock.selected.expect("one click opens it there");
+    frame(&mut a, vec![], 0.02);
+    let before = a.data.notes[id].clone();
+    for events in click(at) {
+        frame(&mut a, events, 0.02);
+    }
+    assert!(a.studio.windows[&id].open, "the second takes it out");
+    assert_eq!(a.project_dock.selected, None);
+    assert_eq!(a.data.notes[id].title, before.title);
+    // Later on a click there is one on the memo.
+    a.studio.windows.clear();
+    a.select_dock_note(id);
+    for _ in 0..3 {
+        frame(&mut a, vec![], 0.3);
+    }
+    for events in click(at) {
+        frame(&mut a, events, 0.02);
+    }
+    assert_eq!(a.project_dock.selected, Some(id));
+    assert!(a.studio.windows.is_empty());
+}
+
+#[test]
+fn a_memo_filed_by_its_first_word_stays_open() {
+    let mut a = app();
+    a.new_dock_memo(ProjectBranch::Project(1));
+    let id = a.data.notes.len() - 1;
+    let ctx = egui::Context::default();
+    let size = Vec2::new(390., 560.);
+    let _ = draw(&mut a, &ctx, size, vec![]);
+    a.data.notes[id].body = "#여행 짐".into();
+    let _ = draw(&mut a, &ctx, size, vec![]);
+    let _ = draw(&mut a, &ctx, size, vec![]);
+    let p = a.data.notes[id].project.unwrap();
+    assert_eq!(a.data.projects[p], "여행");
+    assert_eq!(a.data.notes[id].body, "짐");
+    assert_eq!(a.project_dock.selected, Some(id), "writing goes on");
+    assert!(a.in_project_dock(p), "and it is seen where it went");
+}
+
+#[test]
+fn closing_it_drops_the_question_it_asked() {
+    let mut a = app();
+    a.extra.completion_scope = Some((0, day(5), true));
+    a.extra.scope_owner = window::viewport();
+    a.close_project_dock();
+    assert!(a.extra.completion_scope.is_none());
+    // The question of another window stays.
+    a.extra.completion_scope = Some((0, day(5), true));
+    a.extra.scope_owner = crate::main_viewport();
+    a.close_project_dock();
+    assert!(a.extra.completion_scope.is_some());
+}
+
+#[test]
+fn a_new_memo_with_an_alarm_is_not_blank() {
+    let mut a = app();
+    a.project_dock.prefs.open = true;
+    let now = day(5).and_hms_opt(9, 0, 0).unwrap();
+    type Make = fn(&mut App, usize, chrono::NaiveDateTime);
+    let made: [Make; 4] = [
+        |a, id, now| a.data.notes[id].reminder = Some(now),
+        |a, id, _| a.data.notes[id].wiki_comments = vec!["말".into()],
+        |a, id, _| a.data.notes[id].parents = vec![0],
+        |a, id, _| a.data.notes[0].parents = vec![id],
+    ];
+    for make in made {
+        a.new_dock_memo(ProjectBranch::Project(1));
+        let id = a.data.notes.len() - 1;
+        make(&mut a, id, now);
+        a.open_in_dock(None);
+        a.drop_blank_drafts();
+        assert!(!a.data.notes[id].purged);
+        assert!(a.drafts.is_empty(), "nor is it looked at again");
+    }
+}
+
 #[test]
 fn a_new_memo_goes_into_the_project_and_away_again_if_left_blank() {
     let mut a = app();
@@ -473,11 +582,30 @@ fn the_first_line_becomes_the_title_unless_it_was_emptied_by_hand() {
     // Emptied by hand it stays empty.
     a.data.notes[id].body = "빵\n우유".into();
     a.data.notes[id].title.clear();
-    a.project_dock.title_cleared = true;
+    a.title_edited(id);
     let _ = draw(&mut a, &ctx, size, vec![]);
     a.select_dock_note(0);
     assert_eq!(a.data.notes[id].title, "");
-    assert!(!a.project_dock.title_cleared, "only for that memo");
+    a.select_dock_note(id);
+    let _ = draw(&mut a, &ctx, size, vec![]);
+    assert_eq!(a.data.notes[id].title, "", "also when it is opened again");
+    // Nor does a memo with a password: that line would stand in every list.
+    a.data.notes[id].title = "빵".into();
+    a.title_edited(id);
+    a.data.notes[id].title.clear();
+    a.desktop.passwords.insert(id, "…".into());
+    let _ = draw(&mut a, &ctx, size, vec![]);
+    assert_eq!(a.data.notes[id].title, "");
+    a.desktop.passwords.clear();
+    a.desktop.lock_target = Some((id, true, Unlocked::Here));
+    let _ = draw(&mut a, &ctx, size, vec![]);
+    assert_eq!(
+        a.data.notes[id].title, "",
+        "while its password is asked for"
+    );
+    a.desktop.lock_target = None;
+    let _ = draw(&mut a, &ctx, size, vec![]);
+    assert_eq!(a.data.notes[id].title, "빵");
 }
 
 #[test]

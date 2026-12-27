@@ -222,6 +222,27 @@ fn print(title: &str, body: &str) -> u64 {
         })
 }
 
+/// Nothing was made of a guide page that its words do not tell: the picture
+/// it came with is all it holds, and it is no task.
+fn as_it_came(n: &Note) -> bool {
+    let blocks = &n.document.tabs[0].blocks;
+    let picture = blocks.iter().all(|b| matches!(b, Block::Picture(_)));
+    n.document.tabs.len() == 1
+        && n.document.trash.is_empty()
+        && blocks.len() <= 1
+        && picture
+        && n.date.is_none()
+        && n.reminder.is_none()
+        && n.alarm_more.is_empty()
+        && n.project.is_none()
+        && n.parents.is_empty()
+        && !n.starred
+        && !n.locked
+        && n.wiki_comments.is_empty()
+        && n.journal_comments.is_empty()
+        && n.occurrence_comments.is_empty()
+}
+
 /// A guide page title starts with a circled number (① … ⑳).
 fn is_guide_title(title: &str) -> bool {
     title
@@ -261,7 +282,7 @@ impl App {
         for i in old {
             let n = &self.data.notes[i];
             let known = OLD.contains(&print(&n.title, &n.body));
-            if known && n.document.tabs.len() == 1 && n.wiki_comments.is_empty() {
+            if known && as_it_came(n) {
                 if let Some(w) = self.studio.windows.get_mut(&i) {
                     w.open = false;
                 }
@@ -413,6 +434,24 @@ mod tests {
         let count = a.data.notes.len();
         a.refresh_guide();
         assert_eq!(a.data.notes.len(), count);
+    }
+    /// Its words are the same, but the user put something into it: it can be
+    /// had back from the trash.
+    #[test]
+    fn a_page_with_something_added_goes_to_the_trash_and_is_not_erased() {
+        let mut a = App::sample(Local::now().date_naive());
+        a.start_fresh();
+        let pages: Vec<usize> = (0..a.data.notes.len()).filter(|&i| a.is_guide(i)).collect();
+        assert!(pages.iter().all(|&i| as_it_came(&a.data.notes[i])));
+        let [table, alarm, picture] = [pages[0], pages[1], pages[2]];
+        let cells = Block::Table(crate::composer::Table::new(2, 2));
+        a.data.notes[table].document.tabs[0].blocks.push(cells);
+        a.data.notes[alarm].reminder = Some(Local::now().naive_local());
+        let own = a.data.notes[table].document.tabs[0].blocks[0].clone();
+        a.data.notes[picture].document.tabs[0].blocks.push(own);
+        for i in [table, alarm, picture] {
+            assert!(!as_it_came(&a.data.notes[i]));
+        }
     }
     #[test]
     fn the_guide_has_a_page_about_what_is_new() {

@@ -68,8 +68,6 @@ pub struct Window {
     /// Whether the window was made with a button in the taskbar.
     in_taskbar: bool,
     shown_in_taskbar: Option<bool>,
-    /// The title was cleared by hand: the first line does not fill it again.
-    title_cleared: bool,
     swatch_drag: Option<(Vec2, Pos2, Vec2)>,
     calendar_bar: bool,
     menu: Option<Menu>,
@@ -193,7 +191,6 @@ impl Window {
             home: None,
             in_taskbar: false,
             shown_in_taskbar: None,
-            title_cleared: false,
             swatch_drag: None,
             calendar_bar: false,
             menu: None,
@@ -1253,17 +1250,29 @@ impl App {
         self.data.notes.push(n);
         i
     }
-    /// Whether memo `i` holds nothing: no title, no text, no picture or
-    /// table in any body tab.
+    /// Whether memo `i` holds nothing: no title, no text, no picture or table
+    /// in any body tab, and nothing else that was made for it: an alarm, a
+    /// password, a comment, a link to another memo, a tab in the tab trash.
     pub fn is_blank(&self, i: usize) -> bool {
         let n = &self.data.notes[i];
+        let empty = |t: &crate::composer::Tab| t.body.trim().is_empty() && t.blocks.is_empty();
         n.title.trim().is_empty()
             && n.body.trim().is_empty()
             && !n.has_image
-            && n.document
-                .tabs
+            && n.document.tabs.iter().chain(&n.document.trash).all(empty)
+            && n.reminder.is_none()
+            && n.alarm_more.is_empty()
+            && !n.locked
+            && n.wiki_comments.is_empty()
+            && n.journal_comments.is_empty()
+            && n.occurrence_comments.is_empty()
+            && n.parents.is_empty()
+            && !self.data.links.iter().any(|(a, b)| *a == i || *b == i)
+            && !self
+                .data
+                .notes
                 .iter()
-                .all(|t| t.body.trim().is_empty() && t.blocks.is_empty())
+                .any(|other| other.parents.contains(&i))
     }
     /// A new sticker for calendar day `day` (the day's +, '+ 이 날짜에
     /// 스티커', a drag over days). Closed while still blank, it is erased for
@@ -1928,7 +1937,7 @@ impl App {
                                             .hint_text("제목"),
                                     );
                                     if title.changed() {
-                                        w.title_cleared = self.data.notes[i].title.is_empty();
+                                        self.title_edited(i);
                                     }
                                     if title.secondary_clicked() {
                                         open_menu(ctx, &mut w);
@@ -1943,12 +1952,7 @@ impl App {
                                 });
                             } else {
                                 let write = std::mem::take(&mut w.write_title);
-                                let had = !self.data.notes[i].title.is_empty();
                                 w.move_caret_to_body |= self.note_editor(ui, write);
-                                let has = !self.data.notes[i].title.is_empty();
-                                if had != has {
-                                    w.title_cleared = !has;
-                                }
                             }
                         });
                     self.memo_find(ctx, i, &mut w, paper);
@@ -2098,18 +2102,14 @@ impl App {
                         });
                     self.consume_body_project(i);
                     // The editor window shows the title's field: there it can
-                    // still be filled in while the text is written.
+                    // still be filled in while the text is written, and one
+                    // that merely stands there is left alone.
                     let written = match mode {
                         Mode::Sticker => !focused || self.data.notes[i].body.contains('\n'),
-                        _ => !focused,
+                        _ => crate::ui::keyboard_left(ctx),
                     };
-                    if written
-                        && (w.dock.is_none() || focused || w.edge_busy)
-                        && !w.title_cleared
-                        && self.data.notes[i].document.active == 0
-                    {
-                        let n = &mut self.data.notes[i];
-                        crate::desktop::infer_title(&mut n.title, &n.body);
+                    if written && (w.dock.is_none() || focused || w.edge_busy) {
+                        self.name_by_first_line(i);
                     }
                 }
                 if mode != Mode::Editor {

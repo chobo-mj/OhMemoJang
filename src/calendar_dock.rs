@@ -330,9 +330,10 @@ impl App {
             .with_inner_size([860., 720.])
             .with_min_inner_size([480., 420.])
             .with_decorations(false);
-        if start {
-            // Only looked at when the window is made.
-            builder = builder.with_active(false);
+        if self.cal.open_at.is_some() || start {
+            // Only looked at when the window is made: one that comes back
+            // with the program does not take the keyboard.
+            builder = builder.with_active(self.cal.focus_requested && !start);
         }
         if let Some((at, size)) = self.cal.open_at.take() {
             // On a monitor that is there, whichever it was on.
@@ -358,6 +359,7 @@ impl App {
             // While it stands on the desktop it keeps its place and size.
             crate::win_style::resize_edges(ctx, if standing { 0. } else { 6. });
             crate::chrome::note_host(ctx);
+            self.note_solid(ctx);
             self.drag_input(ctx);
             close = ctx.input(|i| i.viewport().close_requested());
             let (inner, normal) = ctx.input(|i| {

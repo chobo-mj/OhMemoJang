@@ -200,6 +200,15 @@ impl App {
             .map(|hit| (hit.date, hit.grid))
     }
 
+    /// The window `ctx` draws takes what is dropped on it, also where it has
+    /// no place for it.
+    pub fn note_solid(&mut self, ctx: &egui::Context) {
+        if let Some(hwnd) = crate::win_style::hwnd(ctx) {
+            let now = ctx.input(|i| i.time);
+            self.solid.insert(ctx.viewport_id(), (now, hwnd));
+        }
+    }
+
     pub fn schedule_hit_at(&self, point: Pos2, now: f64) -> Option<ScheduleHit> {
         let days = self
             .day_cells
@@ -231,7 +240,10 @@ impl App {
                 .iter()
                 .map(|(id, _, _)| self.schedule_origins.get(id).map(|o| (o.x, o.y)))
                 .collect();
-            match crate::system::window_seen_at(point, &origins) {
+            // Every window is drawn while something is dragged.
+            let solid = self.solid.values().filter(|(at, _)| now - at < 1.);
+            let solid: Vec<_> = solid.map(|(_, hwnd)| *hwnd).collect();
+            match crate::system::window_seen_at(point, &origins, &solid) {
                 None => return None,
                 Some(Some(k)) => {
                     let (viewport, date, grid) = found[k];

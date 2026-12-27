@@ -2378,17 +2378,10 @@ impl App {
                     ui.heading(&self.data.notes[i].title);
                     ui.add_space(24.);
                     ui.label(RichText::new("잠긴 메모예요").color(MUTED));
-                    let unlock = if self.catalog_icon_actions() {
-                        icons::icon_button(
-                            ui,
-                            icons::Icon::Lock,
-                            "잠금 해제하기 — 독립 편집창에서 암호를 입력해요",
-                        )
-                    } else {
-                        ui.button("잠금 해제하기")
-                    };
-                    if unlock.clicked() {
-                        self.open_note(i);
+                    ui.add_space(8.);
+                    if ui.button("잠금 해제").clicked() {
+                        // It shows right here once the password was right.
+                        self.ask_unlock(i, crate::desktop::Unlocked::Here);
                     }
                 });
         } else if self.catalog_selecting() {

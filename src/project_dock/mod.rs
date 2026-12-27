@@ -59,12 +59,13 @@ pub(crate) struct Dock {
     choosing: bool,
     /// The memo that is open in it.
     selected: Option<usize>,
-    /// Its title was emptied by hand: it does not get one again.
-    title_cleared: bool,
     /// The list moves to that memo.
     reveal: bool,
     /// The keyboard goes to the title, or to the text, of that memo.
     write: Option<Field>,
+    /// The row clicked last, and when: a second click soon after is still
+    /// meant for it, although the memo that opened now lies there.
+    clicked: Option<(usize, f64)>,
     /// It comes to the front.
     focus: bool,
     /// The last frame its window was there.
@@ -200,20 +201,8 @@ impl App {
         if dock.selected == id {
             return;
         }
-        let before = std::mem::replace(&mut dock.selected, id);
-        let cleared = std::mem::take(&mut dock.title_cleared);
-        if let Some(before) = before.filter(|_| !cleared) {
-            self.name_dock_note(before);
-        }
-    }
-
-    fn name_dock_note(&mut self, id: usize) {
-        let unnamed = self.data.notes.get(id).is_some_and(|n| {
-            n.title.trim().is_empty() && !n.body.trim().is_empty() && !n.locked && !n.purged
-        });
-        if unnamed {
-            let n = &mut self.data.notes[id];
-            crate::desktop::infer_title(&mut n.title, &n.body);
+        if let Some(before) = std::mem::replace(&mut dock.selected, id) {
+            self.name_by_first_line(before);
         }
     }
 

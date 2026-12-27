@@ -1106,6 +1106,15 @@ pub fn main_viewport() -> ViewportId {
     ViewportId::from_hash_of("ohmemojang_main")
 }
 
+/// The window lost the keyboard since its last frame.
+pub fn keyboard_left(ctx: &egui::Context) -> bool {
+    ctx.input(|i| {
+        i.events
+            .iter()
+            .any(|e| matches!(e, egui::Event::WindowFocused(false)))
+    })
+}
+
 /// Nothing is drawn for the window this frame: it keeps its last picture, and
 /// one that has none yet stays unseen.
 pub fn keep_picture(ctx: &egui::Context) {

@@ -2474,12 +2474,12 @@ mod tests {
             key(egui::Key::Escape, egui::Modifiers::NONE),
         );
         assert!(app.catalog.batch_completion.is_none(), "Esc cancels");
-        // A locked memo in the preview: unlocking is an icon too.
+        // A locked memo in the preview says in words what can be done.
         app.catalog.revamp.style_dialog = None;
         app.data.notes[5].locked = true;
         app.catalog.selected = Some(5);
         let out = settle(&mut app, &ctx, 1200.);
-        by_label(&icon_only(&out), "잠금 해제하기 — ");
+        by_label(&nodes(&out, Role::Button), "잠금 해제");
     }
 
     /// The selection's named commands (M5.6): button name start, shown name.

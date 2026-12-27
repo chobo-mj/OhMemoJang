@@ -49,13 +49,14 @@ pub fn window_rank_at_origin(x: f32, y: f32) -> Option<usize> {
 /// Which of this program's windows (given by their client origins, physical
 /// pixels) is really seen under the mouse pointer: windows are walked from
 /// the top; our own other windows (the sticker being carried, menus) are
-/// looked through, and anything else there (another program, the desktop)
-/// hides what is below. `None` when no listed window shows there; `Some(None)`
+/// looked through, and anything else there (another program, the desktop, a
+/// window of ours that is `solid`) hides what is below. `None` when no listed window shows there; `Some(None)`
 /// when it cannot be told (not Windows).
 #[cfg_attr(test, allow(dead_code))]
 pub fn window_seen_at(
     point: eframe::egui::Pos2,
     origins: &[Option<(f32, f32)>],
+    solid: &[isize],
 ) -> Option<Option<usize>> {
     #[cfg(windows)]
     unsafe {
@@ -108,6 +109,9 @@ pub fn window_seen_at(
                     if hit.is_some() {
                         return Some(hit);
                     }
+                }
+                if solid.contains(&(window as isize)) {
+                    return None;
                 }
             }
             window = GetWindow(window, GW_HWNDNEXT);

@@ -115,10 +115,15 @@ struct App {
     pending_date_drop: Option<(usize, NaiveDate)>,
     /// Days being dragged over in the calendar: (first, current).
     range_drag: Option<(egui::ViewportId, NaiveDate, NaiveDate)>,
-    /// New memos made from the calendar (a day's +, '+ 이 날짜에 스티커', a
-    /// drag over days) or '+ 새 일정', until their window is closed: closed
-    /// with no title and no content, they are erased for good.
+    /// New memos until they are closed for the first time: closed with
+    /// nothing in them, they are erased for good.
     drafts: Vec<usize>,
+    /// Memos whose title was emptied by hand, in whichever window: their
+    /// first line does not fill it in again.
+    untitled: std::collections::HashSet<usize>,
+    /// Windows that take what is dropped on them, as they were drawn last:
+    /// a drop never falls through them onto a calendar behind.
+    solid: std::collections::HashMap<egui::ViewportId, (f64, isize)>,
     /// A calendar band's end being dragged: the window, the memo, the day
     /// that stays put, and the memo's days before the drag.
     band_resize: Option<BandResize>,
@@ -329,6 +334,8 @@ impl App {
             pending_date_drop: None,
             range_drag: None,
             drafts: vec![],
+            untitled: Default::default(),
+            solid: Default::default(),
             band_resize: None,
             day_cells: Default::default(),
             schedule_origins: Default::default(),
@@ -913,6 +920,7 @@ impl App {
                 return;
             }
             self.studio.main_drawn = Some((now, changes));
+            self.note_solid(ctx);
             // The menu marker lasts until its owner consumes it. A menu that
             // closed on a previous frame must not suppress edge input forever.
             crate::float::was_open_in(ctx);

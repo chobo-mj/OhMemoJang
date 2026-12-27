@@ -1889,6 +1889,9 @@ impl App {
             if write {
                 title.request_focus();
             }
+            if title.changed() {
+                self.title_edited(i);
+            }
             entered = title.lost_focus() && ui.input(|v| v.key_pressed(egui::Key::Enter));
             let starred = self.data.notes[i].starred;
             if icons::toggle_icon(

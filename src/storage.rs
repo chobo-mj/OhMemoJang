@@ -1370,6 +1370,7 @@ impl App {
         self.alarms = Default::default();
         self.completed_stickers.clear();
         self.drafts.clear();
+        self.untitled.clear();
         self.arrange = None;
         self.extra.picker = None;
         self.extra.completion_scope = None;

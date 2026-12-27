@@ -184,6 +184,31 @@ impl App {
             page.set_clip_rect(memo.intersect(ui.clip_rect()));
             self.dock_memo(&mut page, id);
         }
+        self.dock_second_click(ui, memo.union(border));
+    }
+
+    /// The memo that a click on its row opened may lie over that row by the
+    /// time of the second click of a double click: that one still takes it
+    /// out as a sticker, and never reaches the memo.
+    fn dock_second_click(&mut self, ui: &mut egui::Ui, page: Rect) {
+        const SOON: f64 = 0.35;
+        let Some((id, at)) = self.project_dock.clicked else {
+            return;
+        };
+        let (now, double) = ui.input(|i| {
+            let primary = egui::PointerButton::Primary;
+            (i.time, i.pointer.button_double_clicked(primary))
+        });
+        if double {
+            self.project_dock.clicked = None;
+            self.take_out_dock_note(id);
+        } else if now - at > SOON {
+            self.project_dock.clicked = None;
+        } else {
+            ui.interact(page, ui.id().with("dock_shield"), Sense::click_and_drag());
+            let left = std::time::Duration::from_secs_f64(SOON - (now - at) + 0.01);
+            ui.ctx().request_repaint_after(left);
+        }
     }
 
     /// Nothing chosen yet: the projects to choose from, and a button once
@@ -495,8 +520,10 @@ impl App {
             }
             Some(_) => self.trash_note(id),
             None if ticked => self.tick_dock_note(ui.ctx(), id, day, done),
-            None if r.double_clicked() => self.take_out_dock_note(id),
-            None if r.clicked() => self.select_dock_note(id),
+            None if r.clicked() => {
+                self.project_dock.clicked = Some((id, ui.input(|i| i.time)));
+                self.select_dock_note(id);
+            }
             None => {}
         }
     }
@@ -575,6 +602,7 @@ impl App {
         let locked = self.data.notes[id].locked;
         let write = self.project_dock.write.take();
         let mut act = None;
+        let mut titled = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
             if look::round_check(ui, &mut done, None)
@@ -604,9 +632,7 @@ impl App {
                 if write == Some(Field::Title) {
                     title.request_focus();
                 }
-                if title.changed() {
-                    self.project_dock.title_cleared = n.title.is_empty();
-                }
+                titled = title.changed();
                 if title.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     // With the next frame: the text would get this Enter too.
                     self.project_dock.write = Some(Field::Body);
@@ -620,6 +646,9 @@ impl App {
                 act = Some(2);
             }
         });
+        if titled {
+            self.title_edited(id);
+        }
         if locked {
             ui.vertical_centered(|ui| {
                 ui.add_space((ui.available_height() * 0.3 - 20.).clamp(4., 60.));
@@ -664,17 +693,19 @@ impl App {
                     }
                 });
             });
+            let project = self.data.notes[id].project;
             self.consume_body_project(id);
+            let filed = self.data.notes[id].project;
+            if let Some(p) = filed.filter(|_| filed != project) {
+                // Filed by "#name" at the start of its text: it stays open
+                // and is seen where it went.
+                self.project_dock.set_project(p, true);
+                self.project_dock.reveal = true;
+            }
             // As in a sticker: once the first line is written, here (it may
             // be open in another window as well).
-            let written = {
-                let n = &self.data.notes[id];
-                let leaves = |e: &egui::Event| matches!(e, egui::Event::WindowFocused(false));
-                let left = ui.input(|i| i.events.iter().any(leaves));
-                n.document.active == 0 && (left || n.body.contains('\n'))
-            };
-            if written && !self.project_dock.title_cleared {
-                self.name_dock_note(id);
+            if self.data.notes[id].body.contains('\n') || look::keyboard_left(ui.ctx()) {
+                self.name_by_first_line(id);
             }
         }
         match act {

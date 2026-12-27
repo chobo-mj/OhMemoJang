@@ -86,12 +86,17 @@ impl App {
         self.saving.request();
     }
 
-    fn close_project_dock(&mut self) {
+    pub(super) fn close_project_dock(&mut self) {
         self.open_in_dock(None);
         let dock = &mut self.project_dock;
         dock.prefs.open = false;
         dock.shown = None;
         dock.choosing = false;
+        dock.clicked = None;
+        if self.extra.scope_owner == viewport() {
+            // The question about one day is asked in this window.
+            self.extra.completion_scope = None;
+        }
         self.saving.request();
     }
 
@@ -117,10 +122,11 @@ impl App {
             .with_inner_size(SIZE)
             .with_min_inner_size(LEAST)
             .with_decorations(false);
-        if opens && standing {
-            // It stands on the desktop from its first picture on, and does
-            // not take the keyboard. Only looked at when the window is made.
-            builder = builder.with_active(false);
+        if opens {
+            // Only looked at when the window is made: it takes the keyboard
+            // when it was asked for, not when it comes back with the program
+            // or stands on the desktop from its first picture on.
+            builder = builder.with_active(self.project_dock.focus && !standing);
         }
         let mut pressed = Pressed::default();
         root.show_viewport_immediate(id, builder, |ctx, _| {
@@ -144,6 +150,7 @@ impl App {
             // Standing on the desktop it keeps its place and size.
             win_style::resize_edges(ctx, if standing { 0. } else { 6. });
             chrome::note_host(ctx);
+            self.note_solid(ctx);
             self.drag_input(ctx);
             pressed.close = ctx.input(|i| i.viewport().close_requested());
             if !standing {
