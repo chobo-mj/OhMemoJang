@@ -1736,26 +1736,11 @@ fn content_impl(
                 table_pasted = true;
             }
         }
-        if !table_pasted && !text_pasted && paste_chord(ui, text_id) {
-            // egui's own Paste(text) event can arrive a frame or more after
-            // this key-down edge, so `text_pasted` above does not yet know
-            // whether this same Ctrl+V is about to deliver table/text too.
-            // A table clipboard (e.g. from Excel) also carries an image
-            // representation; without this check that image would land here
-            // first and the text would still turn into a second, separate
-            // paste once its event finally showed up. Read the clipboard's
-            // own text synchronously instead of waiting on that event.
+        if !table_pasted && !text_pasted && pasted_without_text(ui) {
             if let Some(picture) = clipboard_picture_for_paste(doc.image_scale, doc.image_fit) {
                 pending_cursor =
                     Some(doc.tabs[doc.active].insert_picture(old_range.clone(), picture));
-                ui.input_mut(|i| {
-                    i.events.retain(|e| {
-                        !matches!(
-                            e,
-                            egui::Event::Paste(_) | egui::Event::Key { key: Key::V, .. }
-                        )
-                    })
-                });
+                ui.input_mut(|i| i.consume_key(i.modifiers, Key::Paste));
             }
         }
         if let Some(id) = doc.selected_picture {
@@ -3586,45 +3571,22 @@ fn clipboard_picture_for_paste(scale: f32, fit: bool) -> Option<Picture> {
     return tests::CLIPBOARD_PICTURE.with(|p| p.borrow().clone());
     #[cfg(not(test))]
     {
-        let has_text = crate::clipboard_copy::Clipboard::new()
-            .and_then(|mut c| c.get_text())
-            .is_ok_and(|t| !t.trim().is_empty());
-        if has_text {
-            return None;
-        }
-        picture_from_clipboard(scale, fit).ok()
+        // Reading fails also while another program holds the clipboard. Only
+        // the clear answer that there is no text lets the picture in.
+        let no_text = match crate::clipboard_copy::Clipboard::new().map(|mut c| c.get_text()) {
+            Ok(Ok(text)) => text.trim().is_empty(),
+            Ok(Err(arboard::Error::ContentNotAvailable)) => true,
+            _ => false,
+        };
+        no_text.then(|| picture_from_clipboard(scale, fit).ok())?
     }
 }
-/// True on the frame Ctrl+V goes down. egui turns Ctrl+V into a text paste
-/// event and drops the key entirely, so an image-only clipboard produces no
-/// event at all; read the key state directly instead.
-fn paste_chord(ui: &egui::Ui, id: Id) -> bool {
-    let key = id.with("paste_chord");
-    let down = chord_down() || ui.input(|i| i.modifiers.command && i.key_pressed(Key::V));
-    let was = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
-    ui.data_mut(|d| d.insert_temp(key, down));
-    // `chord_down` reads the keyboard of the whole system, and egui keeps a
-    // text focus per window even while another window is the active one.
-    // Only the window the operating system gave the keyboard to may act.
-    let focused = ui.input(|i| i.viewport().focused != Some(false));
-    down && !was && focused
-}
-#[cfg(test)]
-fn chord_down() -> bool {
-    tests::CHORD.with(|c| c.get())
-}
-#[cfg(all(windows, not(test)))]
-fn chord_down() -> bool {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
-    // Reads the current physical key state only; no pointers are involved.
-    unsafe {
-        (GetAsyncKeyState(i32::from(VK_CONTROL)) as u16 & 0x8000) != 0
-            && (GetAsyncKeyState(0x56) as u16 & 0x8000) != 0
-    }
-}
-#[cfg(all(not(windows), not(test)))]
-fn chord_down() -> bool {
-    false
+/// The user pasted and there is no text on the clipboard. egui has no event
+/// for that; the window tells it as a press of the paste key (see
+/// `paste_without_text` in the vendored eframe), so it reaches only the
+/// window with the keyboard and also works for keys another program sends.
+fn pasted_without_text(ui: &egui::Ui) -> bool {
+    ui.input(|i| i.key_pressed(Key::Paste))
 }
 /// Inline size inputs for each picture of a tab, keyed by placeholder.
 #[derive(Clone, Copy, PartialEq)]
@@ -6288,8 +6250,6 @@ mod tests {
         );
     }
     thread_local! {
-        /// Stands in for the keyboard state `chord_down` reads.
-        pub(super) static CHORD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// Stands in for the clipboard's picture (`None`: no image, or text).
         pub(super) static CLIPBOARD_PICTURE: std::cell::RefCell<Option<Picture>> =
             const { std::cell::RefCell::new(None) };
@@ -8877,7 +8837,7 @@ mod layout_tests {
 /// Ctrl+V with an image on the clipboard, with two sticker windows open.
 #[cfg(test)]
 mod paste_focus_tests {
-    use super::tests::{CHORD, CLIPBOARD_PICTURE};
+    use super::tests::CLIPBOARD_PICTURE;
     use super::*;
 
     fn picture() -> Picture {
@@ -8982,10 +8942,18 @@ mod paste_focus_tests {
             );
             frame(&ctx, win, true, doc, body, vec![], step());
         }
-        // Now working in A; B is behind it.
+        // Now working in A; B is behind it. The key goes to one window only.
+        let paste = || {
+            vec![egui::Event::Key {
+                key: Key::Paste,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }]
+        };
         CLIPBOARD_PICTURE.with(|p| *p.borrow_mut() = Some(picture()));
-        CHORD.with(|c| c.set(true));
-        frame(&ctx, win_a, true, &mut a, &mut body_a, vec![], step());
+        frame(&ctx, win_a, true, &mut a, &mut body_a, paste(), step());
         frame(&ctx, win_b, false, &mut b, &mut body_b, vec![], step());
         assert_eq!(
             pictures(&a),
@@ -8997,15 +8965,13 @@ mod paste_focus_tests {
             0,
             "a window without the keyboard focus must not"
         );
-        // Keys up, then the same in the other direction.
-        CHORD.with(|c| c.set(false));
+        // Nothing more comes of the same key press, then the other direction.
         frame(&ctx, win_a, false, &mut a, &mut body_a, vec![], step());
         frame(&ctx, win_b, true, &mut b, &mut body_b, vec![], step());
-        CHORD.with(|c| c.set(true));
+        assert_eq!((pictures(&a), pictures(&b)), (1, 0));
         frame(&ctx, win_a, false, &mut a, &mut body_a, vec![], step());
-        frame(&ctx, win_b, true, &mut b, &mut body_b, vec![], step());
+        frame(&ctx, win_b, true, &mut b, &mut body_b, paste(), step());
         assert_eq!((pictures(&a), pictures(&b)), (1, 1));
-        CHORD.with(|c| c.set(false));
         CLIPBOARD_PICTURE.with(|p| *p.borrow_mut() = None);
     }
 }

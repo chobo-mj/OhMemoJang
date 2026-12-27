@@ -971,8 +971,12 @@ impl App {
             |ui| {
                 crate::composer::font_panel(ui, &mut d.choice, &d.sample);
                 let (ok, no) = crate::ui::dialog_buttons(ui, "확인", "취소");
-                apply = ok || ui.input(|v| v.key_pressed(egui::Key::Enter));
-                cancel = no || ui.input(|v| v.key_pressed(egui::Key::Escape));
+                // Enter chooses in a list that is open, and clicks 취소 when
+                // that has the keyboard.
+                let list = ui.memory(|m| m.any_popup_open());
+                let enter = !list && ui.input(|v| v.key_pressed(egui::Key::Enter));
+                apply = (ok || enter) && !no;
+                cancel = no || crate::ui::escape_pressed(ui);
             },
         );
         if apply {
@@ -2920,14 +2924,17 @@ mod tests {
         assert_eq!(studio.windows[&0].applied, Some((Mode::Editor, false)));
     }
     #[test]
-    fn all_three_shortcuts_reject_duplicate_combinations() {
+    fn a_shortcut_given_twice_is_named() {
         let mut a = App::sample(Local::now().date_naive());
-        a.shortcuts[2] = a.shortcuts[0].clone();
-        a.apply_shortcuts();
-        assert!(a.hotkey_status.contains("서로 다른"));
-        a.shortcuts[2] = a.shortcuts[1].clone();
-        a.apply_shortcuts();
-        assert!(a.hotkey_status.contains("서로 다른"));
+        for other in [0, 1] {
+            a.shortcuts[2] = a.shortcuts[other].clone();
+            a.apply_shortcuts();
+            assert!(
+                a.hotkey_status.contains("새 스티커 메모"),
+                "{}",
+                a.hotkey_status
+            );
+        }
     }
     #[test]
     fn ctrl_f_in_the_main_window_puts_the_cursor_in_the_search_box() {

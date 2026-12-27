@@ -1190,22 +1190,24 @@ fn check_for_mutating_key_press(
             Some(CCursorRange::one(ccursor))
         }
 
-        Key::H if modifiers.ctrl => {
+        // OhMemoJang: these four belong to macOS. Elsewhere they are shortcuts
+        // of programs (Ctrl+H: replace) and must not delete text.
+        Key::H if modifiers.ctrl && os == OperatingSystem::Mac => {
             let ccursor = text.delete_previous_char(cursor_range.primary.ccursor);
             Some(CCursorRange::one(ccursor))
         }
 
-        Key::K if modifiers.ctrl => {
+        Key::K if modifiers.ctrl && os == OperatingSystem::Mac => {
             let ccursor = text.delete_paragraph_after_cursor(galley, cursor_range);
             Some(CCursorRange::one(ccursor))
         }
 
-        Key::U if modifiers.ctrl => {
+        Key::U if modifiers.ctrl && os == OperatingSystem::Mac => {
             let ccursor = text.delete_paragraph_before_cursor(galley, cursor_range);
             Some(CCursorRange::one(ccursor))
         }
 
-        Key::W if modifiers.ctrl => {
+        Key::W if modifiers.ctrl && os == OperatingSystem::Mac => {
             let ccursor = if let Some(cursor) = cursor_range.single() {
                 text.delete_previous_word(cursor.ccursor)
             } else {

@@ -2,7 +2,7 @@
 //! combination Windows or another program already uses, or one given to
 //! another action, is refused with the reason; the user then presses
 //! another one or cancels.
-use crate::keys::{self, Action, Combo, Recorded, Recorder};
+use crate::keys::{self, Action, Combo, Recorded, Recorder, Recording};
 use crate::App;
 use eframe::egui::{self, RichText};
 
@@ -47,7 +47,8 @@ impl Editing {
 impl App {
     /// Waiting for a key ends when the 단축키 settings are not shown.
     pub(crate) fn shortcut_edit_frame(&mut self) {
-        let shown = self.main_open && self.settings && self.desktop.settings_tab == TAB;
+        let page = self.main_open && self.settings && self.desktop.settings_tab == TAB;
+        let shown = page || self.desktop.settings_dialog == Some(TAB);
         if self.shortcut_edit.slot.is_some() && !shown {
             self.shortcut_edit.stop();
         }
@@ -83,6 +84,43 @@ impl App {
             .filter(|other| *other != slot)
             .find(|other| self.slot_combo(*other).as_ref() == Some(c))
             .map(|other| format!("‘{}’에 이미 쓰고 있어요.", other.name()))
+            .or_else(|| {
+                // With these the windows copy and paste, whatever else is held.
+                let copies = c.ctrl && matches!(c.key.as_str(), "C" | "X" | "V" | "Insert")
+                    || c.shift && matches!(c.key.as_str(), "Insert" | "Delete");
+                (copies && matches!(slot, Slot::App(_)))
+                    .then(|| "메모 안에서는 복사·붙여넣기로 쓰이는 키예요.".into())
+            })
+    }
+
+    /// What the settings say about the global shortcuts now.
+    pub(crate) fn hotkeys_said(&self) -> String {
+        let same = |a: usize, b: usize| {
+            let keys = self.slot_combo(Slot::Global(a));
+            keys.is_some() && keys == self.slot_combo(Slot::Global(b))
+        };
+        if let Some(k) = (0..GLOBAL.len()).find(|&k| (0..k).any(|other| same(k, other))) {
+            return format!(
+                "‘{}’: 다른 동작과 같은 키라 동작하지 않아요. 다른 키로 바꿔 주세요",
+                GLOBAL[k]
+            );
+        }
+        if self.hotkeys.is_none() {
+            return "지금은 어디서나 쓰는 단축키를 쓸 수 없어요".into();
+        }
+        let failed: Vec<&str> = (0..GLOBAL.len())
+            .filter(|&k| k != CLIPBOY || self.clipboard.clipboy_enabled())
+            .filter(|&k| self.registered[k].is_none())
+            .map(|k| GLOBAL[k])
+            .collect();
+        if failed.is_empty() {
+            "다른 프로그램을 쓰는 중에도 눌러서 열 수 있어요".into()
+        } else {
+            format!(
+                "{}: 다른 곳에서 이미 쓰는 키라 동작하지 않아요. 다른 키로 바꿔 주세요",
+                failed.join(", ")
+            )
+        }
     }
 
     /// Gives `c` to global shortcut `k`, registered at once. When Windows
@@ -111,14 +149,7 @@ impl App {
         if k == CLIPBOY {
             self.clipboard.set_clipboy_key(Some(c.clone()));
         }
-        let failed: Vec<&str> = (0..GLOBAL.len())
-            .filter(|&k| k != CLIPBOY || self.clipboard.clipboy_enabled())
-            .filter(|&k| self.registered[k].is_none())
-            .map(|k| GLOBAL[k])
-            .collect();
-        if self.hotkeys.is_some() && failed.is_empty() {
-            self.hotkey_status = "전역 단축키 사용 중 · 앱 실행 중에 동작".into();
-        }
+        self.hotkey_status = self.hotkeys_said();
         Ok(())
     }
 
@@ -183,7 +214,11 @@ impl App {
                     ui.label(RichText::new(slot.name()).color(tone.ink));
                 },
             );
-            let text = if waiting {
+            let starting = (self.shortcut_edit.recorder.as_ref())
+                .is_some_and(|r| r.state() == Recording::Starting);
+            let text = if waiting && starting {
+                "준비 중…".to_owned()
+            } else if waiting {
                 "새 단축키를 누르세요…".to_owned()
             } else {
                 self.slot_combo(slot)
@@ -217,7 +252,7 @@ impl App {
                 }
             }
             if slot == Slot::Global(CLIPBOY) && !self.clipboard.clipboy_enabled() {
-                crate::ui::hint(ui, "꺼져 있음 · 클립보드 히스토리에서 켜요");
+                crate::ui::hint(ui, "꺼져 있어요 · 클립보드 화면에서 켜요");
             }
         });
         if let Some((s, text, refused)) = &self.shortcut_edit.note {
@@ -241,6 +276,14 @@ impl App {
             .and_then(Recorder::take)
         {
             self.shortcut_recorded(got);
+        }
+        let recording = self.shortcut_edit.recorder.as_ref().map(Recorder::state);
+        if let (Some(slot), Some(Recording::Failed)) = (self.shortcut_edit.slot, recording) {
+            self.shortcut_edit.stop();
+            self.shortcut_edit.note = Some((slot, "지금은 키 입력을 받을 수 없어요.".into(), true));
+        } else if recording == Some(Recording::Starting) {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(1));
         }
         use crate::settings::group;
         use crate::ui::hint;
@@ -344,6 +387,12 @@ mod tests {
         a.shortcut_edit.slot = Some(Slot::App(Action::Project));
         a.shortcut_recorded(Recorded::Combo(Combo::parse("Ctrl+Alt+C").unwrap()));
         assert!(a.shortcut_edit.note.clone().unwrap().1.contains("캘린더"));
+        // Combinations the windows take for copying never arrive as keys.
+        for keys in ["Ctrl+Shift+V", "Ctrl+Alt+X", "Ctrl+Insert"] {
+            a.shortcut_recorded(Recorded::Combo(Combo::parse(keys).unwrap()));
+            let note = a.shortcut_edit.note.clone().unwrap().1;
+            assert!(note.contains("복사"), "{keys}: {note}");
+        }
         a.shortcut_edit.stop();
     }
 

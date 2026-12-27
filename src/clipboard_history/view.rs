@@ -1,15 +1,16 @@
-//! The "클립보드 히스토리" page: status, search and filter, a virtualized list
-//! (click = copy back to the clipboard), a detail pane and the settings.
+//! The "클립보드" page: search, filter and the state of the recording on one
+//! line, a virtualized list (a click shows an item, 복사 or a double click
+//! puts it back on the clipboard), a detail pane and the settings.
 use super::{ClipboardHistory, Cmd, Confirm, Detail, ItemMeta, Settings};
 use crate::icons::Icon;
 use crate::ui;
-use chrono::{Local, NaiveDate, TimeZone};
+use chrono::{Local, TimeZone};
 use eframe::egui::{
     self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
 };
 
-const ROW_H: f32 = 68.0;
-const ROW_GAP: f32 = 7.0;
+pub(super) const ROW_H: f32 = 60.0;
+pub(super) const ROW_GAP: f32 = 6.0;
 const FILTERS: [&str; 5] = ["전체", "텍스트", "링크", "표", "이미지"];
 
 fn kind_label(kind: &str) -> (&'static str, Color32) {
@@ -43,8 +44,7 @@ fn megabytes(bytes: i64) -> String {
 enum Act {
     Restore(i64),
     Delete(i64),
-    Select(usize),
-    Comment(i64, String),
+    Select(i64),
     Pin(i64, bool),
 }
 
@@ -52,7 +52,7 @@ impl ClipboardHistory {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let now = ui.input(|i| i.time);
         if self.live.is_none() {
-            ui::empty_state(ui, Icon::Menu, "클립보드 히스토리를 사용할 수 없습니다", "");
+            ui::empty_state(ui, Icon::Menu, "클립보드 기록을 쓸 수 없어요", "");
             return;
         }
         if self.needs_refresh {
@@ -95,20 +95,12 @@ impl ClipboardHistory {
         self.list(ui, &mut acts);
         for a in acts {
             match a {
-                Act::Select(i) => {
-                    self.sel = Some(i);
-                    if let Some(id) = self.items.get(i).map(|m| m.id) {
-                        self.open_detail(id);
-                    }
+                Act::Select(id) => {
+                    self.sel = Some(id);
+                    self.open_detail(id);
                 }
                 Act::Restore(id) => self.restore(id, now),
                 // The list reloads in its new order once the worker saved it.
-                Act::Comment(id, text) => {
-                    if let Some(m) = self.items.iter_mut().find(|m| m.id == id) {
-                        m.comment = text.clone();
-                    }
-                    self.send(Cmd::Comment(id, text));
-                }
                 Act::Pin(id, on) => {
                     if let Some(m) = self.items.iter_mut().find(|m| m.id == id) {
                         m.pinned = on;
@@ -117,6 +109,7 @@ impl ClipboardHistory {
                 }
                 Act::Delete(id) => {
                     self.send(Cmd::Delete(id));
+                    self.comment_drafts.remove(&id);
                     self.items.retain(|m| m.id != id);
                     self.textures.remove(&id);
                     if self.detail.as_ref().is_some_and(|d| d.id == id) {
@@ -151,117 +144,82 @@ impl ClipboardHistory {
     }
 
     fn header(&mut self, ui: &mut egui::Ui, now: f64) {
-        let s = self.settings.clone();
-        if !s.enabled {
-            ui::card(ui, |ui| {
-                ui.label(RichText::new("클립보드 히스토리").size(15.0).strong());
-                ui.add_space(4.0);
-                ui.label(
-                    "메모장이 켜져 있는 동안 다른 프로그램에서 복사한 텍스트·링크·표·이미지를 \
-                     이 PC에 저장하고, 항목을 한 번 클릭하면 다시 클립보드로 되돌립니다.",
-                );
-                ui.add_space(4.0);
-                ui::hint(
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let gear =
+                crate::icons::toggle_icon(ui, Icon::Settings, "설정·지우기", self.settings_open);
+            if gear.clicked() {
+                self.settings_open = !self.settings_open;
+            }
+            self.state_chip(ui);
+            let left = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
+            ui.with_layout(left, |ui| {
+                let r = ui::search_field(
                     ui,
-                    "비밀번호 같은 민감한 내용도 저장될 수 있고 저장 파일은 암호화되지 않습니다. \
-                     인터넷으로 전송하지 않으며, 언제든 일시 중지하거나 전체 삭제할 수 있습니다.",
+                    &mut self.search,
+                    "clipboard_record_search",
+                    "기록 검색",
+                    200.,
                 );
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui::primary(ui, "수집 시작").clicked() {
-                        self.set_state(true, false);
-                    }
-                    self.clipboy_switch(ui);
-                });
-            });
-            ui.add_space(6.0);
-        } else {
-            ui::card(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let (text, fill, ink) = match (s.paused, ui.visuals().dark_mode) {
-                        (true, true) => (
-                            "● 일시 중지",
-                            Color32::from_rgb(79, 63, 36),
-                            Color32::from_rgb(244, 205, 126),
-                        ),
-                        (true, false) => (
-                            "● 일시 중지",
-                            Color32::from_rgb(250, 236, 200),
-                            Color32::from_rgb(140, 100, 20),
-                        ),
-                        (false, true) => (
-                            "● 수집 중",
-                            Color32::from_rgb(35, 69, 51),
-                            Color32::from_rgb(148, 222, 174),
-                        ),
-                        (false, false) => (
-                            "● 수집 중",
-                            Color32::from_rgb(214, 238, 222),
-                            Color32::from_rgb(30, 100, 60),
-                        ),
-                    };
-                    ui::chip(ui, text, fill, ink);
-                    if ui
-                        .button(if s.paused {
-                            "다시 시작"
-                        } else {
-                            "일시 중지"
-                        })
-                        .clicked()
-                    {
-                        self.set_state(true, !s.paused);
-                    }
-                    if ui.button("수집 끄기").clicked() {
-                        self.set_state(false, false);
-                    }
-                    self.clipboy_switch(ui);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if crate::icons::toggle_icon(
-                            ui,
-                            Icon::Settings,
-                            "설정·삭제",
-                            self.settings_open,
-                        )
-                        .clicked()
-                        {
-                            self.settings_open = !self.settings_open;
-                        }
-                        ui::hint(
-                            ui,
-                            format!("{}건 · {}", self.stats.0, megabytes(self.stats.1)),
-                        );
-                    });
-                });
-                ui.add_space(3.0);
-                ui::hint(ui, "민감한 정보를 복사하기 전에는 ‘일시 중지’를 누르세요");
-            });
-        }
-        if self.settings_open {
-            ui.add_space(6.0);
-            self.settings_card(ui);
-        }
-        ui.add_space(10.0);
-        ui.horizontal_wrapped(|ui| {
-            let r = ui::search_field(
-                ui,
-                &mut self.search,
-                "clipboard_record_search",
-                "기록 검색",
-                200.,
-            );
-            if r.changed() {
-                self.search_edited = now;
-            }
-            self.search_focused = r.has_focus();
-            for (i, name) in FILTERS.iter().enumerate() {
-                if ui::pill(ui, self.filter == i, name).clicked() && self.filter != i {
-                    self.filter = i;
-                    self.needs_refresh = true;
+                if r.changed() {
+                    self.search_edited = now;
                 }
-            }
+                self.search_focused = r.has_focus();
+                for (i, name) in FILTERS.iter().enumerate() {
+                    if ui::pill(ui, self.filter == i, name).clicked() && self.filter != i {
+                        self.filter = i;
+                        self.needs_refresh = true;
+                    }
+                }
+            });
         });
+        ui.add_space(4.0);
         ui::divider(ui);
         ui.add_space(4.0);
+        if self.settings_open {
+            self.settings_card(ui);
+        }
+    }
+
+    /// Whether copies are recorded now; a click pauses or goes on.
+    fn state_chip(&mut self, ui: &mut egui::Ui) {
+        let s = &self.settings;
+        let dark = ui.visuals().dark_mode;
+        let (text, tip, light_fill, light_ink, dark_fill, dark_ink) = if !s.enabled {
+            let c = ui::t(ui);
+            let tip = "클릭하면 복사한 내용을 기록하기 시작해요";
+            ("○ 꺼짐", tip, c.field, c.muted, c.field, c.muted)
+        } else if s.paused {
+            (
+                "● 멈춤",
+                "클릭하면 다시 기록해요",
+                Color32::from_rgb(250, 236, 200),
+                Color32::from_rgb(140, 100, 20),
+                Color32::from_rgb(79, 63, 36),
+                Color32::from_rgb(244, 205, 126),
+            )
+        } else {
+            (
+                "● 기록 중",
+                "클릭하면 잠시 멈춰요\n비밀번호를 복사하기 전에 눌러 두세요",
+                Color32::from_rgb(214, 238, 222),
+                Color32::from_rgb(30, 100, 60),
+                Color32::from_rgb(35, 69, 51),
+                Color32::from_rgb(148, 222, 174),
+            )
+        };
+        let (fill, ink) = if dark {
+            (dark_fill, dark_ink)
+        } else {
+            (light_fill, light_ink)
+        };
+        let r = ui::chip(ui, text, fill, ink)
+            .interact(Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tip);
+        if r.clicked() {
+            let pause = self.settings.enabled && !self.settings.paused;
+            self.set_state(true, pause);
+        }
     }
 
     pub(super) fn set_state(&mut self, enabled: bool, paused: bool) {
@@ -272,108 +230,155 @@ impl ClipboardHistory {
     }
 
     fn settings_card(&mut self, ui: &mut egui::Ui) {
-        let before = self.settings.clone();
-        ui::card(ui, |ui| {
-            let s = &mut self.settings;
-            ui.checkbox(&mut s.ignore_own_copy, "메모장 복사 수집 안 하기")
-                .on_hover_text("OhMemoJang에서 복사한 내용은 수집하지 않습니다");
-            ui.label(RichText::new("정리 기준 (체크한 기준만 적용)").strong());
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut s.count_limit, "개수로 제한");
-                ui.add_enabled_ui(s.count_limit, |ui| {
-                    egui::ComboBox::from_id_salt("cb_max")
-                        .selected_text(format!("최근 {}개", s.max_items))
-                        .show_ui(ui, |ui| {
-                            for n in Settings::ITEM_CHOICES {
-                                ui.selectable_value(&mut s.max_items, n, format!("최근 {n}개"));
-                            }
-                        });
-                });
-            });
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut s.period_limit, "기간으로 제한");
-                ui.add_enabled_ui(s.period_limit, |ui| {
-                    egui::ComboBox::from_id_salt("cb_days")
-                        .selected_text(format!("{}일 보관", s.retention_days))
-                        .show_ui(ui, |ui| {
-                            for n in Settings::DAY_CHOICES {
-                                ui.selectable_value(
-                                    &mut s.retention_days,
-                                    n,
-                                    format!("{n}일 보관"),
-                                );
-                            }
-                        });
-                });
-            });
-            ui::hint(ui, "매일 낮 12시에 자동 정리합니다. 앱이 꺼져 있었다면 다음 실행 때 정리합니다. 개수·용량 제한은 복사 시에도 적용됩니다.");
-            ui::hint(ui, "용량은 합계 256 MB까지이며 오래된 항목부터 지웁니다");
-            ui.add_space(4.0);
+        crate::settings::group(ui, "", |ui| {
+            let mut on = self.settings.enabled;
+            let explain = "다른 프로그램에서 복사한 글·링크·표·그림을 이 PC에만 모아 둬요. \
+                비밀번호도 기록될 수 있고, 파일은 암호화하지 않아요";
+            if ui::toggle_row(ui, &mut on, "복사한 내용 기록하기", explain).changed() {
+                self.set_state(on, false);
+            }
+            self.clipboy_switch(ui);
+            let mut own = !self.settings.ignore_own_copy;
+            if ui::toggle_row(ui, &mut own, "OhMemoJang에서 복사한 것도 기록", "").changed()
+            {
+                self.settings.ignore_own_copy = !own;
+                self.own_copy_changed();
+            }
             ui::divider(ui);
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.date_input)
-                        .hint_text("YYYY-MM-DD")
-                        .desired_width(100.0),
-                );
-                if ui.button("이 날짜 이전 삭제").clicked() {
-                    if let Ok(d) = NaiveDate::parse_from_str(self.date_input.trim(), "%Y-%m-%d") {
-                        let local = d
-                            .and_hms_opt(0, 0, 0)
-                            .and_then(|t| Local.from_local_datetime(&t).earliest());
-                        if let Some(t) = local {
-                            self.confirm = Some(Confirm::Before(
-                                t.timestamp_millis(),
-                                format!(
-                                    "{} (현지 시간) 이전에 복사한 기록",
-                                    t.format("%Y-%m-%d %H:%M")
-                                ),
-                            ));
+            let mut rules = self.wanted.clone().unwrap_or(self.settings.clone());
+            let before = rules.clone();
+            ui::setting(
+                ui,
+                "보관 개수",
+                "고정한 것은 세지 않아요",
+                |ui| {
+                    let count = |n: Option<usize>| match n {
+                        Some(n) => format!("최근 {n}개"),
+                        None => "제한 없음".to_owned(),
+                    };
+                    let now = rules.count_limit.then_some(rules.max_items);
+                    let choices =
+                        std::iter::once(None).chain(Settings::ITEM_CHOICES.into_iter().map(Some));
+                    egui::ComboBox::from_id_salt("cb_max")
+                        .selected_text(count(now))
+                        .show_ui(ui, |ui| {
+                            for n in choices {
+                                if ui.selectable_label(now == n, count(n)).clicked() {
+                                    rules.count_limit = n.is_some();
+                                    rules.max_items = n.unwrap_or(rules.max_items);
+                                }
+                            }
+                        });
+                },
+            );
+            let explain = "지난 기록은 매일 낮 12시에 지워요. 고정한 것은 남아요.\n\
+                모두 합쳐 256MB가 넘으면 오래된 그림부터 지워요";
+            ui::setting(ui, "보관 기간", explain, |ui| {
+                let days = |n: Option<u32>| match n {
+                    Some(n) => format!("{n}일"),
+                    None => "제한 없음".to_owned(),
+                };
+                let now = rules.period_limit.then_some(rules.retention_days);
+                let choices =
+                    std::iter::once(None).chain(Settings::DAY_CHOICES.into_iter().map(Some));
+                egui::ComboBox::from_id_salt("cb_days")
+                    .selected_text(days(now))
+                    .show_ui(ui, |ui| {
+                        for n in choices {
+                            if ui.selectable_label(now == n, days(n)).clicked() {
+                                rules.period_limit = n.is_some();
+                                rules.retention_days = n.unwrap_or(rules.retention_days);
+                            }
                         }
-                    } else {
-                        self.notice = "날짜는 YYYY-MM-DD 형식으로 입력하세요".into();
-                    }
-                }
-                if ui.button("전체 삭제").clicked() {
-                    self.confirm = Some(Confirm::All);
-                }
+                    });
             });
-            let c = &self.live.as_ref().map(|l| &l.shared.counters);
-            if let Some(c) = c {
-                use std::sync::atomic::Ordering::Relaxed;
-                ui::hint(
-                    ui,
-                    format!(
-                        "건너뜀: 잠금 {} · 크기 초과 {} · 미지원 {} · 대기 초과 {} · 저장 오류 {}",
-                        c.missed_locked.load(Relaxed),
-                        c.oversize.load(Relaxed),
-                        c.unsupported.load(Relaxed),
-                        c.dropped_backlog.load(Relaxed),
-                        c.store_errors.load(Relaxed),
-                    ),
-                );
+            if rules != before {
+                self.want_rules(rules);
+            }
+            ui::setting(ui, "지우기", "", |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("전체").clicked() {
+                        self.confirm = Some(Confirm::All);
+                    }
+                    self.delete_before(ui);
+                });
+            });
+            self.counts(ui);
+        });
+    }
+
+    /// Everything copied before a day that is picked in a small calendar.
+    fn delete_before(&mut self, ui: &mut egui::Ui) {
+        use chrono::Datelike;
+        let today = Local::now().date_naive();
+        let mut day = self.before.unwrap_or(today);
+        let mut month = self
+            .before_month
+            .unwrap_or(today)
+            .with_day(1)
+            .unwrap_or(today);
+        ui.menu_button("날짜 이전…", |ui| {
+            ui.set_width(250.);
+            ui::month_grid(ui, &mut month, &mut day);
+            let label = format!("{} 이전 지우기", day.format("%-m월 %-d일"));
+            if ui::primary(ui, &label).clicked() {
+                if let Some(t) = (day.and_hms_opt(0, 0, 0))
+                    .and_then(|t| Local.from_local_datetime(&t).earliest())
+                {
+                    self.confirm = Some(Confirm::Before(
+                        t.timestamp_millis(),
+                        t.format("%Y년 %-m월 %-d일").to_string(),
+                    ));
+                }
+                ui.close_menu();
             }
         });
-        if self.settings != before {
-            self.policy_changed();
+        self.before = Some(day);
+        self.before_month = Some(month);
+    }
+
+    /// How much is stored, and what could not be.
+    fn counts(&self, ui: &mut egui::Ui) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut text = format!("{}건 · {}", self.stats.0, megabytes(self.stats.1));
+        if let Some(l) = &self.live {
+            let c = &l.shared.counters;
+            let missed = [
+                ("다른 프로그램이 쓰는 중", &c.missed_locked),
+                ("너무 큼", &c.oversize),
+                ("모르는 형식", &c.unsupported),
+                ("너무 빠름", &c.dropped_backlog),
+                ("저장 오류", &c.store_errors),
+            ];
+            let missed: Vec<String> = missed
+                .into_iter()
+                .map(|(why, n)| (why, n.load(Relaxed)))
+                .filter(|(_, n)| *n > 0)
+                .map(|(why, n)| format!("{why} {n}"))
+                .collect();
+            if !missed.is_empty() {
+                text.push_str(&format!(" · 기록하지 못함: {}", missed.join(", ")));
+            }
         }
+        ui::hint(ui, text);
     }
 
     fn confirm_bar(&mut self, ui: &mut egui::Ui) {
         let Some(c) = self.confirm.clone() else {
             return;
         };
-        let text = match &c {
-            Confirm::All => "저장된 클립보드 기록 전체를 삭제합니다.".to_owned(),
-            Confirm::Before(_, label) => format!("{label}을 삭제합니다."),
+        let (text, yes) = match &c {
+            Confirm::All => ("기록을 모두 지울까요?".to_owned(), "지우기"),
+            Confirm::Before(_, day) => (format!("{day} 이전 기록을 지울까요?"), "지우기"),
+            Confirm::Limit(n) => (
+                format!("이렇게 바꾸면 지난 기록 {n}개가 지금 지워져요."),
+                "지우고 바꾸기",
+            ),
         };
-        ui::card(ui, |ui| {
+        crate::settings::group(ui, "", |ui| {
             ui.label(RichText::new(text).strong());
-            ui::hint(
-                ui,
-                "되돌릴 수 없습니다. 지금 클립보드와 Windows 클립보드 기록(Win+V)에는 영향이 없습니다.",
-            );
-            let (yes, no) = ui::dialog_buttons(ui, "삭제", "취소");
+            ui::hint(ui, "되돌릴 수 없어요. 지금 클립보드에 있는 것은 그대로예요");
+            let (yes, no) = ui::dialog_buttons(ui, yes, "취소");
             if yes {
                 match c {
                     Confirm::All => {
@@ -383,14 +388,22 @@ impl ClipboardHistory {
                         self.send(Cmd::DeleteAll { watermark });
                     }
                     Confirm::Before(ms, _) => self.send(Cmd::DeleteBefore(ms)),
+                    Confirm::Limit(_) => {
+                        if let Some(rules) = &self.wanted {
+                            self.send(Cmd::Policy {
+                                policy: rules.policy(),
+                                sure: true,
+                            });
+                        }
+                    }
                 }
                 self.detail = None;
                 self.confirm = None;
             } else if no {
+                self.wanted = None;
                 self.confirm = None;
             }
         });
-        ui.add_space(4.0);
     }
 
     fn detail_panel(&mut self, ui: &mut egui::Ui) {
@@ -436,7 +449,7 @@ impl ClipboardHistory {
                         if shown < *total_rows || rows.iter().any(|r| r.len() < *total_cols) {
                             ui::hint(
                                 ui,
-                                format!("표 {total_rows}×{total_cols} 중 앞부분만 표시합니다 (복사는 전체)"),
+                                format!("{total_rows}×{total_cols} 표의 앞부분이에요. 복사하면 전체가 복사돼요"),
                             );
                         }
                     } else if let Some((id, tex)) = &self.full {
@@ -465,21 +478,29 @@ impl ClipboardHistory {
         if self.items.is_empty() {
             if !self.loading {
                 let searching = !self.search.trim().is_empty() || self.filter != 0;
-                ui::empty_state(
-                    ui,
-                    Icon::Menu,
-                    if searching {
-                        "조건에 맞는 기록이 없습니다"
-                    } else {
-                        "아직 기록이 없습니다"
-                    },
-                    if self.settings.collecting() || searching {
-                        ""
-                    } else {
-                        "수집을 시작하면 이후 복사한 내용이 여기에 쌓입니다"
-                    },
-                );
+                let (title, hint) = if searching {
+                    ("찾는 기록이 없어요", "")
+                } else if self.settings.collecting() {
+                    (
+                        "아직 기록이 없어요",
+                        "다른 프로그램에서 복사하면 여기에 모여요",
+                    )
+                } else {
+                    (
+                        "다른 프로그램에서 복사한 것을 여기 모아 둘 수 있어요",
+                        "이 PC에만 저장하고, 비밀번호도 기록될 수 있어요",
+                    )
+                };
+                ui::empty_state(ui, Icon::Copy, title, hint);
+                if !searching && !self.settings.collecting() {
+                    ui.vertical_centered(|ui| {
+                        if ui::primary(ui, "기록 시작").clicked() {
+                            self.set_state(true, false);
+                        }
+                    });
+                }
             }
+            self.keep_comments(None);
             return;
         }
         // Arrow keys and Enter, unless the search box is being typed in.
@@ -493,15 +514,19 @@ impl ClipboardHistory {
                 )
             });
             let last = self.items.len() - 1;
-            let next = match (down, up, self.sel) {
+            let at = self
+                .sel
+                .and_then(|id| self.items.iter().position(|m| m.id == id));
+            let next = match (down, up, at) {
                 (true, _, None) => Some(0),
                 (true, _, Some(s)) => Some((s + 1).min(last)),
                 (_, true, Some(s)) => Some(s.saturating_sub(1)),
                 _ => None,
             };
             if let Some(n) = next {
-                self.sel = Some(n);
-                acts.push(Act::Select(n));
+                let id = self.items[n].id;
+                self.sel = Some(id);
+                acts.push(Act::Select(id));
                 let (off, view) = self.scroll;
                 let top = n as f32 * (ROW_H + ROW_GAP);
                 if top < off {
@@ -510,10 +535,8 @@ impl ClipboardHistory {
                     self.scroll_to = Some((top + ROW_H - view).max(0.0));
                 }
             }
-            if enter {
-                if let Some(m) = self.sel.and_then(|s| self.items.get(s)) {
-                    acts.push(Act::Restore(m.id));
-                }
+            if let Some(id) = self.sel.filter(|_| enter && at.is_some()) {
+                acts.push(Act::Restore(id));
             }
         }
         let mut area = egui::ScrollArea::vertical()
@@ -533,9 +556,8 @@ impl ClipboardHistory {
                 let m = &self.items[i];
                 row(
                     ui,
-                    i,
                     m,
-                    self.sel == Some(i),
+                    self.sel == Some(m.id),
                     self.textures.get(&m.id),
                     &mut self.comment_drafts,
                     acts,
@@ -549,6 +571,8 @@ impl ClipboardHistory {
             }
         });
         self.scroll = (out.state.offset.y, out.inner_rect.height());
+        let focused = ui.memory(|m| m.focused());
+        self.keep_comments(focused);
         for id in thumbs {
             self.thumb_asked.insert(id);
             self.send(Cmd::Thumb(id));
@@ -561,20 +585,21 @@ impl ClipboardHistory {
 
 fn row(
     ui: &mut egui::Ui,
-    i: usize,
     m: &ItemMeta,
     selected: bool,
     tex: Option<&egui::TextureHandle>,
-    drafts: &mut std::collections::HashMap<i64, String>,
+    drafts: &mut std::collections::HashMap<i64, (String, egui::Id)>,
     acts: &mut Vec<Act>,
 ) {
     let c = ui::t(ui);
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
+    // What lies on the row must not move the place of the next one.
+    let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(rect));
     let painter = ui.painter_at(rect);
     let fill = if selected {
         c.accent_soft
-    } else if resp.hovered() {
+    } else if ui.rect_contains_pointer(rect) {
         c.hover
     } else {
         if ui::variant(ui) == 2 {
@@ -662,21 +687,34 @@ fn row(
         }
     }
     let text_left = left.right() + 24.;
-    // Right side, in order: comment, pin, 복사, 삭제.
-    let buttons_w = 92.0;
+    // Right side, in order: comment, pin, 복사, 삭제. Shown while the pointer is
+    // on the row, so a resting list shows only what was copied.
+    let edit_id = ui.id().with(("clip_comment", m.id));
+    let writing = drafts.contains_key(&m.id) || ui.memory(|mem| mem.has_focus(edit_id));
+    let active = selected || writing || ui.rect_contains_pointer(rect);
+    let comment_shown = active || !m.comment.is_empty();
+    let pin_shown = active || m.pinned;
+    let buttons_w = if active { 92.0 } else { 10.0 };
     let comment_w = (rect.width() * 0.22).clamp(110.0, 200.0);
     let pin_w = 30.0;
+    // The place of the comment and the pin is the same with and without the
+    // buttons, or a comment would jump under the pointer.
     let extra_w = comment_w + pin_w + 12.0;
+    let right_edge = rect.right() - 92.0 - extra_w;
+    let text_right = if comment_shown {
+        right_edge
+    } else if pin_shown {
+        rect.right() - 92.0 - pin_w
+    } else {
+        rect.right() - buttons_w
+    };
     let clip = Rect::from_min_max(
         Pos2::new(text_left, rect.top()),
-        Pos2::new(
-            (rect.right() - buttons_w - extra_w).max(text_left + 20.0),
-            rect.bottom(),
-        ),
+        Pos2::new(text_right.max(text_left + 20.0), rect.bottom()),
     );
     let tp = painter.with_clip_rect(clip);
     tp.text(
-        Pos2::new(text_left, rect.top() + 15.0),
+        Pos2::new(text_left, rect.top() + 11.0),
         Align2::LEFT_TOP,
         &m.summary,
         FontId::proportional(14.0),
@@ -691,77 +729,81 @@ fn row(
         sub.push_str(" · 일부 형식만 저장됨");
     }
     tp.text(
-        Pos2::new(text_left, rect.top() + 38.0),
+        Pos2::new(text_left, rect.top() + 34.0),
         Align2::LEFT_TOP,
         sub,
         FontId::proportional(11.5),
         c.muted,
     );
-    // Comment: a small text box, saved when the typing ends.
+    // Comment: a small text box, stored when the typing ends (`keep_comments`).
     let comment_rect = Rect::from_min_size(
-        Pos2::new(
-            rect.right() - buttons_w - extra_w + 4.0,
-            rect.center().y - 13.0,
-        ),
+        Pos2::new(right_edge + 4.0, rect.center().y - 13.0),
         Vec2::new(comment_w, 26.0),
     );
-    let edit_id = ui.id().with(("clip_comment", m.id));
-    let mut text = drafts
-        .get(&m.id)
-        .cloned()
-        .unwrap_or_else(|| m.comment.clone());
-    let edit = ui.put(
-        comment_rect,
-        egui::TextEdit::singleline(&mut text)
-            .id(edit_id)
-            .hint_text("코멘트")
-            .font(FontId::proportional(12.5))
-            .margin(egui::Margin::symmetric(6, 4)),
-    );
-    if edit.has_focus() || edit.changed() {
-        drafts.insert(m.id, text.clone());
-    }
-    if edit.lost_focus() {
-        drafts.remove(&m.id);
-        if text.trim() != m.comment.trim() {
-            acts.push(Act::Comment(m.id, text.trim().to_owned()));
+    let mut hit_button = false;
+    if comment_shown {
+        let mut text = match drafts.get(&m.id) {
+            Some((text, _)) => text.clone(),
+            None => m.comment.clone(),
+        };
+        let edit = ui.put(
+            comment_rect,
+            egui::TextEdit::singleline(&mut text)
+                .id(edit_id)
+                .hint_text("코멘트")
+                .font(FontId::proportional(12.5))
+                .margin(egui::Margin::symmetric(6, 4)),
+        );
+        if edit.has_focus() || edit.changed() {
+            drafts.insert(m.id, (text, edit_id));
         }
+        hit_button |= edit.hovered();
     }
     // Pin: keeps the item at the top (and out of automatic cleanup).
-    let pin_rect = Rect::from_center_size(
-        Pos2::new(comment_rect.right() + 6.0 + pin_w / 2.0, rect.center().y),
-        Vec2::splat(26.0),
-    );
-    let pin = ui
-        .interact(pin_rect, ui.id().with(("clip_pin", m.id)), Sense::click())
-        .on_hover_text(if m.pinned {
-            "고정 해제"
-        } else {
-            "맨 위에 고정 · 자동 정리에서 빠져요"
-        });
-    let mut hit_button = edit.hovered() || pin.hovered();
-    if pin.hovered() {
-        painter.rect_filled(pin_rect, 6.0, c.pressed);
+    if pin_shown {
+        let pin_rect = Rect::from_center_size(
+            Pos2::new(comment_rect.right() + 6.0 + pin_w / 2.0, rect.center().y),
+            Vec2::splat(26.0),
+        );
+        let pin = ui
+            .interact(pin_rect, ui.id().with(("clip_pin", m.id)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(if m.pinned {
+                "고정 풀기"
+            } else {
+                "맨 위에 고정하고 지우지 않기"
+            });
+        if pin.hovered() {
+            painter.rect_filled(pin_rect, 6.0, c.pressed);
+            hit_button = true;
+        }
+        crate::icons::paint_icon(
+            &painter,
+            pin_rect.shrink(5.0),
+            Icon::Pin,
+            if m.pinned { ui::accent(ui) } else { c.faint },
+        );
+        if pin.clicked() {
+            acts.push(Act::Pin(m.id, !m.pinned));
+        }
     }
-    crate::icons::paint_icon(
-        &painter,
-        pin_rect.shrink(5.0),
-        Icon::Pin,
-        if m.pinned { ui::accent(ui) } else { c.faint },
-    );
-    if pin.clicked() {
-        acts.push(Act::Pin(m.id, !m.pinned));
-    }
-    // right buttons: copy, delete
-    for (n, (name, is_delete)) in [("복사", false), ("삭제", true)].into_iter().enumerate() {
+    // Buttons at the right end: copy, delete.
+    let buttons: &[(&str, bool)] = if active {
+        &[("복사", false), ("삭제", true)]
+    } else {
+        &[]
+    };
+    for (n, (name, is_delete)) in buttons.iter().enumerate() {
         let r = Rect::from_min_size(
             Pos2::new(
-                rect.right() - buttons_w + n as f32 * 44.0,
-                rect.center().y - 12.0,
+                rect.right() - 92.0 + n as f32 * 44.0,
+                rect.center().y - 13.0,
             ),
-            Vec2::new(40.0, 24.0),
+            Vec2::new(40.0, 26.0),
         );
-        let b = ui.interact(r, ui.id().with(("clip_btn", m.id, n)), Sense::click());
+        let b = ui
+            .interact(r, ui.id().with(("clip_btn", m.id, n)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
         if b.hovered() {
             painter.rect_filled(r, 6.0, c.pressed);
             hit_button = true;
@@ -769,25 +811,28 @@ fn row(
         painter.text(
             r.center(),
             Align2::CENTER_CENTER,
-            name,
+            *name,
             FontId::proportional(12.0),
-            if is_delete {
-                Color32::from_rgb(190, 70, 60)
+            if *is_delete {
+                Color32::from_rgb(200, 80, 68)
             } else {
-                c.muted
+                c.ink
             },
         );
         if b.clicked() {
-            acts.push(if is_delete {
+            acts.push(if *is_delete {
                 Act::Delete(m.id)
             } else {
                 Act::Restore(m.id)
             });
         }
     }
-    if resp.clicked() && !hit_button {
-        acts.push(Act::Select(i));
+    if resp.double_clicked() && !hit_button {
+        acts.push(Act::Restore(m.id));
+        return;
     }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(format!("저장된 형식: {}", m.formats));
+    if resp.clicked() && !hit_button {
+        acts.push(Act::Select(m.id));
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand);
 }

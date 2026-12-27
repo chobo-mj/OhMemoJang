@@ -190,7 +190,7 @@ impl App {
         let Some(p) = &mut self.saving.problem else {
             return;
         };
-        let mut dir = p.dir.clone();
+        let dir = p.dir.clone();
         let result = match choice {
             Choice::Again => self.load(&dir, false),
             Choice::Anyway => self.load(&dir, true),
@@ -206,29 +206,8 @@ impl App {
                     Err(e) => Err(Trouble::Unreadable(e)),
                 }
             }
-            Choice::Folder => {
-                let Some(picked) = rfd::FileDialog::new().pick_folder() else {
-                    return;
-                };
-                // Also the folder above it, as one sees it in the Explorer.
-                let has = |d: &Path| d.join(DB).exists() || d.join(FILE).exists();
-                let below = picked.join("data");
-                let Some(found) = [picked, below].into_iter().find(|d| has(d)) else {
-                    p.note =
-                        "그 폴더에는 메모가 없어요. data.db 파일이 있는 폴더를 골라 주세요.".into();
-                    return;
-                };
-                let before =
-                    std::mem::replace(&mut self.prefs.data_path, found.display().to_string());
-                let result = self.load(&found, false);
-                if result.is_ok() {
-                    self.prefs.save();
-                    dir = found;
-                } else {
-                    self.prefs.data_path = before;
-                }
-                result
-            }
+            // A window for it is opened by `problem_page`.
+            Choice::Folder => return,
         };
         match result {
             Ok(()) => {
@@ -243,6 +222,37 @@ impl App {
                     }
                     p.what = what;
                     p.dir = dir;
+                }
+            }
+        }
+    }
+
+    /// The user picked another folder while the own one cannot be used.
+    fn use_folder(&mut self, picked: PathBuf) {
+        let Some(p) = &mut self.saving.problem else {
+            return;
+        };
+        // Also the folder above it, as one sees it in the Explorer.
+        let has = |d: &Path| d.join(DB).exists() || d.join(FILE).exists();
+        let below = picked.join("data");
+        let Some(found) = [picked, below].into_iter().find(|d| has(d)) else {
+            p.note = "그 폴더에는 메모가 없어요. data.db 파일이 있는 폴더를 골라 주세요.".into();
+            return;
+        };
+        let before = std::mem::replace(&mut self.prefs.data_path, found.display().to_string());
+        match self.load(&found, false) {
+            Ok(()) => {
+                self.prefs.save();
+                self.saving.problem = None;
+                self.apply_shortcuts();
+            }
+            Err(what) => {
+                self.prefs.data_path = before;
+                if let Some(p) = &mut self.saving.problem {
+                    p.note = match &what {
+                        Trouble::InUse(who) => format!("그 폴더의 메모는 {who}에서 쓰고 있어요."),
+                        _ => "그 폴더의 메모는 열 수 없어요.".into(),
+                    };
                 }
             }
         }
@@ -351,8 +361,14 @@ impl App {
                 }
             });
         });
-        if let Some(choice) = chosen {
-            self.settle(choice);
+        match chosen {
+            Some(Choice::Folder) => {
+                let dialog = rfd::FileDialog::new();
+                let pick = crate::files::Pick::Folder;
+                self.ask_file(ui.ctx(), pick, dialog, |app, picked| app.use_folder(picked));
+            }
+            Some(choice) => self.settle(choice),
+            None => {}
         }
     }
 

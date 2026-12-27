@@ -42,7 +42,6 @@ impl Picker {
     }
 }
 pub struct Extra {
-    pub media: Vec<crate::media::Asset>,
     pub scene: egui::Rect,
     pub scene_initialized: bool,
     pub scene_size: Vec2,
@@ -80,7 +79,6 @@ pub struct Extra {
     pub completion_scope: Option<(usize, NaiveDate, bool)>,
     pub comment_occurrence: Option<NaiveDate>,
     pub edit_occurrence: Option<NaiveDate>,
-    pub missing_image: Option<usize>,
     pub journal_open: HashMap<(usize, Option<NaiveDate>), bool>,
     pub scope_owner: egui::ViewportId,
     pub journal_all: bool,
@@ -145,7 +143,6 @@ pub struct Extra {
 impl Default for Extra {
     fn default() -> Self {
         Self {
-            media: vec![],
             scene: egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(920., 500.)),
             scene_initialized: false,
             scene_size: Vec2::new(920., 500.),
@@ -182,7 +179,6 @@ impl Default for Extra {
             completion_scope: None,
             comment_occurrence: None,
             edit_occurrence: None,
-            missing_image: None,
             journal_open: HashMap::new(),
             scope_owner: main_viewport(),
             journal_all: false,
@@ -1172,7 +1168,6 @@ impl App {
         self.extra.search_options = open;
     }
     pub fn extra_windows(&mut self, ctx: &egui::Context) {
-        self.missing_image_dialog(ctx);
         self.project_window(ctx);
         self.search_window(ctx);
     }

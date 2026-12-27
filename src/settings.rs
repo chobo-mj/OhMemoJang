@@ -721,7 +721,7 @@ impl App {
                     };
                 }
                 if ui.button("백업에서 복원…").clicked() {
-                    self.restore_from_backup(&dir);
+                    self.restore_from_backup(ui.ctx(), &dir);
                 }
                 crate::ui::tip(
                     ui,

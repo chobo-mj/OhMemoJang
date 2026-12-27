@@ -41,9 +41,9 @@ mod imp {
         GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
-        PostMessageW, PostQuitMessage, RegisterClassW, SetTimer, TranslateMessage, HWND_MESSAGE,
-        MSG, WM_APP, WM_DESTROY, WM_TIMER, WNDCLASSW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+        IsHungAppWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, SetTimer,
+        TranslateMessage, HWND_MESSAGE, MSG, WM_APP, WM_DESTROY, WM_TIMER, WNDCLASSW,
     };
 
     const CF_UNICODETEXT: u32 = 13;
@@ -52,8 +52,15 @@ mod imp {
     const WM_CLIPBOARDUPDATE: u32 = 0x031D;
     const WM_WAKE: u32 = WM_APP + 1;
     const RETRY_TIMER: usize = 1;
-    /// Waits before each retry when another program holds the clipboard.
-    const RETRY_MS: [u32; 4] = [10, 25, 50, 100];
+    /// The clipboard is read once it has been quiet for this long. The program
+    /// that copied may still be writing, or be about to paste it itself:
+    /// reading at once made copies of Office programs fail.
+    const SETTLE_MS: u32 = 200;
+    /// Waits before each further try while the clipboard cannot be read; the
+    /// last one is repeated.
+    const RETRY_MS: [u32; 4] = [50, 150, 400, 1000];
+    /// About twelve seconds in all.
+    const TRIES: usize = 14;
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
@@ -66,6 +73,8 @@ mod imp {
         token: u32,
         exclude: u32,
         can_include: u32,
+        /// What only a spreadsheet offers.
+        sheets: [u32; 3],
     }
 
     struct State {
@@ -196,6 +205,7 @@ mod imp {
             token: reg("OhMemoJang.ClipboardHistory.Restore/v1"),
             exclude: reg("ExcludeClipboardContentFromMonitorProcessing"),
             can_include: reg("CanIncludeInClipboardHistory"),
+            sheets: [reg("XML Spreadsheet"), reg("Biff12"), reg("Biff8")],
         };
         if AddClipboardFormatListener(listener) == 0 {
             let _ = tx_ev.send(Event::Notice(
@@ -267,6 +277,8 @@ mod imp {
         Skip,
         /// The clipboard kept changing while it was read.
         Unstable,
+        /// Nothing but contents over the size limits.
+        TooLarge,
         Got(Vec<(&'static str, Vec<u8>)>, bool),
     }
 
@@ -305,48 +317,71 @@ mod imp {
             // A newer change replaces any retry in flight.
             KillTimer(self.listener, RETRY_TIMER);
             self.retry = 0;
-            if !self.shared.collecting.load(Relaxed) {
-                return;
+            if self.shared.collecting.load(Relaxed) {
+                SetTimer(self.listener, RETRY_TIMER, SETTLE_MS, None);
             }
-            self.capture();
+        }
+
+        /// The clipboard cannot be read now: once more in a moment. Other
+        /// programs (Remote Desktop, the history of Windows, security
+        /// software) react to the same copy and may hold it for a while.
+        unsafe fn later(&mut self) {
+            if self.retry < TRIES {
+                let ms = RETRY_MS[self.retry.min(RETRY_MS.len() - 1)];
+                SetTimer(self.listener, RETRY_TIMER, ms, None);
+                self.retry += 1;
+            } else {
+                self.retry = 0;
+                self.shared.counters.missed_locked.fetch_add(1, Relaxed);
+            }
         }
 
         unsafe fn capture(&mut self) {
-            // Never block the listener while a UI clipboard write is in progress.
-            // The write records its final sequence before releasing this lock.
-            let Ok(own_sequence) = crate::clipboard_copy::LAST_WRITE.try_lock() else {
-                SetTimer(self.listener, RETRY_TIMER, 10, None);
-                return;
+            // While this program writes to the clipboard the lock is taken; the
+            // write leaves its number there. The lock is let go again at once:
+            // reading may wait for another program, and a copy button of this
+            // one must never wait for that.
+            let own_sequence = match crate::clipboard_copy::LAST_WRITE.try_lock() {
+                Ok(number) => *number,
+                Err(std::sync::TryLockError::Poisoned(e)) => *e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    SetTimer(self.listener, RETRY_TIMER, 20, None);
+                    return;
+                }
             };
             let current = GetClipboardSequenceNumber();
             if current != 0 && (current == self.ignore_seq || current == self.last_seq) {
                 return;
             }
-            if current != 0 && current == *own_sequence && self.shared.ignore_own_copy.load(Relaxed)
+            if current != 0 && current == own_sequence && self.shared.ignore_own_copy.load(Relaxed)
             {
                 return;
             }
             let seq = self.shared.seq.fetch_add(1, Relaxed) + 1;
             let generation = self.shared.generation.load(Relaxed);
-            if OpenClipboard(self.listener) == 0 {
-                if self.retry < RETRY_MS.len() {
-                    SetTimer(self.listener, RETRY_TIMER, RETRY_MS[self.retry], None);
-                    self.retry += 1;
-                } else {
-                    self.retry = 0;
-                    self.shared.counters.missed_locked.fetch_add(1, Relaxed);
-                }
+            // A program that does not answer would hold this thread, and the
+            // clipboard with it, for as long as it hangs.
+            let owner = GetClipboardOwner();
+            let hangs = !owner.is_null() && IsHungAppWindow(owner) != 0;
+            if hangs || OpenClipboard(self.listener) == 0 {
+                self.later();
                 return;
             }
-            self.retry = 0;
             let result = self.read_open();
             CloseClipboard();
             match result {
-                Read::Skip => {}
-                Read::Unstable => {
-                    self.shared.counters.missed_locked.fetch_add(1, Relaxed);
+                Read::Skip => self.retry = 0,
+                Read::Unstable => self.later(),
+                Read::TooLarge => {
+                    self.retry = 0;
+                    let _ = self.tx_ev.send(Event::Notice(
+                        "방금 복사한 내용은 너무 커서 기록하지 않았어요. 붙여 넣기는 그대로 돼요"
+                            .into(),
+                    ));
+                    self.ctx.request_repaint();
                 }
                 Read::Got(formats, reduced) => {
+                    self.retry = 0;
                     self.last_seq = current;
                     let captured_ms = chrono::Utc::now().timestamp_millis();
                     push_pending(
@@ -394,10 +429,10 @@ mod imp {
                 let (formats, reduced) = self.read_formats();
                 let after = GetClipboardSequenceNumber();
                 if before == after || before == 0 {
-                    return if formats.is_empty() {
-                        Read::Skip
-                    } else {
-                        Read::Got(formats, reduced)
+                    return match (formats.is_empty(), reduced) {
+                        (true, true) => Read::TooLarge,
+                        (true, false) => Read::Skip,
+                        _ => Read::Got(formats, reduced),
                     };
                 }
             }
@@ -409,35 +444,48 @@ mod imp {
             let mut out: Vec<(&'static str, Vec<u8>)> = vec![];
             let mut reduced = false;
             let mut total = 0usize;
+            // True when the format is there but larger than what is kept.
             let mut take = |key: &'static str, cf: u32, out: &mut Vec<(&'static str, Vec<u8>)>| {
+                let bitmap = matches!(key, K_DIB | K_DIBV5);
                 match read_format(cf, limit_of(key)) {
-                    Ok(v) if total + v.len() <= MAX_ITEM_BYTES => {
+                    Ok(v) if bitmap || total + v.len() <= MAX_ITEM_BYTES => {
                         total += v.len();
                         out.push((key, v));
+                        false
                     }
                     Ok(_) | Err(Fail::Oversize) => {
                         c.oversize.fetch_add(1, Relaxed);
                         reduced = true;
+                        true
                     }
-                    Err(Fail::Missing) => {}
+                    Err(Fail::Missing) => false,
                 }
             };
-            take(K_TEXT, CF_UNICODETEXT, &mut out);
-            take(K_HTML, self.fmt.html, &mut out);
+            let large_text = take(K_TEXT, CF_UNICODETEXT, &mut out);
+            let large_html = take(K_HTML, self.fmt.html, &mut out);
             take(K_URL, self.fmt.url, &mut out);
-            // Cell ranges also offer a picture; it is not read for them.
-            let table_like = out.iter().any(|(k, v)| match *k {
-                K_HTML => v.windows(6).any(|w| w.eq_ignore_ascii_case(b"<table")),
-                K_TEXT => utf16le_to_string(v).is_some_and(|t| looks_like_tsv(&t)),
-                _ => false,
-            });
-            if !table_like {
+            // Cells are also offered as a picture. Asking for it makes Excel
+            // draw the whole range, and the cells are what is wanted.
+            let cells = (self.fmt.sheets.iter()).any(|f| IsClipboardFormatAvailable(*f) != 0)
+                || out.iter().any(|(k, v)| match *k {
+                    K_HTML => v.windows(6).any(|w| w.eq_ignore_ascii_case(b"<table")),
+                    K_TEXT => utf16le_to_string(v).is_some_and(|t| looks_like_tsv(&t)),
+                    _ => false,
+                });
+            if !(cells || large_text || large_html) {
                 take(K_PNG, self.fmt.png, &mut out);
-                // Windows offers DIB and DIBV5 for each other: keep one.
-                if IsClipboardFormatAvailable(CF_DIBV5) != 0 {
-                    take(K_DIBV5, CF_DIBV5, &mut out);
-                } else {
-                    take(K_DIB, CF_DIB, &mut out);
+                // The bitmap is not needed next to a good PNG. Windows offers
+                // DIB and DIBV5 for each other: one of them is enough.
+                if !out
+                    .iter()
+                    .any(|(k, v)| *k == K_PNG && validate_png(v).is_some())
+                {
+                    out.retain(|(k, _)| *k != K_PNG);
+                    if IsClipboardFormatAvailable(CF_DIBV5) != 0 {
+                        take(K_DIBV5, CF_DIBV5, &mut out);
+                    } else {
+                        take(K_DIB, CF_DIB, &mut out);
+                    }
                 }
             }
             (out, reduced)
@@ -527,12 +575,12 @@ mod imp {
                 return RestoreOutcome::NotTouched("복원할 형식이 없습니다".into());
             }
             let mut opened = false;
-            for _ in 0..8 {
+            for _ in 0..40 {
                 if OpenClipboard(self.owner) != 0 {
                     opened = true;
                     break;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(15));
+                std::thread::sleep(std::time::Duration::from_millis(25));
             }
             if !opened {
                 free_all(&prepared);

@@ -40,7 +40,12 @@ pub struct Desktop {
     /// When each password memo was last unlocked (for automatic re-locking).
     pub unlocked_at: BTreeMap<usize, std::time::Instant>,
     pub lock_target: Option<(usize, bool, bool)>,
+    /// Pictures nothing uses, waiting for the user's yes: the data folder,
+    /// their names and sizes.
+    pub shelve: Option<(std::path::PathBuf, Vec<(String, u64)>)>,
     pub lock_input: String,
+    /// The password goes away for good when the memo is opened.
+    pub lock_remove: bool,
     pub lock_confirm: String,
     pub lock_error: String,
     pub reminder_target: Option<usize>,
@@ -145,7 +150,9 @@ impl Default for Desktop {
             passwords: BTreeMap::new(),
             unlocked_at: BTreeMap::new(),
             lock_target: None,
+            shelve: None,
             lock_input: String::new(),
+            lock_remove: false,
             lock_confirm: String::new(),
             lock_error: String::new(),
             reminder_target: None,
@@ -191,7 +198,10 @@ impl Default for Desktop {
         }
     }
 }
+/// Enter and Escape in the dialog that deletes for good. While a button has
+/// the keyboard (reached with Tab), Enter is a click on that button.
 fn purge_dialog_keys(ctx: &egui::Context, opened: bool) -> (bool, bool) {
+    let on_button = ctx.memory(|m| m.focused()).is_some();
     ctx.input_mut(|input| {
         let focused = input.focused;
         let mut enter = false;
@@ -203,7 +213,7 @@ fn purge_dialog_keys(ctx: &egui::Context, opened: bool) -> (bool, bool) {
                 repeat,
                 modifiers,
                 ..
-            } if modifiers.is_none() => {
+            } if modifiers.is_none() && !on_button => {
                 enter |= focused && opened && !repeat;
                 false
             }
@@ -423,45 +433,76 @@ impl App {
                 "저장 상태를 확인할 수 없어 이미지를 정리하지 않았습니다".into();
             return;
         }
-        let unused = match crate::storage::unused_images(dir, &self.picture_files()) {
-            Ok(u) => u,
-            Err(e) => {
-                self.desktop.last_action =
-                    format!("이미지를 확인하지 못해 정리하지 않았습니다: {e}");
-                return;
-            }
-        };
-        if unused.is_empty() {
-            self.desktop.last_action = "사용하지 않는 이미지가 없습니다".into();
+        // Every backup is searched: that may take a while.
+        self.desktop.last_action = "쓰지 않는 그림을 찾고 있어요…".into();
+        let (dir, used) = (dir.to_owned(), self.picture_files());
+        self.work("unused-pictures", move || {
+            let found = crate::storage::unused_images(&dir, &used);
+            Box::new(move |app| match found {
+                Ok(unused) if unused.is_empty() => {
+                    app.desktop.last_action = "쓰지 않는 그림이 없어요".into();
+                }
+                Ok(unused) => {
+                    app.desktop.last_action.clear();
+                    app.desktop.shelve = Some((dir, unused));
+                }
+                Err(e) => {
+                    app.desktop.last_action =
+                        format!("그림을 확인하지 못해 정리하지 않았어요: {e}");
+                }
+            })
+        });
+    }
+    /// Asks before the pictures nothing uses are put aside.
+    fn shelve_dialog(&mut self, ctx: &egui::Context) {
+        let Some((dir, unused)) = &self.desktop.shelve else {
             return;
-        }
+        };
         let bytes: u64 = unused.iter().map(|u| u.1).sum();
-        let yes = rfd::MessageDialog::new()
-            .set_title("OhMemoJang")
-            .set_description(format!(
-                "사용하지 않는 이미지 {}개({:.1}MB)를 images\\unused 폴더로 옮길까요?\n지우지는 않습니다.",
-                unused.len(),
-                bytes as f64 / 1_048_576.
-            ))
-            .set_buttons(rfd::MessageButtons::YesNo)
-            .show()
-            == rfd::MessageDialogResult::Yes;
-        if yes {
-            let moved = crate::storage::shelve_images(dir, &unused);
-            self.desktop.last_action = format!("사용하지 않는 이미지 {moved}개를 옮겼습니다");
+        let text = format!(
+            "쓰지 않는 그림 {}개({:.1}MB)를 images\\unused 폴더로 옮길까요?",
+            unused.len(),
+            bytes as f64 / 1_048_576.
+        );
+        let mut open = true;
+        let mut answer = (false, false);
+        crate::ui::dialog(
+            ctx,
+            "shelve_dialog",
+            "그림 정리",
+            [380., 120.],
+            true,
+            &mut open,
+            |ui| {
+                ui.label(text);
+                crate::ui::hint(ui, "지우지는 않아요");
+                answer = crate::ui::dialog_buttons(ui, "옮기기", "취소");
+            },
+        );
+        if answer.0 {
+            // A memo may have taken one of them back since they were found.
+            let used = self.picture_files();
+            let left: Vec<_> = (unused.iter())
+                .filter(|(name, _)| !used.contains(name))
+                .cloned()
+                .collect();
+            let moved = crate::storage::shelve_images(dir, &left);
+            self.desktop.last_action = format!("쓰지 않는 그림 {moved}개를 옮겼어요");
+        }
+        if !open || answer.0 || answer.1 {
+            self.desktop.shelve = None;
         }
     }
     /// Pick a backed-up `data.db` and load it, after backing up the current
     /// data.
-    pub fn restore_from_backup(&mut self, dir: &std::path::Path) {
-        let Some(file) = rfd::FileDialog::new()
+    pub fn restore_from_backup(&mut self, ctx: &egui::Context, dir: &std::path::Path) {
+        let dir = dir.to_owned();
+        let dialog = rfd::FileDialog::new()
             .add_filter("OhMemoJang 데이터", &["db", "json"])
-            .set_directory(dir.join("backups"))
-            .pick_file()
-        else {
-            return;
-        };
-        self.desktop.last_action = self.restore_backup_file(dir, &file);
+            .set_directory(dir.join("backups"));
+        self.ask_file(ctx, crate::files::Pick::Open, dialog, move |app, file| {
+            app.desktop.last_action = app.restore_backup_file(&dir, &file);
+        });
     }
     /// Restore a backup `file` into the data folder `dir`; what happened,
     /// to tell. The data now in use is saved and backed up first; when
@@ -495,6 +536,7 @@ impl App {
             &Default::default(),
         );
         self.restore(&saved);
+        self.apply_shortcuts();
         self.refresh_guide();
         self.saving.rewrite();
         self.autosave(0., true);
@@ -510,9 +552,24 @@ impl App {
             )
         }
     }
-    /// Lock password memos again 1, 5 or 15 minutes after they were
-    /// unlocked (the last choice keeps them open until the app restarts).
-    /// Seconds until the next unlocked memo locks again.
+    /// Locks every memo that was opened with its password again.
+    pub fn lock_opened(&mut self) {
+        for i in std::mem::take(&mut self.desktop.unlocked_at).into_keys() {
+            self.lock_again(i);
+        }
+    }
+    /// The memo is shown only with its password again, if it has one.
+    pub fn lock_again(&mut self, i: usize) {
+        self.desktop.unlocked_at.remove(&i);
+        if self.desktop.passwords.contains_key(&i) {
+            if let Some(n) = self.data.notes.get_mut(i) {
+                n.locked = true;
+            }
+        }
+    }
+    /// Password memos lock again 1, 5 or 15 minutes after they were opened,
+    /// and always when Windows is locked (the last choice: only then).
+    /// Seconds until the next one locks again.
     pub fn next_relock_in(&self) -> Option<f64> {
         let minutes = [1u64, 5, 15].get(self.desktop.auto_lock).copied()?;
         let limit = std::time::Duration::from_secs(minutes * 60);
@@ -535,12 +592,7 @@ impl App {
             .map(|(i, _)| *i)
             .collect();
         for i in expired {
-            self.desktop.unlocked_at.remove(&i);
-            if self.desktop.passwords.contains_key(&i) {
-                if let Some(n) = self.data.notes.get_mut(i) {
-                    n.locked = true;
-                }
-            }
+            self.lock_again(i);
         }
     }
     /// Erase a memo's content for good (it stays as an empty tombstone so
@@ -670,8 +722,15 @@ impl App {
         self.desktop.lock_input.clear();
         self.desktop.lock_confirm.clear();
         self.desktop.lock_error.clear();
+        self.desktop.lock_remove = false;
     }
+    /// Locks a memo: at once with the password it already has, else a new one
+    /// is asked for.
     pub fn ask_lock(&mut self, i: usize) {
+        if self.desktop.passwords.contains_key(&i) {
+            self.lock_again(i);
+            return;
+        }
         self.desktop.focus_dialog = true;
         self.desktop.lock_target = Some((i, true, false));
         self.desktop.lock_input.clear();
@@ -773,7 +832,7 @@ impl App {
                 } else {
                     "잠금 해제"
                 },
-                [360., 280.],
+                [360., 250.],
                 true,
                 &mut open,
                 |ui| {
@@ -787,11 +846,13 @@ impl App {
                         ui.add_space(26.);
                         ui.label(RichText::new(&self.data.notes[i].title).strong().size(15.));
                     });
-                    crate::ui::hint(
-                        ui,
-                        "비밀번호는 해시로만 저장합니다 · 본문은 암호화하지 않습니다",
-                    );
-                    ui.add_space(10.);
+                    if set {
+                        crate::ui::hint(
+                            ui,
+                            "화면에서만 가려요(파일은 암호화하지 않아요). 비밀번호를 잊으면 열 수 없어요",
+                        );
+                    }
+                    ui.add_space(8.);
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut self.desktop.lock_input)
                             .password(true)
@@ -811,13 +872,25 @@ impl App {
                                 .hint_text("비밀번호 확인"),
                         );
                     }
+                    if !set {
+                        ui.add_space(4.);
+                        ui.checkbox(&mut self.desktop.lock_remove, "비밀번호 없애기")
+                            .on_hover_text("열고 나면 다시 잠기지 않아요");
+                    }
+                    // The dots hide that the keyboard is in Korean mode: the
+                    // same keys would not open the memo tomorrow.
+                    let korean = |s: &str| s.chars().any(|c| !c.is_ascii());
+                    if korean(&self.desktop.lock_input) || korean(&self.desktop.lock_confirm) {
+                        crate::ui::hint(ui, "한글로 입력하고 있어요 (한/영 키)");
+                    }
                     if !self.desktop.lock_error.is_empty() {
                         ui.colored_label(crate::ui::accent(ui), &self.desktop.lock_error);
                     }
                     let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                     let (ok, cancel) =
                         crate::ui::dialog_buttons(ui, if set { "잠그기" } else { "열기" }, "취소");
-                    apply = ok || enter;
+                    // Enter on the focused 취소 is a click on it.
+                    apply = (ok || enter) && !cancel;
                     if cancel {
                         self.desktop.lock_target = None;
                     }
@@ -840,9 +913,14 @@ impl App {
                         self.data.notes[i].locked = true;
                     } else {
                         self.data.notes[i].locked = false;
-                        self.desktop
-                            .unlocked_at
-                            .insert(i, std::time::Instant::now());
+                        if self.desktop.lock_remove {
+                            self.desktop.passwords.remove(&i);
+                            crate::storage::INPUT.store(true, std::sync::atomic::Ordering::Relaxed);
+                        } else {
+                            self.desktop
+                                .unlocked_at
+                                .insert(i, std::time::Instant::now());
+                        }
                         if sticker {
                             self.open_sticker(i, self.data.notes[i].date);
                         } else {
@@ -851,10 +929,13 @@ impl App {
                     }
                     open = false;
                 } else {
+                    // Emptied: the field takes the keyboard back by itself.
+                    self.desktop.lock_input.clear();
+                    self.desktop.lock_confirm.clear();
                     self.desktop.lock_error = if set {
                         "같은 비밀번호를 두 번 입력하세요"
                     } else {
-                        "비밀번호를 확인하세요"
+                        "비밀번호가 달라요. 한/영 키와 Caps Lock을 확인하세요"
                     }
                     .into();
                 }
@@ -1024,6 +1105,7 @@ impl App {
         }
         self.schedule_dialog(ctx);
         self.date_drop_dialog(ctx);
+        self.shelve_dialog(ctx);
         let now = ctx.input(|i| i.time);
         if self.desktop.purge_save.is_some() && now - self.saving.checked >= 2. {
             self.save_purge(now);
@@ -1136,10 +1218,11 @@ impl App {
                 apply = true;
             }
             if ui.button("폴더 선택").clicked() {
-                if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                    self.desktop.data_path_draft = Some(path.display().to_string());
-                    apply = true;
-                }
+                let dialog = rfd::FileDialog::new().set_directory(&self.prefs.data_path);
+                self.ask_file(ui.ctx(), crate::files::Pick::Folder, dialog, |app, path| {
+                    app.desktop.data_path_draft = None;
+                    app.change_folder(&path.display().to_string());
+                });
             }
         });
         if apply {

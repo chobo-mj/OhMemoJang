@@ -211,7 +211,7 @@ impl ClipboardHistory {
         }
     }
 
-    /// The page's on/off button for 클립보이.
+    /// The page's on/off switch for 클립보이, with the shortcut it opens with.
     pub(super) fn clipboy_switch(&mut self, ui: &mut egui::Ui) {
         let mut on = self.settings.clipboy;
         let key = self
@@ -219,18 +219,12 @@ impl ClipboardHistory {
             .key
             .as_ref()
             .map_or("Alt+V".to_owned(), |k| k.to_string());
-        let label = if on {
-            "클립보이 켜짐"
-        } else {
-            "클립보이 꺼짐"
-        };
-        if ui
-            .toggle_value(&mut on, label)
-            .on_hover_text(format!(
-                "켜면 {key}로 최근 복사 {MAX_ITEMS}개를 커서 옆에 띄워 바로 붙여 넣어요 · 끄면 {key}를 다른 프로그램이 쓸 수 있어요"
-            ))
-            .changed()
-        {
+        let explain = format!(
+            "{key}를 누르면 최근 복사 {MAX_ITEMS}개가 커서 옆에 떠요. 고르면 바로 붙여 넣어요.\n\
+             다른 프로그램이 같은 키를 쓰면(한글의 Alt+V 등) 설정 › 단축키에서 바꾸세요"
+        );
+        let label = format!("클립보이 ({key})");
+        if ui::toggle_row(ui, &mut on, &label, &explain).changed() {
             self.settings.clipboy = on;
             self.save_settings();
             self.boy.switched = true;
@@ -511,6 +505,10 @@ impl Clipboy {
         // for text and links.
         let (main, sub) = match m.kind.as_str() {
             "image" => ("이미지".to_owned(), m.meta.clone()),
+            // The first row says which table it is.
+            "table" if !m.summary.trim_matches([' ', '|']).is_empty() => {
+                (m.summary.clone(), format!("표 {}", m.meta))
+            }
             "table" => ("표".to_owned(), m.meta.clone()),
             _ => (m.summary.clone(), String::new()),
         };
@@ -694,13 +692,14 @@ mod native {
         GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetMessageW,
-        GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, PeekMessageW,
+        CallNextHookEx, GetClassNameW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
+        GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, PeekMessageW,
         PostThreadMessageW, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW,
         UnhookWindowsHookEx, GUITHREADINFO, GWL_EXSTYLE, HWND_TOPMOST, KBDLLHOOKSTRUCT, MSG,
-        MSLLHOOKSTRUCT, PM_NOREMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW, WH_KEYBOARD_LL, WH_MOUSE_LL,
-        WM_APP, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN,
-        WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        MSLLHOOKSTRUCT, PM_NOREMOVE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, WH_KEYBOARD_LL,
+        WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_QUIT,
+        WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW,
     };
 
     /// Where the user was typing when the shortcut was pressed (physical
@@ -805,6 +804,23 @@ mod native {
 
     /// Ctrl+V to the program in front.
     pub fn paste() {
+        if !remote_in_front() {
+            press_ctrl_v();
+            return;
+        }
+        // The other computer learns of the new clipboard on its own way, after
+        // the keys: pressed at once they would paste what was copied before.
+        let _ = std::thread::Builder::new()
+            .name("remote-paste".into())
+            .spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(350));
+                if remote_in_front() {
+                    press_ctrl_v();
+                }
+            });
+    }
+
+    fn press_ctrl_v() {
         const VK_CONTROL: u16 = 0x11;
         const VK_V: u16 = 0x56;
         send(&[
@@ -813,6 +829,24 @@ mod native {
             key(VK_V, true),
             key(VK_CONTROL, true),
         ]);
+    }
+
+    /// The window in front shows another computer (Remote Desktop, Citrix,
+    /// VMware and the like).
+    fn remote_in_front() -> bool {
+        const REMOTE: [&str; 6] = [
+            "TscShellContainerClass",
+            "IHWindowClass",
+            "RAIL_WINDOW",
+            "Transparent Windows Client",
+            "CtxICADisp",
+            "VMwareUnityHostWndClass",
+        ];
+        let mut name = [0u16; 64];
+        // SAFETY: reads the class name of a window into our own buffer.
+        let n = unsafe { GetClassNameW(GetForegroundWindow(), name.as_mut_ptr(), 64) };
+        let name = String::from_utf16_lossy(&name[..n.max(0) as usize]);
+        REMOTE.contains(&name.as_str())
     }
 
     /// Never takes the focus (typing goes on in the program in front), no
@@ -830,8 +864,19 @@ mod native {
     }
 
     pub fn place(h: isize, r: [i32; 4]) {
-        // SAFETY: moves a window of this program without activating it.
+        // SAFETY: moves a window of this program without activating it. First
+        // only the place: on a monitor of another scale Windows changes the
+        // size on the way, and the wanted one is set after that.
         unsafe {
+            SetWindowPos(
+                h as _,
+                HWND_TOPMOST,
+                r[0],
+                r[1],
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOSIZE,
+            );
             SetWindowPos(
                 h as _,
                 HWND_TOPMOST,
@@ -1099,7 +1144,6 @@ mod tests {
             summary: format!("t{id}"),
             meta: String::new(),
             bytes: 1,
-            formats: "text".into(),
             reduced: false,
             has_thumb: false,
             comment: comment.into(),

@@ -504,10 +504,14 @@ impl Notes {
 }
 impl From<Vec<Note>> for Notes {
     fn from(items: Vec<Note>) -> Self {
+        // Every list counts on from a number of its own: what was worked out
+        // for another one (before a backup was restored) never passes for
+        // what belongs to this one.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
             items,
             touched: Default::default(),
-            revision: 0,
+            revision: NEXT.fetch_add(1 << 32, std::sync::atomic::Ordering::Relaxed),
             all: true,
         }
     }

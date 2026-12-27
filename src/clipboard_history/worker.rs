@@ -34,8 +34,14 @@ pub fn spawn(
         });
 }
 
+/// How long to wait before the history file is tried again.
+const REOPEN: Duration = Duration::from_secs(10);
+
 struct Worker {
     store: Option<Store>,
+    path: PathBuf,
+    /// The last time the file could not be opened, and why.
+    failed: Option<(std::time::Instant, String)>,
     shared: Arc<Shared>,
     tx: Sender<Event>,
     ctx: egui::Context,
@@ -54,22 +60,10 @@ impl Worker {
         ctx: egui::Context,
         settings: Settings,
     ) -> Self {
-        let store = match Store::open(&dir.join("clipboard.db")) {
-            Ok((s, note)) => {
-                if let Some(n) = note {
-                    let _ = tx.send(Event::Notice(n));
-                }
-                Some(s)
-            }
-            Err(e) => {
-                let _ = tx.send(Event::Notice(format!(
-                    "클립보드 기록 저장소를 열 수 없습니다: {e}"
-                )));
-                None
-            }
-        };
         let mut w = Self {
-            store,
+            store: None,
+            path: dir.join("clipboard.db"),
+            failed: None,
             shared,
             tx,
             ctx,
@@ -80,8 +74,68 @@ impl Worker {
             tidy_path: dir.join("last-tidy.txt"),
             watermark: 0,
         };
+        w.open_file();
         w.tidy_if_due();
         w
+    }
+
+    /// Opens the history file. When that fails (a full disk, another program
+    /// holding it) it is tried again from time to time.
+    fn open_file(&mut self) {
+        match Store::open(&self.path) {
+            Ok((s, note)) => {
+                self.store = Some(s);
+                if let Some(n) = note {
+                    let _ = self.tx.send(Event::Notice(n));
+                } else if self.failed.is_some() {
+                    let _ = self.tx.send(Event::Notice(String::new()));
+                }
+                let again = self.failed.take().is_some();
+                if again {
+                    self.stats();
+                    self.emit(Event::Changed);
+                }
+            }
+            Err(why) => {
+                if self.failed.as_ref().is_none_or(|(_, last)| *last != why) {
+                    self.emit(Event::Notice(format!(
+                        "클립보드 기록 파일을 열 수 없어 지금은 기록하지 못해요. 다시 시도하고 있어요 ({why})"
+                    )));
+                }
+                self.failed = Some((std::time::Instant::now(), why));
+            }
+        }
+    }
+
+    fn open_again_if_due(&mut self) {
+        let due = self.store.is_none()
+            && self
+                .failed
+                .as_ref()
+                .is_none_or(|(at, _)| at.elapsed() >= REOPEN);
+        if due {
+            self.open_file();
+        }
+    }
+
+    /// Runs a change on the history file; a failure is told, never swallowed.
+    fn change<T>(&mut self, f: impl FnOnce(&mut Store) -> rusqlite::Result<T>) -> Option<T> {
+        match f(self.store.as_mut()?) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                self.tell(&e);
+                None
+            }
+        }
+    }
+
+    /// The message names the failure, never the content.
+    fn tell(&self, e: &rusqlite::Error) {
+        self.shared.counters.store_errors.fetch_add(1, Relaxed);
+        let _ = self.tx.send(Event::Notice(format!(
+            "클립보드 기록 파일에 쓰지 못했어요: {e}"
+        )));
+        self.ctx.request_repaint();
     }
 
     fn emit(&self, e: Event) {
@@ -114,7 +168,7 @@ impl Worker {
 
     fn tidy_if_due(&mut self) {
         let slot = noon_slot(chrono::Local::now().naive_local());
-        if self.last_tidy.is_none_or(|last| last < slot) {
+        if self.store.is_some() && self.last_tidy.is_none_or(|last| last < slot) {
             self.tidy();
         }
     }
@@ -128,12 +182,14 @@ impl Worker {
 
     fn run(&mut self, rx: Receiver<Cmd>) {
         loop {
+            self.open_again_if_due();
             self.tidy_if_due();
             let now = chrono::Local::now().naive_local();
             let next_noon = (noon_slot(now) + chrono::Duration::days(1))
                 .and_hms_opt(12, 0, 0)
                 .unwrap();
-            let wait_ms = (next_noon - now).num_milliseconds().clamp(1, 60_000) as u64;
+            let longest = if self.store.is_none() { 10_000 } else { 60_000 };
+            let wait_ms = (next_noon - now).num_milliseconds().clamp(1, longest) as u64;
             match rx.recv_timeout(Duration::from_millis(wait_ms)) {
                 // One bad item or request must not end the worker: nothing
                 // would be collected after it.
@@ -178,53 +234,50 @@ impl Worker {
             Cmd::Full(id) => self.full(id),
             Cmd::Restore(id) => self.restore(id),
             Cmd::Comment(id, text) => {
-                if let Some(s) = &mut self.store {
-                    let _ = s.set_comment(id, &text);
-                }
+                self.change(|s| s.set_comment(id, &text));
                 self.emit(Event::Changed);
             }
             Cmd::Pin(id, on) => {
-                if let Some(s) = &mut self.store {
-                    let _ = s.set_pinned(id, on);
-                }
+                self.change(|s| s.set_pinned(id, on));
                 self.emit(Event::Changed);
             }
             Cmd::Delete(id) => {
                 self.shared.epoch.fetch_add(1, Relaxed);
-                if let Some(s) = &mut self.store {
-                    let _ = s.delete(id);
-                }
+                self.change(|s| s.delete(id));
                 self.after_delete();
             }
             Cmd::DeleteBefore(ms) => {
                 self.shared.epoch.fetch_add(1, Relaxed);
                 // Captures still waiting that match the range go too.
                 self.shared.pending().retain(|r| r.captured_ms >= ms);
-                if let Some(s) = &mut self.store {
-                    let _ = s.delete_before(ms);
-                }
+                self.change(|s| s.delete_before(ms));
                 self.after_delete();
             }
             Cmd::ClearUnprotected { watermark } => {
                 self.shared.epoch.fetch_add(1, Relaxed);
                 self.watermark = self.watermark.max(watermark);
                 self.shared.pending().clear();
-                if let Some(s) = &mut self.store {
-                    let _ = s.delete_unprotected();
-                }
+                self.change(Store::delete_unprotected);
                 self.after_delete();
             }
             Cmd::DeleteAll { watermark } => {
                 self.shared.epoch.fetch_add(1, Relaxed);
                 self.watermark = self.watermark.max(watermark);
                 self.shared.pending().clear();
-                if let Some(s) = &mut self.store {
-                    let _ = s.delete_all();
-                }
+                self.change(Store::delete_all);
                 self.after_delete();
             }
-            Cmd::Policy { policy } => {
+            Cmd::Policy { policy, sure } => {
+                let goes = match &self.store {
+                    Some(s) if !sure => s.would_delete(&policy, now_ms()).unwrap_or(0),
+                    _ => 0,
+                };
+                if goes > 0 {
+                    self.emit(Event::PolicyAsks(goes));
+                    return;
+                }
                 self.policy = policy;
+                self.emit(Event::PolicyTaken);
                 self.tidy();
                 self.emit(Event::Changed);
             }
@@ -232,6 +285,9 @@ impl Worker {
     }
 
     fn after_delete(&mut self) {
+        if let Some(s) = &mut self.store {
+            s.empty_log();
+        }
         self.stats();
         self.emit(Event::Changed);
     }
@@ -279,11 +335,7 @@ impl Worker {
                 false
             }
             Err(InsertError::Db(e)) => {
-                self.shared.counters.store_errors.fetch_add(1, Relaxed);
-                // The message names the failure, never the content.
-                let _ = self.tx.send(Event::Notice(format!(
-                    "저장하지 못했습니다: {e} · 원인을 해결하면 다시 저장됩니다"
-                )));
+                self.tell(&e);
                 false
             }
         }
@@ -293,8 +345,13 @@ impl Worker {
         let want = query.limit;
         query.limit = want + 1;
         let append = query.after.is_some();
-        let mut items = match &self.store {
-            Some(s) => s.list(&query).unwrap_or_default(),
+        let found = self.store.as_ref().map(|s| s.list(&query));
+        let mut items = match found {
+            Some(Ok(items)) => items,
+            Some(Err(e)) => {
+                self.tell(&e);
+                vec![]
+            }
             None => vec![],
         };
         let has_more = items.len() > want;
@@ -443,13 +500,29 @@ impl Worker {
         // before it publishes anything.
         let epoch = self.shared.epoch.load(Relaxed);
         match self.store.as_ref().map(|s| s.formats(id)) {
-            Some(Ok(f)) if !f.is_empty() => {
+            Some(Ok(mut f)) if !f.is_empty() => {
+                add_bitmap(&mut f);
                 super::win::post(&self.shared, WinCmd::Restore { formats: f, epoch })
             }
             _ => self.emit(Event::Restored {
                 outcome: RestoreOutcome::NotTouched("항목을 읽을 수 없습니다".into()),
             }),
         }
+    }
+}
+
+/// Most programs paste a bitmap and do not know PNG: one is made from it.
+fn add_bitmap(formats: &mut Vec<(String, Vec<u8>)>) {
+    if formats.iter().any(|(k, _)| k == K_DIBV5 || k == K_DIB) {
+        return;
+    }
+    let made = formats
+        .iter()
+        .find(|(k, _)| k == K_PNG)
+        .and_then(|(_, data)| png_to_rgba(data))
+        .map(|(w, h, px)| rgba_to_dibv5(w, h, &px));
+    if let Some(dib) = made {
+        formats.push((K_DIBV5.into(), dib));
     }
 }
 
@@ -500,7 +573,9 @@ pub fn build_item(raw: Raw) -> Option<NewItem> {
             text.as_deref()
                 .filter(|t| looks_like_tsv(t))
                 .map(|t| trim_grid(parse_tsv(t)))
-        });
+        })
+        // One cell is just its text.
+        .filter(|(_, rows, cols)| rows * cols > 1);
     let is_table = table.is_some();
 
     // Fallback text for HTML-only and URL-only copies.
@@ -534,41 +609,37 @@ pub fn build_item(raw: Raw) -> Option<NewItem> {
         });
     }
     if image {
-        let mut rgba: Option<(u32, u32, Vec<u8>)> = None;
-        if let Some((_, w, h)) = &png {
-            dims = (*w, *h);
-        }
-        if let Some((_, data, d)) = &dib {
-            dims = (d.width, d.height);
-            rgba = Some((d.width, d.height, dib_to_rgba(data, d)));
-        }
-        if let Some((data, _, _)) = &png {
+        // Kept as PNG only. The bitmap other programs ask for is made again
+        // when the item is put back on the clipboard.
+        let mut pixels = None;
+        if let Some((data, w, h)) = png {
+            dims = (w, h);
+            pixels = png_to_rgba(&data);
+            reduced |= pixels.is_none();
             formats.push(FormatRow {
                 key: K_PNG.into(),
                 derived: false,
-                data: data.clone(),
+                data,
             });
-            if dib.is_none() {
-                if let Some((w, h, px)) = png_to_rgba(data) {
-                    formats.push(FormatRow {
-                        key: K_DIBV5.into(),
-                        derived: true,
-                        data: rgba_to_dibv5(w, h, &px),
-                    });
-                    rgba = Some((w, h, px));
-                } else {
-                    reduced = true;
-                }
-            }
-        }
-        if let Some((key, data, _)) = &dib {
-            formats.push(FormatRow {
-                key: (*key).into(),
-                derived: false,
-                data: data.clone(),
+        } else if let Some((key, data, d)) = dib {
+            dims = (d.width, d.height);
+            let px = dib_to_rgba(&data, &d);
+            let packed = rgba_to_png(d.width, d.height, &px);
+            formats.push(match packed {
+                Some(png) => FormatRow {
+                    key: K_PNG.into(),
+                    derived: true,
+                    data: png,
+                },
+                None => FormatRow {
+                    key: key.into(),
+                    derived: false,
+                    data,
+                },
             });
+            pixels = Some((d.width, d.height, px));
         }
-        if let Some((w, h, px)) = rgba {
+        if let Some((w, h, px)) = pixels {
             if let Some(t) = thumbnail_png(w, h, px) {
                 previews.push(("thumb", t));
             }
@@ -672,6 +743,22 @@ mod tests {
     }
 
     #[test]
+    fn a_single_cell_is_listed_as_its_text() {
+        let body = "<html><body><!--StartFragment--><table><tr><td>1,250</td></tr></table><!--EndFragment--></body></html>";
+        let start = 105 + "<html><body><!--StartFragment-->".len();
+        let end = start + "<table><tr><td>1,250</td></tr></table>".len();
+        let head = format!(
+            "Version:0.9\r\nStartHTML:{:010}\r\nEndHTML:{:010}\r\nStartFragment:{start:010}\r\nEndFragment:{end:010}\r\n",
+            105,
+            105 + body.len()
+        );
+        let html = format!("{head}{body}").into_bytes();
+        let it = build_item(raw(vec![(K_TEXT, u16s("1,250\r\n")), (K_HTML, html)])).unwrap();
+        assert_eq!((it.kind, it.summary.as_str()), ("text", "1,250"));
+        assert_eq!(it.formats.len(), 2, "the format is still put back with it");
+    }
+
+    #[test]
     fn invalid_formats_are_dropped_and_flagged() {
         let it = build_item(raw(vec![(K_TEXT, u16s("ok")), (K_DIB, vec![1, 2, 3])])).unwrap();
         assert!(it.reduced);
@@ -680,12 +767,27 @@ mod tests {
     }
 
     #[test]
-    fn png_only_gets_a_derived_dib() {
-        let png = thumbnail_png(2, 1, vec![1, 2, 3, 255, 4, 5, 6, 255]).unwrap();
-        let it = build_item(raw(vec![(K_PNG, png)])).unwrap();
-        assert_eq!(it.kind, "image");
-        assert!(it.formats.iter().any(|f| f.key == "dibv5" && f.derived));
-        assert_eq!(it.previews[0].0, "thumb");
+    fn a_picture_is_kept_as_png_and_put_back_as_a_bitmap_too() {
+        let px = vec![1, 2, 3, 255, 4, 5, 6, 255];
+        let png = thumbnail_png(2, 1, px.clone()).unwrap();
+        for given in [(K_PNG, png), (K_DIBV5, rgba_to_dibv5(2, 1, &px))] {
+            let it = build_item(raw(vec![given])).unwrap();
+            assert_eq!(it.kind, "image");
+            assert_eq!(it.meta, "2×1");
+            assert_eq!(it.previews[0].0, "thumb");
+            let keys: Vec<&str> = it.formats.iter().map(|f| f.key.as_str()).collect();
+            assert_eq!(keys, ["png"]);
+            let mut out: Vec<(String, Vec<u8>)> =
+                it.formats.into_iter().map(|f| (f.key, f.data)).collect();
+            add_bitmap(&mut out);
+            assert_eq!(out.len(), 2);
+            let d = validate_dib(&out[1].1).unwrap();
+            assert_eq!(dib_to_rgba(&out[1].1, &d), px);
+        }
+        // An item stored by an older version already has its bitmap.
+        let mut old = vec![("dib".to_owned(), vec![1]), ("png".to_owned(), vec![2])];
+        add_bitmap(&mut old);
+        assert_eq!(old.len(), 2);
     }
 }
 

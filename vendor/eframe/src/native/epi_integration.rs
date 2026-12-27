@@ -12,6 +12,68 @@ use egui_winit::{EventResponse, WindowSettings};
 
 use crate::epi;
 
+/// Ctrl+V (or Shift+Insert) went down in this event.
+fn is_paste(modifiers: egui::Modifiers, event: &winit::event::WindowEvent) -> bool {
+    use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
+    let winit::event::WindowEvent::KeyboardInput {
+        event,
+        is_synthetic: false,
+        ..
+    } = event
+    else {
+        return false;
+    };
+    if !event.state.is_pressed() || event.repeat {
+        return false;
+    }
+    let v = event.physical_key == PhysicalKey::Code(KeyCode::KeyV)
+        || matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("v"));
+    (modifiers.command && v)
+        || event.logical_key == Key::Named(NamedKey::Paste)
+        || (modifiers.shift && event.logical_key == Key::Named(NamedKey::Insert))
+}
+
+/// OhMemoJang: the user pasted, but `egui-winit` found no text and says
+/// nothing about it. Either another program was holding the clipboard, then
+/// the text is read a little later; or there is no text (a picture), then the
+/// program is told by a press of `Key::Paste`, for this one frame and in the
+/// window that has the keyboard.
+#[allow(unsafe_code)]
+fn paste_without_text(egui_winit: &mut egui_winit::State) {
+    #[cfg(target_os = "windows")]
+    {
+        const CF_UNICODETEXT: u32 = 13;
+        let until = Instant::now() + std::time::Duration::from_millis(500);
+        // SAFETY: a plain question, the clipboard is not opened for it.
+        while unsafe {
+            windows_sys::Win32::System::DataExchange::IsClipboardFormatAvailable(CF_UNICODETEXT)
+        } != 0
+        {
+            if let Some(text) = egui_winit.clipboard_text() {
+                let text = text.replace("\r\n", "\n");
+                if !text.is_empty() {
+                    let events = &mut egui_winit.egui_input_mut().events;
+                    events.push(egui::Event::Paste(text));
+                    return;
+                }
+                break;
+            }
+            if Instant::now() >= until {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+    }
+    let modifiers = egui_winit.egui_input().modifiers;
+    egui_winit.egui_input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Paste,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    });
+}
+
 #[cfg_attr(target_os = "ios", allow(dead_code, unused_variables, unused_mut))]
 pub fn viewport_builder(
     egui_zoom_factor: f32,
@@ -262,7 +324,14 @@ impl EpiIntegration {
             self.can_drag_window = true;
         }
 
-        egui_winit.on_window_event(window, event)
+        // OhMemoJang: see `paste_without_text`.
+        let pasted = is_paste(egui_winit.egui_input().modifiers, event);
+        let before = egui_winit.egui_input().events.len();
+        let response = egui_winit.on_window_event(window, event);
+        if pasted && egui_winit.egui_input().events.len() == before {
+            paste_without_text(egui_winit);
+        }
+        response
     }
 
     pub fn pre_update(&mut self) {

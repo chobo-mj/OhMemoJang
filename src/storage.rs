@@ -671,6 +671,17 @@ fn find_image(file: &str) -> Option<PathBuf> {
     dirs.iter().map(|d| d.join(file)).find(|p| p.exists())
 }
 
+/// The file of a saved picture, when it is a PNG of the picture's own size.
+pub fn stored_png(p: &Picture) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(find_image(&p.file)?).ok()?;
+    let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()?;
+    let png = reader.format() == Some(image::ImageFormat::Png);
+    let size = reader.into_dimensions().ok()?;
+    (png && size == (p.width as u32, p.height as u32)).then_some(bytes)
+}
+
 /// RGBA pixels of a saved picture, at its recorded size.
 pub fn load_picture(file: &str, size: [usize; 2]) -> Option<Vec<u8>> {
     if file.is_empty() {
@@ -1377,7 +1388,6 @@ impl App {
         self.extra.wiki_rename = None;
         self.extra.wiki_folder_delete = None;
         self.extra.tree_selected = None;
-        self.extra.missing_image = None;
         self.extra.drafts.clear();
         self.extra.draft_documents.clear();
         self.extra.journal_open.clear();

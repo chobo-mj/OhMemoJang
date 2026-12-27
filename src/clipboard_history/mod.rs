@@ -167,8 +167,11 @@ pub enum Cmd {
     ClearUnprotected {
         watermark: u64,
     },
+    /// New cleaning rules. When they would delete something now and the user
+    /// has not agreed yet (`sure`), the answer is a question.
     Policy {
         policy: Policy,
+        sure: bool,
     },
 }
 
@@ -224,6 +227,11 @@ pub enum Event {
     Restored {
         outcome: RestoreOutcome,
     },
+    /// The new cleaning rules are in use.
+    PolicyTaken,
+    /// They would delete this many items: does the user want that?
+    PolicyAsks(i64),
+    /// Something the user should know ("" takes the last one back).
     Notice(String),
 }
 
@@ -351,6 +359,9 @@ default_on=1
     }
 }
 
+/// Rows asked for at a time.
+const PAGE: usize = 50;
+
 /// `%LOCALAPPDATA%\OhMemoJang\clipboard_history`
 pub fn history_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
@@ -374,6 +385,8 @@ pub struct Detail {
 pub enum Confirm {
     All,
     Before(i64, String),
+    /// New cleaning rules that would delete this many items now.
+    Limit(i64),
 }
 
 /// Everything the UI thread owns.
@@ -398,7 +411,10 @@ pub struct ClipboardHistory {
     /// The search text last sent (requests are debounced).
     sent_search: String,
     search_edited: f64,
-    sel: Option<usize>,
+    /// The chosen item, by id: rows move when something new is copied.
+    sel: Option<i64>,
+    /// The filter and search the list was loaded for.
+    listed_for: (usize, String),
     textures: HashMap<i64, egui::TextureHandle>,
     thumb_asked: HashSet<i64>,
     detail: Option<Detail>,
@@ -407,15 +423,19 @@ pub struct ClipboardHistory {
     status: Option<(String, f64)>,
     notice: String,
     confirm: Option<Confirm>,
-    date_input: String,
+    /// The day chosen in "날짜 이전…", and the month its calendar shows.
+    before: Option<chrono::NaiveDate>,
+    before_month: Option<chrono::NaiveDate>,
     stats: (i64, i64),
     needs_refresh: bool,
     scroll: (f32, f32),
     scroll_to: Option<f32>,
     settings_open: bool,
     search_focused: bool,
-    /// Comments being typed, by item (saved when the box loses focus).
-    comment_drafts: HashMap<i64, String>,
+    /// Comments being typed, by item, with the id of their text box.
+    comment_drafts: HashMap<i64, (String, egui::Id)>,
+    /// Cleaning rules the user chose but that are not in use yet.
+    wanted: Option<Settings>,
     /// The 클립보이 popup.
     boy: clipboy::Clipboy,
 }
@@ -482,24 +502,55 @@ impl ClipboardHistory {
         self.save_settings();
     }
 
-    fn policy_changed(&self) {
+    fn own_copy_changed(&self) {
         if let Some(l) = &self.live {
             l.shared
                 .ignore_own_copy
                 .store(self.settings.ignore_own_copy, Relaxed);
         }
         self.save_settings();
-        self.send(Cmd::Policy {
-            policy: self.settings.policy(),
-        });
     }
 
-    fn query(&self, after: Option<(i64, i64, i64)>) -> Query {
+    /// Cleaning rules the user picked: used at once when they delete nothing
+    /// now, else only after a question.
+    fn want_rules(&mut self, rules: Settings) {
+        self.send(Cmd::Policy {
+            policy: rules.policy(),
+            sure: false,
+        });
+        self.wanted = Some(rules);
+    }
+
+    /// Stores the comments whose text box no longer has the keyboard, also
+    /// when it scrolled out of sight or the page was left meanwhile.
+    fn keep_comments(&mut self, focused: Option<egui::Id>) {
+        let done: Vec<i64> = self
+            .comment_drafts
+            .iter()
+            .filter(|(_, (_, edit))| Some(*edit) != focused)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in done {
+            let Some((text, _)) = self.comment_drafts.remove(&id) else {
+                continue;
+            };
+            let text = text.trim().to_owned();
+            if let Some(m) = self.items.iter_mut().find(|m| m.id == id) {
+                if m.comment.trim() == text {
+                    continue;
+                }
+                m.comment = text.clone();
+            }
+            self.send(Cmd::Comment(id, text));
+        }
+    }
+
+    fn query(&self, after: Option<(i64, i64, i64)>, limit: usize) -> Query {
         Query {
             kind: ["", "text", "link", "table", "image"][self.filter.min(4)].to_owned(),
             search: self.search.clone(),
             after,
-            limit: 50,
+            limit,
         }
     }
 
@@ -508,7 +559,18 @@ impl ClipboardHistory {
         self.loading = true;
         self.needs_refresh = false;
         self.sent_search = self.search.clone();
-        let q = self.query(None);
+        // The same list again: as many rows as are there, so the user keeps
+        // the place. Another filter or search starts at the top.
+        let what = (self.filter, self.search.clone());
+        let rows = if self.listed_for == what {
+            self.items.len().max(PAGE)
+        } else {
+            self.listed_for = what;
+            self.scroll_to = Some(0.);
+            self.scroll.0 = 0.;
+            PAGE
+        };
+        let q = self.query(None, rows);
         self.send(Cmd::List {
             req: self.req,
             query: q,
@@ -524,7 +586,7 @@ impl ClipboardHistory {
         };
         self.req += 1;
         self.loading = true;
-        let q = self.query(Some(last.cursor()));
+        let q = self.query(Some(last.cursor()), PAGE);
         self.send(Cmd::List {
             req: self.req,
             query: q,
@@ -551,11 +613,12 @@ impl ClipboardHistory {
                     if append {
                         self.items.extend(items);
                     } else {
+                        self.hold_place(&items);
                         self.items = items;
                         let keep: HashSet<i64> = self.items.iter().map(|i| i.id).collect();
                         self.textures.retain(|id, _| keep.contains(id));
                         self.thumb_asked.retain(|id| keep.contains(id));
-                        if self.sel.is_some_and(|s| s >= self.items.len()) {
+                        if self.sel.is_some_and(|id| !keep.contains(&id)) {
                             self.sel = None;
                         }
                     }
@@ -609,8 +672,38 @@ impl ClipboardHistory {
                     };
                     self.status = Some((msg, ctx.input(|i| i.time)));
                 }
+                Event::PolicyTaken => {
+                    if let Some(rules) = self.wanted.take() {
+                        self.settings = Settings {
+                            count_limit: rules.count_limit,
+                            max_items: rules.max_items,
+                            period_limit: rules.period_limit,
+                            retention_days: rules.retention_days,
+                            ..self.settings.clone()
+                        };
+                        self.save_settings();
+                    }
+                }
+                Event::PolicyAsks(n) => self.confirm = Some(Confirm::Limit(n)),
                 Event::Notice(n) => self.notice = n,
             }
+        }
+    }
+
+    /// Keeps the rows the user is looking at where they are when others come
+    /// or go above them. At the top the newest row is shown instead.
+    fn hold_place(&mut self, new: &[ItemMeta]) {
+        let pitch = view::ROW_H + view::ROW_GAP;
+        let first = (self.scroll.0 / pitch) as usize;
+        if self.scroll.0 < 1. || self.scroll_to.is_some() {
+            return;
+        }
+        let at = |id: i64| new.iter().position(|m| m.id == id);
+        let kept =
+            (self.items.iter().enumerate().skip(first)).find_map(|(i, m)| Some((i, at(m.id)?)));
+        if let Some((old, now)) = kept.filter(|(old, now)| old != now) {
+            let moved = (now as f32 - old as f32) * pitch;
+            self.scroll_to = Some((self.scroll.0 + moved).max(0.));
         }
     }
 
@@ -618,6 +711,7 @@ impl ClipboardHistory {
     /// for them to finish what they are writing (the worker closes its
     /// database as it ends). Used when the program quits.
     pub fn shutdown(&mut self, wait: std::time::Duration) {
+        self.keep_comments(None);
         let Some(l) = self.live.take() else { return };
         l.shared.collecting.store(false, Relaxed);
         l.shared.generation.fetch_add(1, Relaxed);
@@ -636,6 +730,10 @@ impl ClipboardHistory {
 
     /// Called while the page is not shown: textures are released.
     pub fn idle(&mut self) {
+        self.keep_comments(None);
+        if self.wanted.take().is_some() && matches!(self.confirm, Some(Confirm::Limit(_))) {
+            self.confirm = None;
+        }
         if !self.textures.is_empty() {
             self.textures.clear();
             self.thumb_asked.clear();
@@ -731,6 +829,181 @@ paused=true"
     }
 }
 
+/// The page state against a worker that is played by the test.
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+
+    fn meta(id: i64) -> ItemMeta {
+        ItemMeta {
+            id,
+            captured_ms: id,
+            kind: "text".into(),
+            summary: format!("s{id}"),
+            meta: String::new(),
+            bytes: 1,
+            reduced: false,
+            has_thumb: false,
+            comment: String::new(),
+            pinned: false,
+        }
+    }
+    fn page() -> (ClipboardHistory, Receiver<Cmd>, Sender<Event>) {
+        let (tx, cmds) = channel();
+        let (events, rx) = channel();
+        let mut h = ClipboardHistory::default();
+        h.live = Some(Live {
+            shared: Arc::new(Shared::new()),
+            tx,
+            rx,
+        });
+        h.dir = std::env::temp_dir().join(format!("omj-page-{}", std::process::id()));
+        (h, cmds, events)
+    }
+    fn frame(h: &mut ClipboardHistory, ctx: &egui::Context, t: f64, events: Vec<egui::Event>) {
+        h.poll(ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000., 600.),
+            )),
+            time: Some(t),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| h.ui(ui));
+        });
+    }
+    /// The answer to the last request for the list.
+    fn answer(
+        h: &ClipboardHistory,
+        cmds: &Receiver<Cmd>,
+        events: &Sender<Event>,
+        all: &[i64],
+    ) -> usize {
+        let mut asked = 0;
+        for c in cmds.try_iter() {
+            if let Cmd::List { req, query } = c {
+                if req == h.req && query.after.is_none() {
+                    asked = query.limit;
+                    events
+                        .send(Event::List {
+                            req,
+                            items: all.iter().take(query.limit).map(|i| meta(*i)).collect(),
+                            has_more: all.len() > query.limit,
+                            append: false,
+                        })
+                        .unwrap();
+                }
+            }
+        }
+        asked
+    }
+
+    #[test]
+    fn a_change_keeps_the_place_and_the_chosen_item() {
+        let ctx = egui::Context::default();
+        let (mut h, cmds, events) = page();
+        let all: Vec<i64> = (1..=200).rev().collect();
+        h.needs_refresh = true;
+        frame(&mut h, &ctx, 0.1, vec![]);
+        assert_eq!(answer(&h, &cmds, &events, &all), 50);
+        frame(&mut h, &ctx, 0.2, vec![]);
+        // The user scrolled down (two more pages came) and chose an item.
+        h.items = all[..150].iter().map(|i| meta(*i)).collect();
+        h.loading = false;
+        h.scroll_to = Some(100. * (view::ROW_H + view::ROW_GAP));
+        h.sel = Some(98);
+        frame(&mut h, &ctx, 0.3, vec![]);
+        frame(&mut h, &ctx, 0.4, vec![]);
+        let before = h.scroll.0;
+        assert!(before > 6500., "{before}");
+        // Something new is copied in another program.
+        let mut now = vec![201];
+        now.extend(&all);
+        events.send(Event::Changed).unwrap();
+        frame(&mut h, &ctx, 0.5, vec![]);
+        assert!(
+            answer(&h, &cmds, &events, &now) >= 150,
+            "as many rows as before"
+        );
+        frame(&mut h, &ctx, 0.6, vec![]);
+        frame(&mut h, &ctx, 0.7, vec![]);
+        let pitch = view::ROW_H + view::ROW_GAP;
+        assert!(
+            (h.scroll.0 - before - pitch).abs() < 1.,
+            "moved with its rows"
+        );
+        assert_eq!(h.sel, Some(98));
+        // Enter copies the chosen item, not the row that took its place.
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        frame(&mut h, &ctx, 0.8, vec![enter]);
+        assert!(cmds.try_iter().any(|c| matches!(c, Cmd::Restore(98))));
+    }
+
+    #[test]
+    fn a_comment_is_kept_when_its_row_leaves_the_screen() {
+        let ctx = egui::Context::default();
+        let (mut h, cmds, events) = page();
+        let all: Vec<i64> = (1..=40).rev().collect();
+        h.needs_refresh = true;
+        frame(&mut h, &ctx, 0.1, vec![]);
+        answer(&h, &cmds, &events, &all);
+        frame(&mut h, &ctx, 0.2, vec![]);
+        let edit = egui::Id::new("some text box");
+        h.comment_drafts.insert(39, ("회의 주소".into(), edit));
+        h.keep_comments(Some(edit));
+        assert_eq!(h.comment_drafts.len(), 1, "still being typed");
+        // Scrolled away: egui took the keyboard from the box.
+        frame(&mut h, &ctx, 0.3, vec![]);
+        assert!(h.comment_drafts.is_empty());
+        assert!(cmds
+            .try_iter()
+            .any(|c| matches!(c, Cmd::Comment(39, t) if t == "회의 주소")));
+        assert_eq!(h.items[1].comment, "회의 주소");
+        // Leaving the page keeps what is being typed as well.
+        h.comment_drafts.insert(38, ("둘".into(), edit));
+        h.idle();
+        assert!(cmds
+            .try_iter()
+            .any(|c| matches!(c, Cmd::Comment(38, t) if t == "둘")));
+    }
+
+    #[test]
+    fn a_limit_is_used_only_after_the_user_agreed() {
+        let ctx = egui::Context::default();
+        let (mut h, cmds, events) = page();
+        let limited = Settings {
+            count_limit: true,
+            max_items: 50,
+            ..h.settings.clone()
+        };
+        h.want_rules(limited.clone());
+        assert!(matches!(
+            cmds.try_iter().last(),
+            Some(Cmd::Policy { sure: false, .. })
+        ));
+        events.send(Event::PolicyAsks(150)).unwrap();
+        h.poll(&ctx);
+        assert!(matches!(h.confirm, Some(Confirm::Limit(150))));
+        assert!(!h.settings.count_limit, "not in use yet");
+        h.idle();
+        assert!(h.confirm.is_none() && h.wanted.is_none() && !h.settings.count_limit);
+        h.want_rules(limited);
+        events.send(Event::PolicyTaken).unwrap();
+        h.poll(&ctx);
+        assert!(h.settings.count_limit && h.settings.max_items == 50);
+        let _ = std::fs::remove_dir_all(&h.dir);
+    }
+}
+
 /// Uses the real Windows clipboard: run alone with
 /// `cargo test clipboard_history::live -- --ignored --test-threads=1`.
 #[cfg(all(test, windows))]
@@ -756,11 +1029,11 @@ mod live {
         h.poll(&ctx);
         assert!(h.items.is_empty());
         h.settings.ignore_own_copy = false;
-        h.policy_changed();
+        h.own_copy_changed();
         cb.set_text("OMJ own-copy included test").unwrap();
         wait(&mut h, &ctx, "own copy enabled", |h| h.items.len() == 1);
         h.settings.ignore_own_copy = true;
-        h.policy_changed();
+        h.own_copy_changed();
         cb.set_text("OMJ own-copy excluded again").unwrap();
         std::thread::sleep(Duration::from_millis(400));
         h.refresh();
@@ -798,7 +1071,7 @@ mod live {
         let ctx = egui::Context::default();
         let mut h = ClipboardHistory::start(&ctx);
         h.settings.ignore_own_copy = false;
-        h.policy_changed();
+        h.own_copy_changed();
         let mut cb = arboard::Clipboard::new().unwrap();
         cb.set_text("시작 전 내용").unwrap();
         std::thread::sleep(Duration::from_millis(300));
@@ -866,7 +1139,7 @@ mod live {
         let ctx = egui::Context::default();
         let mut h = ClipboardHistory::start(&ctx);
         h.settings.ignore_own_copy = false;
-        h.policy_changed();
+        h.own_copy_changed();
         let mut cb = arboard::Clipboard::new().unwrap();
         h.set_state(true, false);
         std::thread::sleep(Duration::from_millis(300));
@@ -917,7 +1190,7 @@ mod live {
         let ctx = egui::Context::default();
         let mut h = ClipboardHistory::start(&ctx);
         h.settings.ignore_own_copy = false;
-        h.policy_changed();
+        h.own_copy_changed();
         h.set_state(true, false);
         std::thread::sleep(Duration::from_millis(500));
         println!("READY");
@@ -931,8 +1204,8 @@ mod live {
                 seen = h.items.len();
                 for m in &h.items {
                     println!(
-                        "ITEM {} {} {:?} {} formats={} reduced={}",
-                        m.id, m.kind, m.summary, m.bytes, m.formats, m.reduced
+                        "ITEM {} {} {:?} {} reduced={}",
+                        m.id, m.kind, m.summary, m.bytes, m.reduced
                     );
                 }
                 println!("---");
@@ -960,7 +1233,7 @@ mod live {
         let ctx = egui::Context::default();
         let mut h = ClipboardHistory::start(&ctx);
         h.settings.ignore_own_copy = false;
-        h.policy_changed();
+        h.own_copy_changed();
         let mut cb = arboard::Clipboard::new().unwrap();
         h.set_state(true, false);
         std::thread::sleep(Duration::from_millis(400));
@@ -986,7 +1259,7 @@ mod live {
         let ctx = egui::Context::default();
         let mut h = ClipboardHistory::start(&ctx);
         h.settings.ignore_own_copy = false;
-        h.policy_changed();
+        h.own_copy_changed();
         let mut cb = arboard::Clipboard::new().unwrap();
         h.set_state(true, false);
         let mut t = 0.0;

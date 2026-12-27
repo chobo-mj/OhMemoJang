@@ -13,6 +13,8 @@ pub const MAX_TEXT_BYTES: usize = 2 << 20;
 pub const MAX_HTML_BYTES: usize = 4 << 20;
 pub const MAX_URL_BYTES: usize = 64 << 10;
 pub const MAX_ITEM_BYTES: usize = 32 << 20;
+/// A bitmap as another program offers it. It is stored as PNG, much smaller.
+pub const MAX_BITMAP_BYTES: usize = MAX_DECODE_BYTES as usize + 4096;
 pub const MAX_PIXELS: u64 = 20_000_000;
 pub const MAX_DECODE_BYTES: u64 = 80 << 20;
 pub const THUMB_SIZE: u32 = 256;
@@ -31,6 +33,7 @@ pub fn limit_of(key: &str) -> usize {
         K_TEXT => MAX_TEXT_BYTES,
         K_HTML => MAX_HTML_BYTES,
         K_URL => MAX_URL_BYTES,
+        K_DIB | K_DIBV5 => MAX_BITMAP_BYTES,
         _ => MAX_ITEM_BYTES,
     }
 }
@@ -478,6 +481,18 @@ pub fn rgba_to_dibv5(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A picture as PNG, packed quickly: a screenshot takes a fraction of the
+/// room its raw pixels need.
+pub fn rgba_to_png(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::ImageEncoder;
+    let mut out = Vec::new();
+    PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Sub)
+        .write_image(rgba, w, h, image::ExtendedColorType::Rgba8)
+        .ok()?;
+    Some(out)
+}
+
 /// RGBA scaled down to fit `max_side` (never enlarged).
 pub fn fit_rgba(w: u32, h: u32, rgba: Vec<u8>, max_side: u32) -> Option<(u32, u32, Vec<u8>)> {
     if w.max(h) <= max_side {
@@ -634,5 +649,28 @@ mod tests {
         let png = thumbnail_png(2, 2, rgba.clone()).unwrap();
         assert_eq!(validate_png(&png), Some((2, 2)));
         assert_eq!(png_to_rgba(&png).unwrap().2, rgba);
+        let png = rgba_to_png(2, 2, &rgba).unwrap();
+        assert_eq!(png_to_rgba(&png).unwrap(), (2, 2, rgba));
+    }
+
+    /// Packing a 4K screenshot is quick enough for the storage thread.
+    #[test]
+    #[ignore = "a measurement"]
+    fn packing_a_screenshot() {
+        let (w, h) = (3840u32, 2160u32);
+        let mut rgba = vec![255u8; (w * h * 4) as usize];
+        for (i, p) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = (i as u32 % w, i as u32 / w);
+            // Lines of "text" on a plain ground, and one photo-like part.
+            if x > 2600 && y > 1200 {
+                let v = (x * 7919 ^ y * 104_729).to_le_bytes();
+                p[..3].copy_from_slice(&[v[0], v[1], (x / 9) as u8]);
+            } else if y % 24 < 14 && (x / 3 + y * 5) % 7 < 3 {
+                p[..3].copy_from_slice(&[40, 40, 44]);
+            }
+        }
+        let t = std::time::Instant::now();
+        let png = rgba_to_png(w, h, &rgba).unwrap();
+        println!("{:?} -> {} KB", t.elapsed(), png.len() >> 10);
     }
 }

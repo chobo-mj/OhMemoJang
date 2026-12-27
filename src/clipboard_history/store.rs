@@ -57,7 +57,6 @@ pub struct ItemMeta {
     pub summary: String,
     pub meta: String,
     pub bytes: i64,
-    pub formats: String,
     pub reduced: bool,
     pub has_thumb: bool,
     /// The user's own note on the item.
@@ -109,9 +108,30 @@ pub struct Store {
     conn: Connection,
 }
 
+/// Why the history file could not be opened.
+enum Trouble {
+    /// The file itself is broken: it is put aside and a new one begins.
+    Damaged(String),
+    /// Everything else (a full disk, another program holding the file, a file
+    /// of a newer version): the file is good and stays where it is.
+    Other(String),
+}
+
+impl From<rusqlite::Error> for Trouble {
+    fn from(e: rusqlite::Error) -> Self {
+        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        match e.sqlite_error_code() {
+            Some(DatabaseCorrupt | NotADatabase) => Trouble::Damaged(e.to_string()),
+            _ => Trouble::Other(e.to_string()),
+        }
+    }
+}
+
 fn init(conn: &Connection) -> rusqlite::Result<()> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.busy_timeout(std::time::Duration::from_secs(3))?;
+    // What is deleted (a copied password) must not stay readable in the file.
+    conn.pragma_update(None, "secure_delete", "ON")?;
     // WAL is only meaningful for a file database; ignore the answer.
     let _ = conn.pragma_update(None, "journal_mode", "WAL");
     conn.pragma_update(None, "synchronous", "FULL")?;
@@ -163,49 +183,52 @@ fn init(conn: &Connection) -> rusqlite::Result<()> {
     if !has("pinned")? {
         conn.execute_batch("ALTER TABLE items ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")?;
     }
-    conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    if version != SCHEMA_VERSION {
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    }
     Ok(())
 }
 
 impl Store {
     /// Opens the database. A damaged file is kept next to the new one under
-    /// another name and the history starts empty; the note says so.
+    /// another name and the history starts empty; the note says so. A good
+    /// file that cannot be opened right now is left alone.
     pub fn open(path: &Path) -> Result<(Self, Option<String>), String> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        let try_open = || -> rusqlite::Result<Connection> {
+        let try_open = || -> Result<Connection, Trouble> {
             let conn = Connection::open(path)?;
             init(&conn)?;
             let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
             if check != "ok" {
-                return Err(rusqlite::Error::InvalidQuery);
+                return Err(Trouble::Damaged(check));
             }
             Ok(conn)
         };
-        match try_open() {
-            Ok(conn) => Ok((Self { conn }, None)),
-            Err(first) => {
-                let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
-                let kept = path.with_extension(format!("corrupt-{stamp}.db"));
-                for ext in ["", "-wal", "-shm"] {
-                    let mut from = path.as_os_str().to_owned();
-                    from.push(ext);
-                    let mut to = kept.as_os_str().to_owned();
-                    to.push(ext);
-                    let _ = std::fs::rename(from, to);
-                }
-                let conn = Connection::open(path).map_err(|e| format!("{first}; {e}"))?;
-                init(&conn).map_err(|e| e.to_string())?;
-                Ok((
-                    Self { conn },
-                    Some(format!(
-                        "기록 파일을 열 수 없어 {} 로 보관하고 빈 기록으로 시작했습니다",
-                        kept.display()
-                    )),
-                ))
-            }
+        let why = match try_open() {
+            Ok(conn) => return Ok((Self { conn }, None)),
+            Err(Trouble::Other(why)) => return Err(why),
+            Err(Trouble::Damaged(why)) => why,
+        };
+        let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+        let kept = path.with_extension(format!("corrupt-{stamp}.db"));
+        for ext in ["", "-wal", "-shm"] {
+            let mut from = path.as_os_str().to_owned();
+            from.push(ext);
+            let mut to = kept.as_os_str().to_owned();
+            to.push(ext);
+            let _ = std::fs::rename(from, to);
         }
+        let conn = Connection::open(path).map_err(|e| format!("{why}; {e}"))?;
+        init(&conn).map_err(|e| e.to_string())?;
+        Ok((
+            Self { conn },
+            Some(format!(
+                "기록 파일이 손상되어 {} 로 보관하고 빈 기록으로 시작했습니다",
+                kept.display()
+            )),
+        ))
     }
 
     #[cfg(test)]
@@ -255,7 +278,7 @@ impl Store {
                 params![id, kind, data],
             )?;
         }
-        retention(&tx, policy, now_ms)?;
+        retention(&tx, policy, now_ms, Some(id))?;
         tx.commit()?;
         Ok(id)
     }
@@ -294,25 +317,44 @@ impl Store {
                 return Ok(id);
             }
         }
-        let newest: Option<(i64, i64, String, String)> = self
+        type Newest = (i64, i64, String, String, String, bool);
+        let newest: Option<Newest> = self
             .conn
             .query_row(
-                "SELECT id,captured_at,kind,search_text FROM items
+                "SELECT id,captured_at,kind,search_text,comment,pinned FROM items
                  ORDER BY captured_at DESC, id DESC LIMIT 1",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get::<_, i64>(5)? != 0,
+                    ))
+                },
             )
             .optional()?;
-        if let Some((id, at, kind, text)) = newest {
-            if kind == item.kind
+        let first_half = newest.filter(|(_, at, kind, text, ..)| {
+            kind == item.kind
                 && !text.is_empty()
-                && text == item.search_text
+                && *text == item.search_text
                 && (0..=REPEAT_MS).contains(&(item.captured_ms - at))
-            {
-                self.delete(id)?;
+        });
+        let id = self.insert(item, policy, now_ms)?;
+        if let Some((old, _, _, _, comment, pinned)) = first_half {
+            // The item may be an older one that was pinned or has a comment
+            // and only came to the top again: what the user put on it stays.
+            if pinned || !comment.is_empty() {
+                self.conn.execute(
+                    "UPDATE items SET comment=?2, pinned=?3 WHERE id=?1",
+                    params![id, comment, pinned as i64],
+                )?;
             }
+            self.delete(old)?;
         }
-        self.insert(item, policy, now_ms)
+        Ok(id)
     }
 
     fn same_formats(&self, id: i64, formats: &[FormatRow]) -> rusqlite::Result<bool> {
@@ -327,15 +369,29 @@ impl Store {
     /// Time, count, then capacity. Returns the number of deleted items.
     pub fn apply_retention(&mut self, policy: &Policy, now_ms: i64) -> rusqlite::Result<usize> {
         let tx = self.conn.transaction()?;
-        let n = retention(&tx, policy, now_ms)?;
+        let n = retention(&tx, policy, now_ms, None)?;
         tx.commit()?;
         Ok(n)
+    }
+
+    /// How many items the time and count rules of `policy` would delete now.
+    pub fn would_delete(&self, policy: &Policy, now_ms: i64) -> rusqlite::Result<i64> {
+        let cutoff = match policy.retention_days {
+            0 => i64::MIN,
+            days => now_ms - days as i64 * DAY_MS,
+        };
+        self.conn.query_row(
+            "SELECT COUNT(*) FROM items WHERE pinned=0 AND (captured_at<?1 OR id NOT IN
+             (SELECT id FROM items WHERE pinned=0
+              ORDER BY captured_at DESC, id DESC LIMIT ?2))",
+            params![cutoff, policy.max_items as i64],
+            |r| r.get(0),
+        )
     }
 
     pub fn list(&self, q: &Query) -> rusqlite::Result<Vec<ItemMeta>> {
         let mut sql = String::from(
             "SELECT i.id,i.captured_at,i.kind,i.summary,i.meta,i.total_bytes,i.reduced,
-                (SELECT group_concat(format_key,',') FROM item_formats f WHERE f.item_id=i.id),
                 EXISTS(SELECT 1 FROM item_previews p WHERE p.item_id=i.id AND p.kind='thumb'),
                 i.comment,i.pinned
              FROM items i WHERE 1=1",
@@ -381,10 +437,9 @@ impl Store {
                 meta: r.get(4)?,
                 bytes: r.get(5)?,
                 reduced: r.get(6)?,
-                formats: r.get::<_, Option<String>>(7)?.unwrap_or_default(),
-                has_thumb: r.get(8)?,
-                comment: r.get(9)?,
-                pinned: r.get::<_, i64>(10)? != 0,
+                has_thumb: r.get(7)?,
+                comment: r.get(8)?,
+                pinned: r.get::<_, i64>(9)? != 0,
             })
         })?;
         rows.collect()
@@ -440,13 +495,25 @@ impl Store {
     }
     /// Clears the history except pinned items and items with a comment.
     pub fn delete_unprotected(&mut self) -> rusqlite::Result<usize> {
-        self.conn
-            .execute("DELETE FROM items WHERE pinned=0 AND trim(comment)=''", [])
+        let n = self
+            .conn
+            .execute("DELETE FROM items WHERE pinned=0 AND trim(comment)=''", [])?;
+        self.shrink();
+        Ok(n)
     }
     pub fn delete_all(&mut self) -> rusqlite::Result<usize> {
         let n = self.conn.execute("DELETE FROM items", [])?;
-        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        self.shrink();
         Ok(n)
+    }
+    /// Gives the space of deleted items back to the disk.
+    fn shrink(&mut self) {
+        let _ = self.conn.execute_batch("VACUUM;");
+        self.empty_log();
+    }
+    /// The log still holds what was deleted until it is written over.
+    pub fn empty_log(&mut self) {
+        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
     }
     pub fn count(&self) -> rusqlite::Result<i64> {
         self.conn
@@ -460,7 +527,15 @@ impl Store {
     }
 }
 
-fn retention(tx: &Connection, p: &Policy, now_ms: i64) -> rusqlite::Result<usize> {
+/// Applies the rules; `new` is an item that was just stored and stays.
+/// Pinned items stay too, and count toward neither the number kept nor the
+/// room: enough of them would otherwise push out every new copy at once.
+fn retention(
+    tx: &Connection,
+    p: &Policy,
+    now_ms: i64,
+    new: Option<i64>,
+) -> rusqlite::Result<usize> {
     let mut deleted = 0;
     if p.retention_days > 0 {
         let cutoff = now_ms - p.retention_days as i64 * DAY_MS;
@@ -469,20 +544,22 @@ fn retention(tx: &Connection, p: &Policy, now_ms: i64) -> rusqlite::Result<usize
             [cutoff],
         )?;
     }
-    // Pinned items stay and do not count toward the number kept.
     deleted += tx.execute(
         "DELETE FROM items WHERE id IN
          (SELECT id FROM items WHERE pinned=0
           ORDER BY captured_at DESC, id DESC LIMIT -1 OFFSET ?1)",
         [p.max_items as i64],
     )?;
-    let mut total: i64 =
-        tx.query_row("SELECT COALESCE(SUM(total_bytes),0) FROM items", [], |r| {
-            r.get(0)
-        })?;
+    let mut total: i64 = tx.query_row(
+        "SELECT COALESCE(SUM(total_bytes),0) FROM items WHERE pinned=0",
+        [],
+        |r| r.get(0),
+    )?;
     if total as u64 > p.max_total_bytes {
+        // Pictures first: a few of them take the room of thousands of texts.
         let mut st = tx.prepare(
-            "SELECT id,total_bytes FROM items WHERE pinned=0 ORDER BY captured_at ASC, id ASC",
+            "SELECT id,total_bytes FROM items WHERE pinned=0
+             ORDER BY kind<>'image', captured_at ASC, id ASC",
         )?;
         let rows: Vec<(i64, i64)> = st
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -490,6 +567,9 @@ fn retention(tx: &Connection, p: &Policy, now_ms: i64) -> rusqlite::Result<usize
         for (id, bytes) in rows {
             if total as u64 <= p.max_total_bytes {
                 break;
+            }
+            if Some(id) == new {
+                continue;
             }
             deleted += tx.execute("DELETE FROM items WHERE id=?1", [id])?;
             total -= bytes;
@@ -666,6 +746,148 @@ mod tests {
             Err(InsertError::TooLarge)
         ));
         assert_eq!(ids(&s), vec![2]);
+    }
+
+    #[test]
+    fn pictures_make_room_before_texts_and_pins_take_none() {
+        let mut s = Store::memory();
+        let p = Policy {
+            max_items: 100,
+            retention_days: 0,
+            max_total_bytes: 100,
+        };
+        let picture = |ms, bytes| NewItem {
+            kind: "image",
+            ..item(ms, "", bytes)
+        };
+        s.insert(&item(1, "old text", 5), &p, 10).unwrap();
+        s.insert(&picture(2, 60), &p, 10).unwrap();
+        s.insert(&picture(3, 60), &p, 10).unwrap();
+        assert_eq!(
+            ids(&s),
+            vec![3, 1],
+            "the older picture went, the text stayed"
+        );
+        // Pinned pictures never push out what is copied after them.
+        s.set_pinned(3, true).unwrap();
+        s.insert(&picture(4, 90), &p, 10).unwrap();
+        s.set_pinned(4, true).unwrap();
+        let new = s.insert(&item(5, "new text", 90), &p, 10).unwrap();
+        assert!(ids(&s).contains(&new) && ids(&s).contains(&1));
+        // The newest item stays even when only texts are left to delete.
+        let newer = s.insert(&picture(6, 100), &p, 10).unwrap();
+        assert!(ids(&s).contains(&newer));
+        assert_eq!(ids(&s).len(), 3, "both pins and the newest");
+    }
+
+    #[test]
+    fn a_limit_tells_first_what_it_would_delete() {
+        let mut s = Store::memory();
+        let keep = Policy {
+            max_items: 1000,
+            retention_days: 0,
+            ..Default::default()
+        };
+        let now = 100 * DAY_MS;
+        for k in 0..10 {
+            s.insert(&item(now - k * DAY_MS, &format!("t{k}"), 1), &keep, now)
+                .unwrap();
+        }
+        assert_eq!(s.would_delete(&keep, now).unwrap(), 0);
+        let five = Policy {
+            max_items: 5,
+            ..keep
+        };
+        assert_eq!(s.would_delete(&five, now).unwrap(), 5);
+        let both = Policy {
+            retention_days: 7,
+            ..five
+        };
+        assert_eq!(s.would_delete(&both, now).unwrap(), 5);
+        assert_eq!(ids(&s).len(), 10, "asking deletes nothing");
+        assert_eq!(s.apply_retention(&both, now).unwrap(), 5);
+    }
+
+    #[test]
+    fn the_second_half_of_a_copy_keeps_the_pin_and_the_comment() {
+        let mut s = Store::memory();
+        let p = Policy {
+            retention_days: 0,
+            ..Default::default()
+        };
+        let old = s.insert(&item(1, "주소", 4), &p, 1).unwrap();
+        s.set_pinned(old, true).unwrap();
+        s.set_comment(old, "본사").unwrap();
+        s.insert(&item(2, "other", 4), &p, 2).unwrap();
+        // The same text is copied again: first as text, then with HTML.
+        s.insert_unless_repeat(&item(50_000, "주소", 4), &p, 50_000)
+            .unwrap();
+        let mut richer = item(50_300, "주소", 4);
+        richer.formats.push(FormatRow {
+            key: "html".into(),
+            derived: false,
+            data: b"<b>".to_vec(),
+        });
+        let id = s.insert_unless_repeat(&richer, &p, 50_300).unwrap();
+        let all = s
+            .list(&Query {
+                limit: 9,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].id, id);
+        assert!(all[0].pinned && all[0].comment == "본사");
+        assert_eq!(s.formats(id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn only_a_broken_file_is_put_aside() {
+        let dir = std::env::temp_dir().join(format!("omj-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("clipboard.db");
+        {
+            let (mut s, note) = Store::open(&path).unwrap();
+            assert!(note.is_none());
+            s.insert(&item(1, "비밀번호1234", 4), &Policy::default(), 1)
+                .unwrap();
+            // Written by a newer version of the program.
+            s.conn.pragma_update(None, "user_version", 99).unwrap();
+        }
+        assert!(Store::open(&path).is_err(), "not opened, not replaced");
+        let files = || {
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .filter(|f| {
+                    let name = f.as_ref().unwrap().file_name();
+                    name.to_string_lossy().contains("corrupt")
+                })
+                .count()
+        };
+        assert_eq!(files(), 0);
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+            .unwrap();
+        drop(conn);
+        {
+            let (mut s, note) = Store::open(&path).unwrap();
+            assert!(note.is_none());
+            assert_eq!(s.count().unwrap(), 1, "the history is still there");
+            s.delete_all().unwrap();
+        }
+        let left = std::fs::read(&path).unwrap();
+        let text = "비밀번호1234".as_bytes();
+        assert!(
+            !left.windows(text.len()).any(|w| w == text),
+            "nothing of a deleted item is left in the file"
+        );
+        std::fs::write(&path, vec![7u8; 9000]).unwrap();
+        let (s, note) = Store::open(&path).unwrap();
+        assert!(note.is_some() && files() == 1);
+        assert_eq!(s.count().unwrap(), 0);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

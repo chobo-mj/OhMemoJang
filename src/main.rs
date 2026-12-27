@@ -12,6 +12,7 @@ mod content_collections;
 mod desktop;
 mod dragging;
 mod extras;
+mod files;
 mod float;
 mod guide;
 #[cfg(test)]
@@ -33,6 +34,7 @@ mod refinements;
 mod repeat;
 mod schedule;
 mod selection;
+mod session;
 mod settings;
 mod shortcut_settings;
 mod storage;
@@ -173,6 +175,7 @@ struct App {
     toast_shown: (String, f64),
     /// What the button of the message named here takes back.
     undo: Option<(String, message::Undo)>,
+    jobs: files::Jobs,
     arrange: Option<studio::Arrange>,
     date_edit: String,
     time_edit: String,
@@ -288,6 +291,7 @@ impl App {
         }
         toast::take_queued();
         wake::watch_hotkeys();
+        session::watch();
         a.apply_shortcuts();
         Ok(a)
     }
@@ -359,6 +363,7 @@ impl App {
             toast: String::new(),
             toast_shown: (String::new(), 0.),
             undo: None,
+            jobs: Default::default(),
             arrange: None,
             date_edit: String::new(),
             time_edit: String::new(),
@@ -398,50 +403,29 @@ impl App {
     /// holds does not keep the others from working.
     fn apply_shortcuts(&mut self) {
         let clipboy_on = self.clipboard.clipboy_enabled();
-        let wanted: Vec<(bool, Option<HotKey>)> = (0..self.shortcuts.len())
+        let wanted: Vec<Option<HotKey>> = (0..self.shortcuts.len())
+            .filter(|k| *k < self.registered.len())
             .map(|k| {
-                let on = k != shortcut_settings::CLIPBOY || clipboy_on;
-                let key = keys::Combo::parse(&self.shortcuts[k]).and_then(|c| c.to_hotkey());
-                (on, key)
+                if k == shortcut_settings::CLIPBOY && !clipboy_on {
+                    return None;
+                }
+                keys::Combo::parse(&self.shortcuts[k]).and_then(|c| c.to_hotkey())
             })
             .collect();
         self.clipboard.set_clipboy_key(keys::Combo::parse(
             &self.shortcuts[shortcut_settings::CLIPBOY],
         ));
-        let ids: Vec<u32> = wanted
-            .iter()
-            .filter(|w| w.0)
-            .filter_map(|w| w.1.map(|h| h.id()))
-            .collect();
-        if ids.iter().collect::<std::collections::HashSet<_>>().len() != ids.len() {
-            self.hotkey_status = "각 동작에 서로 다른 단축키를 지정하세요".into();
-            return;
-        }
-        let Some(m) = &self.hotkeys else {
-            self.hotkey_status = "전역 단축키를 시작할 수 없습니다".into();
-            return;
-        };
-        for h in self.registered.iter_mut().filter_map(Option::take) {
-            let _ = m.unregister(h);
-        }
-        let mut failed = vec![];
-        for (k, (on, key)) in wanted.into_iter().enumerate() {
-            if !on {
-                continue;
+        if let Some(m) = &self.hotkeys {
+            for h in self.registered.iter_mut().filter_map(Option::take) {
+                let _ = m.unregister(h);
             }
-            match key {
-                Some(h) if m.register(h).is_ok() => self.registered[k] = Some(h),
-                _ => failed.push(shortcut_settings::GLOBAL[k]),
+            // Two actions with the same keys (an old save): the first has them.
+            let mut seen = std::collections::HashSet::new();
+            for (k, key) in wanted.into_iter().enumerate() {
+                self.registered[k] = key.filter(|h| seen.insert(h.id()) && m.register(*h).is_ok());
             }
         }
-        self.hotkey_status = if failed.is_empty() {
-            "전역 단축키 사용 중 · 앱 실행 중에 동작".into()
-        } else {
-            format!(
-                "{}: 다른 프로그램이 쓰고 있어 동작하지 않아요 · 다른 키로 바꿔 주세요",
-                failed.join(", ")
-            )
-        };
+        self.hotkey_status = self.hotkeys_said();
     }
     fn shortcut_label(&self, action: usize) -> String {
         match (
@@ -579,8 +563,12 @@ impl eframe::App for App {
             return;
         }
         self.follow_midnight();
+        self.finish_jobs();
         // A lock expiring while the app slept must precede hover and drop.
         self.auto_relock();
+        if session::take_locked() {
+            self.lock_opened();
+        }
         self.finish_sticker_drag(ctx);
         self.finish_note_drag(ctx);
         self.clipboard.poll(ctx);
@@ -903,7 +891,12 @@ impl App {
         if ctx.input_mut(|i| consume(i, Action::Project)) {
             self.desktop.project_popup = true;
         }
-        if ctx.input_mut(|i| consume(i, Action::Find)) {
+        // The list of all memos has a replacement of its own; elsewhere in
+        // this window the keys for replacing search as well.
+        let list = self.page == 4 && !self.settings;
+        let find =
+            ctx.input_mut(|i| consume(i, Action::Find) | (!list && consume(i, Action::Replace)));
+        if find {
             self.search_shortcut();
         }
         if ctx.input_mut(|i| consume(i, Action::Topmost)) {

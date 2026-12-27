@@ -1,5 +1,6 @@
 //! Collections projected from the live memo documents, rather than sample flags.
 use crate::composer::{Block, Picture, Table};
+use crate::files::Pick;
 use crate::*;
 use std::borrow::Cow;
 use std::io::{Cursor, Write};
@@ -331,14 +332,12 @@ impl App {
         if listing.total == 0 {
             self.content_selection.retain_visible(&[]);
             self.content_delete_dialog(ui.ctx(), false);
-            if empty_with_example(
+            crate::ui::empty_state(
                 ui,
                 crate::icons::Icon::Grid,
-                "메모에 붙여 넣은 표가 없습니다",
-                "표를 복사해 메모 본문에 붙여 넣으면 여기에 모입니다",
-            ) {
-                self.real_table_gallery(ui);
-            }
+                "메모에 넣은 표가 없어요",
+                "메모에 표를 붙여 넣으면 여기에 모여요",
+            );
             return;
         }
         ui.horizontal(|ui| {
@@ -490,14 +489,12 @@ impl App {
         if listing.total == 0 {
             self.content_selection.retain_visible(&[]);
             self.content_delete_dialog(ui.ctx(), true);
-            if empty_with_example(
+            crate::ui::empty_state(
                 ui,
                 crate::icons::Icon::Grid,
-                "메모에 붙여 넣은 이미지가 없습니다",
-                "이미지를 복사해 메모 본문에 붙여 넣으면 여기에 모입니다",
-            ) {
-                self.real_image_gallery(ui);
-            }
+                "메모에 넣은 그림이 없어요",
+                "메모에 그림을 붙여 넣으면 여기에 모여요",
+            );
             return;
         }
         ui.label(format!(
@@ -707,7 +704,7 @@ impl App {
             self.run_content_action(ui, action, &self.selected_content(keys));
         } else if let Some((action, key)) = single {
             if action == ContentAction::Export {
-                self.save_one_image(key);
+                self.save_one_image(ui.ctx(), key);
             } else {
                 self.run_content_action(ui, action, &[key]);
             }
@@ -777,37 +774,39 @@ impl App {
                 }
             }
             ContentAction::Export if first.image => {
-                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                    let mut saved = 0;
-                    for (i, t, b) in sources {
-                        if let Block::Picture(picture) =
-                            &self.data.notes[i].document.tabs[t].blocks[b]
-                        {
-                            let stem = format!(
-                                "memo-{}-{}-{}-{}",
-                                i + 1,
-                                t + 1,
-                                b + 1,
-                                safe_stem(&picture.name)
-                            );
-                            if picture_png(picture)
-                                .and_then(|bytes| write_unique_png(&folder, &stem, &bytes))
-                                .is_ok()
-                            {
-                                saved += 1;
+                let pictures: Vec<(String, Picture)> = sources
+                    .iter()
+                    .filter_map(|&(i, t, b)| {
+                        let Block::Picture(p) = &self.data.notes[i].document.tabs[t].blocks[b]
+                        else {
+                            return None;
+                        };
+                        let name = safe_stem(&p.name);
+                        let stem = format!("memo-{}-{}-{}-{name}", i + 1, t + 1, b + 1);
+                        Some((stem, p.clone()))
+                    })
+                    .collect();
+                let dialog = rfd::FileDialog::new();
+                self.ask_file(ui.ctx(), Pick::Folder, dialog, move |app, folder| {
+                    app.toast = format!("그림 {}개를 저장하고 있어요…", pictures.len());
+                    app.work("export-pictures", move || {
+                        let saved = pictures
+                            .iter()
+                            .filter(|(stem, picture)| {
+                                picture_png(picture)
+                                    .and_then(|bytes| write_unique_png(&folder, stem, &bytes))
+                                    .is_ok()
+                            })
+                            .count();
+                        let failed = pictures.len() - saved;
+                        Box::new(move |app| {
+                            app.toast = match failed {
+                                0 => format!("그림 {saved}개를 저장했어요"),
+                                n => format!("그림 {saved}개를 저장했고 {n}개는 저장하지 못했어요"),
                             }
-                        }
-                    }
-                    let failed = keys.len() - saved;
-                    self.toast = format!(
-                        "이미지 {saved}개 저장{}",
-                        if failed > 0 {
-                            format!(" · {failed}개 실패")
-                        } else {
-                            String::new()
-                        }
-                    );
-                }
+                        })
+                    });
+                });
             }
             ContentAction::Copy | ContentAction::Export => {
                 let tables = sources.iter().filter_map(|&(i, t, b)| {
@@ -823,39 +822,41 @@ impl App {
                     self.toast = result
                         .map(|_| format!("표 {}개를 복사했습니다", keys.len()))
                         .unwrap_or_else(|e| format!("복사 실패: {e}"));
-                } else if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("HTML", &["html"])
-                    .set_file_name("tables.html")
-                    .save_file()
-                {
+                } else {
                     let html = format!(
                         "<!doctype html><meta charset=\"utf-8\"><title>OhMemoJang</title>\n{html}"
                     );
-                    self.toast = std::fs::write(path, html)
-                        .map(|_| format!("표 {}개를 저장했습니다", keys.len()))
-                        .unwrap_or_else(|e| format!("저장 실패: {e}"));
+                    let count = keys.len();
+                    let dialog = rfd::FileDialog::new()
+                        .add_filter("HTML", &["html"])
+                        .set_file_name("tables.html");
+                    self.ask_file(ui.ctx(), Pick::Save, dialog, move |app, path| {
+                        app.toast = std::fs::write(path, html)
+                            .map(|_| format!("표 {count}개를 저장했습니다"))
+                            .unwrap_or_else(|e| format!("저장 실패: {e}"));
+                    });
                 }
             }
         }
     }
 
-    fn save_one_image(&mut self, key: ContentKey) {
+    fn save_one_image(&mut self, ctx: &egui::Context, key: ContentKey) {
         let Some((i, t, b)) = self.content_source(key) else {
             return;
         };
         let Block::Picture(picture) = &self.data.notes[i].document.tabs[t].blocks[b] else {
             return;
         };
-        if let Some(path) = rfd::FileDialog::new()
+        let picture = picture.clone();
+        let dialog = rfd::FileDialog::new()
             .add_filter("PNG 이미지", &["png"])
-            .set_file_name(format!("{}.png", safe_stem(&picture.name)))
-            .save_file()
-        {
-            self.toast = picture_png(picture)
+            .set_file_name(format!("{}.png", safe_stem(&picture.name)));
+        self.ask_file(ctx, Pick::Save, dialog, move |app, path| {
+            app.toast = picture_png(&picture)
                 .and_then(|bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()))
                 .map(|_| "이미지를 저장했습니다".into())
                 .unwrap_or_else(|e| format!("저장 실패: {e}"));
-        }
+        });
     }
 
     fn content_delete_dialog(&mut self, ctx: &egui::Context, image: bool) {
@@ -934,42 +935,6 @@ fn table_batch_formats<'a>(tables: impl Iterator<Item = &'a Table>) -> (String, 
     (html.join("\n"), text.join("\r\n"))
 }
 
-/// An empty collection: a placeholder plus a toggle that shows example
-/// content. Returns whether the example is shown.
-fn empty_with_example(
-    ui: &mut egui::Ui,
-    icon: crate::icons::Icon,
-    title: &str,
-    hint: &str,
-) -> bool {
-    let id = ui.id().with(("show_example", title));
-    let mut show = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
-    crate::ui::card(ui, |ui| {
-        ui.set_width(ui.available_width());
-        crate::ui::empty_state(ui, icon, title, hint);
-        ui.vertical_centered(|ui| {
-            if crate::ui::pill(
-                ui,
-                show,
-                if show {
-                    "예시 숨기기"
-                } else {
-                    "예시 보기"
-                },
-            )
-            .clicked()
-            {
-                show = !show;
-            }
-            ui.add_space(10.);
-        });
-    });
-    ui.data_mut(|d| d.insert_temp(id, show));
-    if show {
-        ui.add_space(12.);
-    }
-    show
-}
 fn table_html(table: &Table) -> String {
     crate::table_edit::table_html(table)
 }
@@ -998,6 +963,10 @@ fn validate_picture(p: &Picture) -> Result<(), String> {
 
 fn picture_png(p: &Picture) -> Result<Vec<u8>, String> {
     validate_picture(p)?;
+    // A stored picture is a PNG file already.
+    if let Some(bytes) = crate::storage::stored_png(p) {
+        return Ok(bytes);
+    }
     let image = image::RgbaImage::from_raw(p.width as u32, p.height as u32, p.rgba().into_owned())
         .ok_or("이미지 변환 실패")?;
     let mut bytes = Cursor::new(Vec::new());
@@ -1089,28 +1058,92 @@ fn save_icon(ui: &mut egui::Ui) -> egui::Response {
     r.on_hover_text("다른 이름으로 저장")
 }
 
+/// Letters for the picture of a table: outlines are read from the font file
+/// one by one as they are needed, and the font is let go with the picture.
+struct Letters {
+    font: ab_glyph::FontVec,
+    /// Pixels per em.
+    size: f32,
+}
+impl Letters {
+    fn new(size: f32) -> Option<Self> {
+        let bytes = std::fs::read("C:/Windows/Fonts/malgun.ttf").ok()?;
+        let font = ab_glyph::FontVec::try_from_vec(bytes).ok()?;
+        Some(Self { font, size })
+    }
+    fn scale(&self) -> ab_glyph::PxScale {
+        use ab_glyph::Font;
+        let em = self.font.units_per_em().unwrap_or(1000.);
+        ab_glyph::PxScale::from(self.size * self.font.height_unscaled() / em)
+    }
+    fn advance(&self, ch: char) -> f32 {
+        use ab_glyph::{Font, ScaleFont};
+        let font = self.font.as_scaled(self.scale());
+        font.h_advance(font.glyph_id(ch))
+    }
+    fn lines(&self, text: &str, width: f32) -> Vec<String> {
+        let mut lines = vec![];
+        let mut line = String::new();
+        let mut advance = 0.;
+        for ch in text.chars().filter(|c| *c != '\r') {
+            if ch == '\n' {
+                lines.push(std::mem::take(&mut line));
+                advance = 0.;
+                continue;
+            }
+            let step = self.advance(ch);
+            if advance + step > width && !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+                advance = 0.;
+            }
+            line.push(ch);
+            advance += step;
+        }
+        lines.push(line);
+        lines
+    }
+    fn draw(&self, image: &mut image::RgbaImage, text: &str, x: u32, y: u32) {
+        use ab_glyph::{point, Font};
+        let mut left = x as f32;
+        for ch in text.chars() {
+            let glyph = self
+                .font
+                .glyph_id(ch)
+                .with_scale_and_position(self.scale(), point(left.round(), y as f32 + self.size));
+            if let Some(shape) = self.font.outline_glyph(glyph) {
+                let at = shape.px_bounds().min;
+                shape.draw(|dx, dy, cover| {
+                    let (px, py) = (at.x as i32 + dx as i32, at.y as i32 + dy as i32);
+                    if px < 0 || py < 0 {
+                        return;
+                    }
+                    let Some(p) = image.get_pixel_mut_checked(px as u32, py as u32) else {
+                        return;
+                    };
+                    let cover = cover.clamp(0., 1.);
+                    for c in 0..3 {
+                        p[c] = (p[c] as f32 * (1. - cover) + 48. * cover) as u8;
+                    }
+                });
+            }
+            left += self.advance(ch);
+        }
+    }
+}
+
 fn table_image(table: &Table) -> Result<image::RgbaImage, String> {
-    static FONT: std::sync::OnceLock<Option<fontdue::Font>> = std::sync::OnceLock::new();
-    let font = FONT
-        .get_or_init(|| {
-            std::fs::read("C:/Windows/Fonts/malgun.ttf")
-                .ok()
-                .and_then(|b| fontdue::Font::from_bytes(b, fontdue::FontSettings::default()).ok())
-        })
-        .as_ref()
-        .ok_or("표 이미지 복사에 필요한 글꼴을 읽지 못했습니다")?;
+    let letters = Letters::new(17.).ok_or("표 이미지 복사에 필요한 글꼴을 읽지 못했습니다")?;
     let columns = table.cells.iter().map(Vec::len).max().unwrap_or(0);
     if columns == 0 || table.cells.is_empty() || columns > 20 || table.cells.len() > 100 {
         return Err("복사할 표의 크기를 확인해 주세요".into());
     }
     let width = 180u32;
-    let size = 17.;
     let rows: Vec<Vec<Vec<String>>> = table
         .cells
         .iter()
         .map(|row| {
             row.iter()
-                .map(|c| wrapped_lines(&c.text, width as f32 - 18., size, font))
+                .map(|c| letters.lines(&c.text, width as f32 - 18.))
                 .collect()
         })
         .collect();
@@ -1122,93 +1155,38 @@ fn table_image(table: &Table) -> Result<image::RgbaImage, String> {
     if total > 8192 {
         return Err("표가 너무 길어 이미지로 복사할 수 없습니다. 표로 복사를 사용해 주세요".into());
     }
+    let line = image::Rgba([205, 205, 200, 255]);
     let mut image = image::RgbaImage::from_pixel(
         columns as u32 * width + 1,
         total,
         image::Rgba([255, 254, 252, 255]),
     );
     let mut top = 0;
-    for (ri, row) in rows.iter().enumerate() {
+    for (row, height) in rows.iter().zip(&heights) {
         for (ci, cell) in row.iter().enumerate() {
-            for (li, line) in cell.iter().enumerate() {
-                draw_line(
+            for (li, text) in cell.iter().enumerate() {
+                letters.draw(
                     &mut image,
-                    font,
-                    line,
+                    text,
                     ci as u32 * width + 9,
                     top + 8 + li as u32 * 23,
-                    size,
                 );
             }
         }
-        top += heights[ri];
+        top += height;
         for x in 0..image.width() {
-            image.put_pixel(x, top, image::Rgba([205, 205, 200, 255]));
+            image.put_pixel(x, top, line);
         }
     }
-    for col in 0..=columns {
-        let x = col as u32 * width;
+    for x in (0..=columns).map(|c| c as u32 * width) {
         for y in 0..image.height() {
-            image.put_pixel(x, y, image::Rgba([205, 205, 200, 255]));
+            image.put_pixel(x, y, line);
         }
     }
     for x in 0..image.width() {
-        image.put_pixel(x, 0, image::Rgba([205, 205, 200, 255]));
+        image.put_pixel(x, 0, line);
     }
     Ok(image)
-}
-
-fn wrapped_lines(text: &str, width: f32, size: f32, font: &fontdue::Font) -> Vec<String> {
-    let mut lines = vec![];
-    let mut line = String::new();
-    let mut advance = 0.;
-    for ch in text.chars() {
-        if ch == '\n' {
-            lines.push(std::mem::take(&mut line));
-            advance = 0.;
-            continue;
-        }
-        if ch == '\r' {
-            continue;
-        }
-        let step = font.metrics(ch, size).advance_width;
-        if advance + step > width && !line.is_empty() {
-            lines.push(std::mem::take(&mut line));
-            advance = 0.;
-        }
-        line.push(ch);
-        advance += step;
-    }
-    lines.push(line);
-    lines
-}
-
-fn draw_line(
-    image: &mut image::RgbaImage,
-    font: &fontdue::Font,
-    text: &str,
-    x: u32,
-    y: u32,
-    size: f32,
-) {
-    let mut left = x as i32;
-    for ch in text.chars() {
-        let (m, raster) = font.rasterize(ch, size);
-        for row in 0..m.height {
-            for col in 0..m.width {
-                let xx = left + m.xmin + col as i32;
-                let yy = y as i32 + size as i32 - m.height as i32 - m.ymin + row as i32;
-                if xx >= 0 && yy >= 0 && xx < image.width() as i32 && yy < image.height() as i32 {
-                    let alpha = raster[row * m.width + col] as f32 / 255.;
-                    let p = image.get_pixel_mut(xx as u32, yy as u32);
-                    for c in 0..3 {
-                        p[c] = (p[c] as f32 * (1. - alpha) + 48. * alpha) as u8;
-                    }
-                }
-            }
-        }
-        left += m.advance_width.ceil() as i32;
-    }
 }
 
 #[cfg(test)]

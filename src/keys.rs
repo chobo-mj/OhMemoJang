@@ -339,8 +339,11 @@ pub fn set(a: Action, c: &Combo) -> bool {
 }
 
 fn hit(e: &egui::Event, s: &egui::KeyboardShortcut) -> bool {
-    matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. }
-        if *key == s.logical_key && modifiers.matches_exact(s.modifiers))
+    // With Shift held the pressed character is another one (";" is ":"), so
+    // the key itself counts then as well.
+    matches!(e, egui::Event::Key { key, physical_key, pressed: true, modifiers, .. }
+        if (*key == s.logical_key || modifiers.shift && *physical_key == Some(s.logical_key))
+            && modifiers.matches_exact(s.modifiers))
 }
 
 /// The shortcut for `a` was pressed this frame: taken out of the input so
@@ -366,6 +369,16 @@ pub enum Recorded {
     Cancel,
     /// A key that cannot be part of a shortcut.
     Unsupported,
+}
+
+/// How far the recorder is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Recording {
+    /// Being started. Security software may look at it first.
+    Starting,
+    Ready,
+    /// It could not start, or ended by itself.
+    Failed,
 }
 
 pub use rec::{recorder_parent, run_recorder, Recorder};
@@ -400,7 +413,7 @@ fn parse_recorded(line: &str) -> Option<Recorded> {
 /// that process's window in front, which is where the user presses them.
 #[cfg(windows)]
 mod rec {
-    use super::{parse_recorded, recorded_line, Combo, Recorded};
+    use super::{parse_recorded, recorded_line, Combo, Recorded, Recording};
     use eframe::egui;
     use std::cell::RefCell;
     use std::collections::HashSet;
@@ -585,12 +598,19 @@ mod rec {
         }
     }
 
+    /// How long the recorder may take to start.
+    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
+
     pub struct Recorder {
         out: Arc<Mutex<Option<Recorded>>>,
+        state: Arc<Mutex<Recording>>,
+        started: std::time::Instant,
         child: Option<std::process::Child>,
     }
 
     impl Recorder {
+        /// Starts it and returns at once: the window goes on being drawn while
+        /// the second copy of the program comes up.
         pub fn start(ctx: &egui::Context) -> Option<Self> {
             use std::os::windows::process::CommandExt;
             use std::process::{Command, Stdio};
@@ -609,18 +629,18 @@ mod rec {
                 return None;
             };
             let out = Arc::new(Mutex::new(None));
-            let (ready, started) = std::sync::mpsc::sync_channel(1);
-            let (seen, ctx) = (out.clone(), ctx.clone());
+            let state = Arc::new(Mutex::new(Recording::Starting));
+            let (seen, now, ctx) = (out.clone(), state.clone(), ctx.clone());
             std::thread::spawn(move || {
+                let tell = |s| {
+                    *now.lock().unwrap_or_else(|e| e.into_inner()) = s;
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                };
                 for line in std::io::BufReader::new(lines).lines() {
                     let Ok(line) = line else { break };
                     match line.trim() {
-                        "ready" => {
-                            let _ = ready.try_send(true);
-                        }
-                        "failed" => {
-                            let _ = ready.try_send(false);
-                        }
+                        "ready" => tell(Recording::Ready),
+                        "failed" => break,
                         l => {
                             if let Some(r) = parse_recorded(l) {
                                 *seen.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
@@ -629,20 +649,21 @@ mod rec {
                         }
                     }
                 }
+                tell(Recording::Failed);
             });
-            let mut me = Self {
+            Some(Self {
                 out,
+                state,
+                started: std::time::Instant::now(),
                 child: Some(child),
-            };
-            match started.recv_timeout(std::time::Duration::from_secs(3)) {
-                Ok(true) => Some(me),
-                _ => {
-                    if let Some(mut c) = me.child.take() {
-                        let _ = c.kill();
-                        let _ = c.wait();
-                    }
-                    None
-                }
+            })
+        }
+
+        pub fn state(&self) -> Recording {
+            let state = *self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match state {
+                Recording::Starting if self.started.elapsed() > PATIENCE => Recording::Failed,
+                s => s,
             }
         }
 
@@ -691,6 +712,9 @@ mod rec {
         }
         pub fn take(&self) -> Option<Recorded> {
             None
+        }
+        pub fn state(&self) -> super::Recording {
+            super::Recording::Failed
         }
     }
 }
@@ -802,6 +826,39 @@ mod tests {
         }
         assert!(no("A").unwrap().contains("Ctrl"));
         assert!(no("Alt+Tab").unwrap().contains("Windows"));
+    }
+
+    /// Windows reports the character a key gives with Shift, not the key.
+    #[test]
+    fn a_shortcut_with_shift_and_a_symbol_is_found_by_its_key() {
+        let ctx = egui::Context::default();
+        let press = |key, physical, modifiers| egui::RawInput {
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: Some(physical),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..Default::default()
+        };
+        let mut hit = false;
+        let shift = egui::Modifiers::CTRL | egui::Modifiers::SHIFT;
+        let input = press(egui::Key::Colon, egui::Key::Semicolon, shift);
+        let _ = ctx.run(input, |ctx| {
+            hit = ctx.input_mut(|i| consume(i, Action::DateTime));
+        });
+        assert!(hit, "Ctrl+Shift+;");
+        // Without Shift only the character counts.
+        let input = press(
+            egui::Key::Quote,
+            egui::Key::Semicolon,
+            egui::Modifiers::CTRL,
+        );
+        let _ = ctx.run(input, |ctx| {
+            hit = ctx.input_mut(|i| consume(i, Action::Date));
+        });
+        assert!(!hit);
     }
 
     #[test]
