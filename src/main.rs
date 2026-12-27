@@ -51,6 +51,7 @@ mod trash_groups;
 mod tray;
 mod tutorial;
 mod ui;
+mod vacation;
 mod views;
 mod wake;
 mod win_style;
@@ -78,13 +79,8 @@ pub use ui::main_viewport;
 #[derive(Clone)]
 struct NoteDrag;
 /// A calendar band's end being dragged: the window, the memo, the day that
-/// stays put, and the memo's days before the drag.
-type BandResize = (
-    egui::ViewportId,
-    usize,
-    NaiveDate,
-    Option<(NaiveDate, NaiveDate)>,
-);
+/// stays put, and the memo's schedule before the drag.
+type BandResize = (egui::ViewportId, usize, NaiveDate, Box<message::Schedule>);
 struct App {
     desktop: desktop::Desktop,
     catalog: catalog::Catalog,

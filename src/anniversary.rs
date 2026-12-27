@@ -304,7 +304,8 @@ pub fn day_text(day: NaiveDate, today: NaiveDate) -> String {
 impl App {
     /// The calendars show the user's days from here on as they are now.
     pub fn own_days_changed(&self) {
-        crate::holidays::set_own(&self.extra.my_holidays, &self.extra.my_days);
+        let e = &self.extra;
+        crate::holidays::set_own(&e.my_holidays, &e.my_days, &e.vacations.list);
     }
 
     pub fn my_days_settings(&mut self, ui: &mut egui::Ui) {
@@ -509,7 +510,7 @@ mod tests {
 
     #[test]
     fn ready_made_days_move_to_the_working_day_before() {
-        crate::holidays::set_own(&[], &[]);
+        crate::holidays::set_own(&[], &[], &[]);
         assert_eq!(
             days_of(PAYDAY, 2026),
             [
@@ -541,7 +542,7 @@ mod tests {
             name: "창립기념일".into(),
             yearly: false,
         };
-        crate::holidays::set_own(&[mine], &ready_made());
+        crate::holidays::set_own(&[mine], &ready_made(), &[]);
         assert_eq!(days_of(TAI, 2026), ["07-08", "12-23"]);
         let day = crate::holidays::day(d("2026-12-23"));
         assert_eq!(
@@ -553,11 +554,11 @@ mod tests {
         // Turned off, nothing is left of it.
         let mut all = ready_made();
         all[4].off = true;
-        crate::holidays::set_own(&[], &all);
+        crate::holidays::set_own(&[], &all, &[]);
         let day = crate::holidays::day(d("2026-12-18"));
         assert!(!day.blue && day.names().is_empty());
         assert_eq!(crate::holidays::day(d("2026-12-24")).names(), "TAI");
-        crate::holidays::set_own(&[], &[]);
+        crate::holidays::set_own(&[], &[], &[]);
     }
 
     fn own(date: &str, every: u8) -> MyDay {

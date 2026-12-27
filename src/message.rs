@@ -37,7 +37,7 @@ impl Schedule {
             occurrence_comments: n.occurrence_comments.clone(),
         }
     }
-    fn give(self, n: &mut Note) {
+    pub fn give(self, n: &mut Note) {
         n.date = self.date;
         n.deadline = self.deadline;
         n.duration = self.duration;
@@ -63,6 +63,8 @@ pub enum Undo {
     /// One of "내 휴일", and one of "내 기념일" with its place.
     DayOff(holidays::MyHoliday),
     MyDay(usize, Box<anniversary::MyDay>),
+    /// All vacations, as they were.
+    Vacations(Vec<vacation::Vacation>),
 }
 
 /// The wiki as it was before a folder was deleted.
@@ -122,6 +124,11 @@ impl App {
             Undo::MyDay(at, day) => {
                 let days = &mut self.extra.my_days;
                 days.insert(at.min(days.len()), *day);
+                self.own_days_changed();
+            }
+            Undo::Vacations(was) => {
+                self.extra.vacations.rest();
+                self.extra.vacations.list = was;
                 self.own_days_changed();
             }
             Undo::Trash(memos) => {

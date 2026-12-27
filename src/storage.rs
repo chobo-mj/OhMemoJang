@@ -66,6 +66,7 @@ pub struct Saved {
     pub tutorial_notes: Vec<usize>,
     pub my_holidays: Vec<crate::holidays::MyHoliday>,
     pub my_days: Vec<crate::anniversary::MyDay>,
+    pub vacations: Vec<crate::vacation::Vacation>,
     /// Pinned tables / pictures of the collections (memo, tab, block id,
     /// picture).
     pub pinned_content: Vec<(usize, usize, u32, bool)>,
@@ -1291,6 +1292,7 @@ impl App {
             tutorial_notes: self.extra.tutorial_notes.clone(),
             my_holidays: self.extra.my_holidays.clone(),
             my_days: self.extra.my_days.clone(),
+            vacations: self.extra.vacations.list.clone(),
             catalog_manual_order: self
                 .catalog
                 .manual_order
@@ -1369,6 +1371,7 @@ impl App {
         self.targets.clear();
         self.band_resize = None;
         self.range_drag = None;
+        self.extra.vacations.rest();
         self.alarms = Default::default();
         self.completed_stickers.clear();
         self.drafts.clear();
@@ -1499,6 +1502,7 @@ impl App {
         self.extra.tutorial_notes = s.tutorial_notes.clone();
         self.extra.my_holidays = s.my_holidays.clone();
         self.extra.my_days = crate::anniversary::loaded(&s.my_days);
+        self.extra.vacations.list = crate::vacation::loaded(&s.vacations);
         self.extra.pinned_content = if let Some(pins) = &s.pinned_content_by_tab {
             pins.iter().copied().collect()
         } else {

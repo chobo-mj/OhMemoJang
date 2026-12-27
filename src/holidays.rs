@@ -13,6 +13,7 @@
 //! again. Holidays the government declares on short notice (임시공휴일, early
 //! elections) can't be foreseen; the ones known up to 2025 are listed.
 use crate::anniversary::MyDay;
+use crate::vacation::Vacation;
 use chrono::{Datelike, Duration, NaiveDate, Weekday};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -53,6 +54,7 @@ impl MyHoliday {
 struct Own {
     off: Vec<MyHoliday>,
     days: Vec<MyDay>,
+    vacations: Vec<Vacation>,
     known: HashMap<NaiveDate, Rc<Day>>,
 }
 
@@ -62,11 +64,12 @@ thread_local! {
 }
 
 /// The user's own days off, shown with the public holidays, and the days
-/// that are only told.
-pub fn set_own(off: &[MyHoliday], days: &[MyDay]) {
+/// that are only told, and the vacations.
+pub fn set_own(off: &[MyHoliday], days: &[MyDay], vacations: &[Vacation]) {
     OWN.replace(Own {
         off: off.to_vec(),
         days: days.to_vec(),
+        vacations: vacations.to_vec(),
         known: HashMap::new(),
     });
 }
@@ -81,13 +84,15 @@ pub struct Day {
     pub special: Vec<(String, bool)>,
     /// [`blue_friday`], unless turned off.
     pub blue: bool,
+    /// The word of the vacation it belongs to.
+    pub vacation: Option<String>,
 }
 
 impl Day {
     /// All its names on one line.
     pub fn names(&self) -> String {
         let special = self.special.iter().map(|s| &s.0);
-        let all: Vec<&str> = (self.holiday.iter().chain(special))
+        let all: Vec<&str> = (self.vacation.iter().chain(&self.holiday).chain(special))
             .map(String::as_str)
             .collect();
         all.join(" · ")
@@ -110,6 +115,10 @@ pub fn day(date: NaiveDate) -> Rc<Day> {
         holiday: name(date),
         blue: special.iter().any(|s| s.1),
         special,
+        vacation: OWN.with_borrow(|own| {
+            let here = own.vacations.iter().find(|v| v.has(date));
+            here.map(|v| v.word().to_owned())
+        }),
     });
     OWN.with_borrow_mut(|own| {
         if own.known.len() > 1000 {
@@ -740,11 +749,11 @@ mod tests {
                 yearly: false,
             },
         ];
-        set_own(&mine, &[]);
+        set_own(&mine, &[], &[]);
         assert_eq!(name(d("2027-04-14")).as_deref(), Some("창립기념일"));
         assert_eq!(name(d("2026-08-03")).as_deref(), Some("여름휴가"));
         assert_eq!(name(d("2027-08-03")), None);
-        set_own(&[], &[]);
+        set_own(&[], &[], &[]);
     }
 
     #[test]

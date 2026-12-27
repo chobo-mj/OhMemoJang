@@ -1,5 +1,6 @@
 //! The top line of the days in the calendar grid: the week's number, the day,
 //! what the day is called, and the buttons that come with the pointer.
+use crate::vacation::Strip;
 use crate::*;
 use chrono::Duration;
 use egui::{pos2, Color32, FontId, Rect, Sense, Stroke};
@@ -15,7 +16,7 @@ pub struct Grid {
 }
 
 impl Grid {
-    fn cell(&self, slot: usize) -> (NaiveDate, Rect) {
+    pub fn cell(&self, slot: usize) -> (NaiveDate, Rect) {
         let at = Vec2::new(
             (slot % 7) as f32 * self.col,
             (slot / 7) as f32 * self.height,
@@ -25,12 +26,16 @@ impl Grid {
             Rect::from_min_size(self.all.min + at, Vec2::new(self.col, self.height)),
         )
     }
+    /// The day at `p`, or the nearest one.
+    pub fn day(&self, p: egui::Pos2) -> NaiveDate {
+        crate::views::grid_day(p, self.all, self.first, self.rows, self.col, self.height)
+    }
 }
 
 /// Where the bands of the memos begin, below the line.
 pub const LINE: f32 = 33.;
 /// The day's number, from the cell's corner; the week's is above it.
-const NUMBER: f32 = 21.;
+const NUMBER: f32 = 20.;
 const WEEK: f32 = 5.5;
 
 /// The week a row from Sunday to Saturday is called by: that of its Thursday
@@ -73,22 +78,60 @@ fn day_words(
 }
 
 impl App {
-    pub(crate) fn date_lines(&mut self, ui: &mut egui::Ui, grid: Grid) {
+    /// Returns the vacations, for [`Self::date_buttons`].
+    pub(crate) fn date_lines(&mut self, ui: &mut egui::Ui, grid: Grid) -> Vec<Strip> {
+        let mut strips = self.vacation_strips(ui, grid);
         for slot in 0..grid.rows * 7 {
             let (day, rect) = grid.cell(slot);
             if ui.is_rect_visible(rect) {
-                self.date_line(ui, slot, day, rect);
+                let strip = strips.iter_mut().find(|s| s.covers(slot));
+                self.date_line(ui, slot, day, rect, strip);
+            }
+        }
+        self.vacation_words(ui, grid, &strips);
+        strips
+    }
+
+    /// The buttons of the day under the pointer, over the bands of its memos.
+    pub(crate) fn date_buttons(&mut self, ui: &mut egui::Ui, grid: Grid, strips: &[Strip]) {
+        if !self.stand_allows(crate::calendar_dock::StandFeature::NewMemo)
+            || self.extra.vacations.busy(ui.ctx().viewport_id())
+        {
+            return;
+        }
+        for slot in 0..grid.rows * 7 {
+            let (day, rect) = grid.cell(slot);
+            if ui.rect_contains_pointer(rect) {
+                let strip = strips.iter().find(|s| s.covers(slot));
+                self.day_buttons(ui, slot, day, rect, strip);
             }
         }
     }
 
-    fn date_line(&mut self, ui: &mut egui::Ui, slot: usize, day: NaiveDate, rect: Rect) {
-        let (tone, sun, sat, today_mark) = self.calendar_tone(ui);
+    fn date_line(
+        &mut self,
+        ui: &mut egui::Ui,
+        slot: usize,
+        day: NaiveDate,
+        rect: Rect,
+        mut strip: Option<&mut Strip>,
+    ) {
+        let (mut tone, mut sun, mut sat, today_mark) = self.calendar_tone(ui);
+        if strip.is_some() {
+            // On the green of a vacation everything is white.
+            (tone.ink, sun, sat) = (Color32::WHITE, Color32::WHITE, Color32::WHITE);
+            tone.muted = Color32::from_white_alpha(215);
+            tone.faint = Color32::from_white_alpha(170);
+        }
         let weekday = day.weekday().num_days_from_sunday();
         // Days of the months before and after: faint, but a memo or a
         // schedule can be added on them like on any other day.
         let other_month = self.prefs.cal_weeks == 0 && day.month() != self.month.month();
-        let fade = if other_month { 0.45 } else { 1. };
+        let fade = match &strip {
+            Some(_) => 1.,
+            None if other_month => 0.45,
+            None => 1.,
+        };
         let names = crate::holidays::day(day);
         let holiday = &names.holiday;
         let datecolor = if holiday.is_some() || weekday == 0 {
@@ -112,30 +155,46 @@ impl App {
             );
         }
         let today = day == Local::now().date_naive();
+        let on_green = today && strip.is_some();
         if today {
-            ui.painter().circle_filled(number, 10.5, today_mark);
+            let mark = if on_green { Color32::WHITE } else { today_mark };
+            ui.painter().circle_filled(number, 10.5, mark);
         }
         ui.painter().text(
             number,
             egui::Align2::CENTER_CENTER,
             day.day().to_string(),
             FontId::proportional(12.5),
-            if today { Color32::WHITE } else { datecolor },
+            match (on_green, today) {
+                (true, _) => crate::vacation::GREEN,
+                (_, true) => Color32::WHITE,
+                _ => datecolor,
+            },
         );
         let mut end = number.x + if today { 10.5 } else { 8. };
-        if *names != Default::default() {
+        if let Some(strip) = strip.as_deref_mut().filter(|s| s.from == slot) {
+            end = self.vacation_word(ui, strip, day, pos2(end + 4., number.y), rect);
+        }
+        if names.holiday.is_some() || !names.special.is_empty() {
             // Beside the number, cut to the cell.
             let left = end + 4.;
             let words = day_words(ui, &names, &tone, sun, sat, fade, rect.right() - left - 3.);
+            let cut = words.as_ref().is_none_or(|w| w.elided);
             if let Some(words) = words {
                 end = left + words.size().x;
-                let line = Rect::from_min_max(rect.min, pos2(end, rect.top() + LINE));
                 let at = pos2(left, number.y - words.size().y / 2.);
-                let cut = words.elided;
                 ui.painter().galley(at, words, tone.muted);
-                if cut {
-                    ui.interact(line, ui.id().with(("day_names", day)), Sense::hover())
-                        .on_hover_text(names.names());
+            }
+            if cut {
+                let line = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + LINE));
+                match strip {
+                    // It lies over the line and has the pointer.
+                    Some(strip) if !strip.pointed() => strip.tell(line, &names.names()),
+                    Some(_) => {}
+                    None => {
+                        ui.interact(line, ui.id().with(("day_names", day)), Sense::hover())
+                            .on_hover_text(names.names());
+                    }
                 }
             }
         }
@@ -149,32 +208,116 @@ impl App {
                 ui.painter().galley(at, text, faint);
             }
         }
-        if ui.rect_contains_pointer(rect)
-            && self.stand_allows(crate::calendar_dock::StandFeature::NewMemo)
-        {
-            let plus =
-                Rect::from_min_size(rect.right_top() + Vec2::new(-26., 5.), Vec2::splat(22.));
-            // Solid under the + so it stands out over the lunar date.
+    }
+
+    /// The word of a vacation, at `at` (its left end) in its first cell of a
+    /// row. Returns where it ends.
+    fn vacation_word(
+        &mut self,
+        ui: &egui::Ui,
+        strip: &mut Strip,
+        day: NaiveDate,
+        at: egui::Pos2,
+        cell: Rect,
+    ) -> f32 {
+        let Some(vacation) = self.extra.vacations.on(strip.first) else {
+            return at.x;
+        };
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            vacation.word().into(),
+            FontId::proportional(11.),
+            Color32::WHITE,
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width((cell.right() - at.x - 3.).max(1.));
+        let word = ui.fonts(|f| f.layout_job(job));
+        let place = Rect::from_min_size(at - Vec2::new(0., word.size().y / 2.), word.size());
+        strip.word = Some(place.expand2(Vec2::new(3., 3.)));
+        if self.extra.vacations.writing(ui.ctx().viewport_id(), day) {
+            return place.right();
+        }
+        if strip.pointed() && !self.extra.vacations.dragging() {
+            let box_ = place.expand2(Vec2::new(3., 2.));
+            ui.painter()
+                .rect_filled(box_, 4., Color32::from_white_alpha(45));
+        }
+        let cut = word.elided;
+        ui.painter().galley(place.min, word, Color32::WHITE);
+        if cut {
+            strip.tell(place, vacation.word());
+        }
+        place.right() + 2.
+    }
+
+    /// [휴] and [+].
+    fn day_buttons(
+        &mut self,
+        ui: &mut egui::Ui,
+        slot: usize,
+        day: NaiveDate,
+        rect: Rect,
+        strip: Option<&Strip>,
+    ) {
+        // Narrow days have small ones: the number stays free.
+        let side = ((rect.width() - 33.) / 2.).clamp(15., 22.);
+        let ends = strip.is_some_and(|s| s.ends_at(slot));
+        let Some([off, plus]) = self.button_places(ui, day, rect, side, strip, ends) else {
+            return;
+        };
+        let (ink, bg) = (ui::t(ui).ink, ui::t(ui).bg);
+        for (place, id) in [(off, slot + 26000), (plus, slot + 25000)] {
+            // Solid, so they stand out over the lunar date and the green.
             ui.painter().rect(
-                plus,
+                place,
                 6.,
-                tone.bg,
+                bg,
                 Stroke::new(1.2_f32, ui::accent(ui)),
                 egui::StrokeKind::Inside,
             );
-            crate::views::overlay(ui, plus, slot + 25000, |ui| {
-                if icons::small_icon(ui, icons::Icon::Plus, "이 날짜에 새 스티커").clicked()
-                {
+            let tip = match (place == plus, strip.is_some()) {
+                (true, _) => "이 날짜에 새 스티커",
+                (_, true) => "휴가에서 빼기",
+                _ => "휴가",
+            };
+            let r = ui
+                .interact(place, ui.id().with(("day_button", id)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(tip);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
+            if r.hovered() {
+                let fill = ui::t(ui).hover;
+                ui.painter().rect_filled(place.shrink(1.2), 5., fill);
+            }
+            let ink = ink.gamma_multiply(if r.hovered() { 0.95 } else { 0.6 });
+            if place == plus {
+                icons::paint_icon(
+                    ui.painter(),
+                    place.shrink(side * 0.18),
+                    icons::Icon::Plus,
+                    ink,
+                );
+            } else {
+                ui.painter().text(
+                    place.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "휴",
+                    FontId::proportional(side * 0.53),
+                    ink,
+                );
+            }
+            if r.clicked() {
+                if place == plus {
                     self.new_sticker_on(day);
-                    self.day = day;
+                } else {
+                    self.toggle_vacation(day);
                 }
-            });
+                self.day = day;
+            }
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use egui::Pos2;
 
@@ -321,6 +464,20 @@ mod pictures {
             n.color = PALETTE[color];
             a.data.notes.push(n);
         }
+        // Over a weekend, over the month's end, on a day with other names.
+        for (first, last, name) in [
+            ("2026-12-11", "2026-12-14", "제주도 가족 여행"),
+            ("2026-12-21", "2026-12-21", "휴가"),
+            ("2026-12-24", "2026-12-25", "휴가"),
+            ("2026-12-31", "2027-01-04", "휴가"),
+        ] {
+            a.extra.vacations.list.push(crate::vacation::Vacation {
+                first: d(first),
+                last: d(last),
+                name: name.into(),
+            });
+        }
+        a.own_days_changed();
         a
     }
 
@@ -353,6 +510,57 @@ mod pictures {
             });
         }
         cam.save("OhMemoJang · 캘린더", file);
+    }
+
+    /// A vacation being carried, and its word being written.
+    #[test]
+    #[ignore]
+    fn vacation_pictures() {
+        let mut a = sample();
+        a.page = 5;
+        let mut cam = Camera::new(vec2(1440., 860.));
+        let mut frame = |a: &mut App, events: Vec<egui::Event>, file: &str| {
+            cam.frame(events, |ctx| {
+                a.theme(ctx);
+                a.main_ui(ctx);
+            });
+            if !file.is_empty() {
+                cam.save("", file);
+            }
+        };
+        let to = egui::Event::PointerMoved;
+        for _ in 0..3 {
+            frame(&mut a, vec![], "");
+        }
+        let (from, over) = (egui::pos2(1150., 286.), egui::pos2(700., 420.));
+        let [press, release] = Camera::click(from);
+        frame(&mut a, vec![to(from)], "");
+        frame(&mut a, press, "");
+        frame(&mut a, vec![to(over - Vec2::splat(20.))], "");
+        frame(&mut a, vec![to(over)], "");
+        frame(&mut a, vec![], "vacation_carried");
+        a.extra.vacations.rest();
+        frame(&mut a, release, "");
+        let word = egui::pos2(1120., 286.);
+        for events in [vec![to(word)]].into_iter().chain(Camera::click(word)) {
+            frame(&mut a, events, "");
+        }
+        frame(&mut a, vec![], "");
+        frame(&mut a, vec![], "vacation_written");
+    }
+
+    /// The small calendar of the dialogs.
+    #[test]
+    #[ignore]
+    fn month_picture() {
+        let a = sample();
+        let mut cam = Camera::new(vec2(300., 290.));
+        let (mut month, mut day) = (a.month, a.day);
+        cam.frame(vec![], |ctx| {
+            a.theme(ctx);
+            egui::CentralPanel::default().show(ctx, |ui| ui::month_grid(ui, &mut month, &mut day));
+        });
+        cam.save("", "month_grid");
     }
 
     #[test]
@@ -397,6 +605,15 @@ mod pictures {
         let wide = vec2(1440., 860.);
         let mut a = sample();
         main(&mut a, 0, wide, None, "cal_home");
+        // Over a day without a vacation, and over one with it.
+        main(&mut a, 0, wide, Some(egui::pos2(930., 450.)), "cal_hover");
+        main(
+            &mut a,
+            0,
+            wide,
+            Some(egui::pos2(750., 580.)),
+            "cal_hover_off",
+        );
         main(&mut a, 5, wide, None, "cal_page");
         window(&mut a, vec2(860., 720.), "cal_window");
         a.prefs.cal_font = 14.;

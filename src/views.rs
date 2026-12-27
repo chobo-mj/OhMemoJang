@@ -898,7 +898,7 @@ impl App {
             col,
             height,
         };
-        self.date_lines(ui, grid);
+        let vacations = self.date_lines(ui, grid);
         if self.cal.painting
             && self.cal.standing_active()
             && ui.input(|i| i.pointer.primary_released())
@@ -913,6 +913,7 @@ impl App {
             }
         }
         self.calendar_bands(ui, all, first, rows, col, height);
+        self.date_buttons(ui, grid, &vacations);
         // Let go after dragging over several days: a new sticker for them.
         if let Some((owner, a, b)) = self.range_drag {
             if owner == ui.ctx().viewport_id() && !ui.input(|i| i.pointer.primary_down()) {
@@ -1328,13 +1329,15 @@ impl App {
             for (c, &n) in hidden.iter().enumerate() {
                 if n > 0 {
                     let shown = capacity - 1;
+                    // In a narrow day the number says enough.
+                    let more = if col < 82. { "" } else { " 더보기" };
                     ui.painter().text(
                         egui::pos2(
                             all.left() + c as f32 * col + 9.,
                             row_top + crate::date_line::LINE + shown as f32 * step + band / 2.,
                         ),
                         egui::Align2::LEFT_CENTER,
-                        format!("+{n}개 더보기"),
+                        format!("+{n}개{more}"),
                         egui::FontId::proportional(11.),
                         tone.muted,
                     );
@@ -1451,19 +1454,22 @@ impl App {
         col: f32,
         height: f32,
     ) {
-        let Some((viewport, i, anchor, before)) = self.band_resize else {
+        let here = ui.ctx().viewport_id();
+        let Some((viewport, i, anchor, before)) = self.band_resize.take_if(|b| b.0 == here) else {
             return;
         };
-        if viewport != ui.ctx().viewport_id() {
-            return;
-        }
         // An end is being moved, not the memo.
         self.drag = None;
+        if ui.input(|v| v.key_pressed(egui::Key::Escape)) {
+            before.give(&mut self.data.notes[i]);
+            crate::lists::CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
         if !ui.input(|v| v.pointer.primary_down()) {
-            self.band_resize = None;
             let n = &self.data.notes[i];
-            if let Some((a, b)) = n.span().filter(|&s| Some(s) != before) {
-                self.toast = if a == b {
+            let changed = *before != crate::message::Schedule::of(n);
+            if let Some((a, b)) = n.span().filter(|_| changed) {
+                let text = if a == b {
                     format!("{} 당일 일정으로 바꿨어요", a.format("%-m월 %-d일"))
                 } else {
                     format!(
@@ -1472,9 +1478,11 @@ impl App {
                         b.format("%-m월 %-d일")
                     )
                 };
+                self.say_undoable(text, crate::message::Undo::Schedule(i, before));
             }
             return;
         }
+        self.band_resize = Some((viewport, i, anchor, before));
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         let Some(p) = ui.input(|v| v.pointer.interact_pos()) else {
             return;
@@ -1753,7 +1761,8 @@ impl App {
             }
             if r.drag_started() {
                 let anchor = if left { end } else { start };
-                self.band_resize = Some((ui.ctx().viewport_id(), i, anchor, Some((start, end))));
+                let before = crate::message::Schedule::of(&self.data.notes[i]);
+                self.band_resize = Some((ui.ctx().viewport_id(), i, anchor, Box::new(before)));
             }
         }
         middle

@@ -1533,6 +1533,11 @@ pub fn month_grid(ui: &mut Ui, month: &mut chrono::NaiveDate, day: &mut chrono::
                 c.ink
             },
         );
+        if names.vacation.is_some() {
+            let line =
+                Rect::from_center_size(r.center_bottom() - Vec2::new(0., 2.), Vec2::new(14., 2.5));
+            ui.painter().rect_filled(line, 1.5, crate::vacation::GREEN);
+        }
         if resp.clicked() {
             *day = d;
         }
