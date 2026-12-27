@@ -1818,7 +1818,7 @@ impl App {
             return;
         }
         let what = if self.saving.replaced {
-            "여기서 쓴 내용은 따로 보관해 두었다가 다시 켤 때 보여 드려요."
+            "메인 창에서 ‘다시 열기’를 눌러 주세요."
         } else {
             "저장 폴더를 확인해 주세요. 계속 다시 시도해요."
         };
@@ -2724,6 +2724,14 @@ impl Saving {
     /// Seconds until a failed save is tried again.
     pub fn retry_in(&self, now: f64) -> Option<f64> {
         self.retry.map(|r| (r.at - now).max(0.1))
+    }
+    /// What was wrong is over.
+    fn settled(&mut self) {
+        self.error.clear();
+        self.retry = None;
+        self.replaced = false;
+        self.told = false;
+        self.flight = None;
     }
     /// Try a failed save again at the next frame.
     fn try_now(&mut self) {

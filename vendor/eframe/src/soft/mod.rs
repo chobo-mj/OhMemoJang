@@ -13,7 +13,9 @@ pub mod raster;
 
 pub use raster::{pack, unpack, Canvas, Painter, PxRect};
 
-use egui::{epaint::ClippedShape, ColorImage, Context, Pos2, TextureId, TexturesDelta, Vec2};
+use egui::{
+    epaint::ClippedShape, Color32, ColorImage, Context, Pos2, TextureId, TexturesDelta, Vec2,
+};
 
 /// Where a window goes. egui's own positions are in points of the window's
 /// scale, which is not known before the window is there; with monitors of
@@ -71,12 +73,15 @@ pub struct Shown {
     pixels_per_point: f32,
     shapes: Vec<ClippedShape>,
     clock: u64,
+    base: Color32,
 }
 
 impl Shown {
     /// Brings `canvas` from the last frame to the one made of `shapes`.
     /// Returns the parts that were drawn again (none: it looks the same).
-    /// `fresh`: the canvas lost its content, everything is drawn.
+    /// `base` is seen where nothing is painted. `fresh`: the canvas lost its
+    /// content, everything is drawn.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         ctx: &Context,
@@ -84,11 +89,15 @@ impl Shown {
         canvas: &mut Canvas<'_>,
         shapes: Vec<ClippedShape>,
         pixels_per_point: f32,
+        base: Color32,
         fresh: bool,
     ) -> Vec<PxRect> {
         let window = canvas.bounds();
         let size = [canvas.width, canvas.height];
-        let all = fresh || size != self.size || pixels_per_point != self.pixels_per_point;
+        let all = fresh
+            || size != self.size
+            || pixels_per_point != self.pixels_per_point
+            || base != self.base;
         let mut parts = if all {
             vec![window]
         } else {
@@ -105,7 +114,7 @@ impl Shown {
         }
         parts.retain(|r| !r.is_empty());
         if parts == [window] {
-            canvas.clear(window, 0);
+            canvas.clear(window, pack(base));
             let primitives = ctx.tessellate(shapes.clone(), pixels_per_point);
             textures
                 .painter
@@ -122,7 +131,7 @@ impl Shown {
                     .filter(|(_, b)| b.touches(part))
                     .map(|(s, _)| s.clone())
                     .collect();
-                canvas.clear(part, 0);
+                canvas.clear(part, pack(base));
                 let primitives = ctx.tessellate(inside, pixels_per_point);
                 textures
                     .painter
@@ -132,6 +141,7 @@ impl Shown {
         self.size = size;
         self.pixels_per_point = pixels_per_point;
         self.shapes = shapes;
+        self.base = base;
         self.clock = textures.clock;
         parts
     }
@@ -232,6 +242,7 @@ mod tests {
                     &mut canvas,
                     out.shapes.clone(),
                     out.pixels_per_point,
+                    Color32::TRANSPARENT,
                     whole,
                 );
             }
@@ -315,6 +326,7 @@ mod tests {
                 &mut canvas,
                 out.shapes.clone(),
                 out.pixels_per_point,
+                Color32::TRANSPARENT,
                 false,
             );
             drawn.push(parts.iter().map(|r| r.area()).sum::<i64>());
@@ -331,6 +343,7 @@ mod tests {
                 &mut canvas,
                 out.shapes,
                 out.pixels_per_point,
+                Color32::TRANSPARENT,
                 true,
             );
             textures.free(&out.textures_delta);

@@ -84,6 +84,17 @@ impl CatalogPanes {
 pub const SIDEBAR_LABELS: f32 = 160.;
 /// The sidebar's left and right padding together.
 pub const SIDEBAR_PADDING: f32 = 24.;
+/// Its width with icons only: the program's own icon is the widest.
+pub const SIDEBAR_ICONS: f32 = 46. + SIDEBAR_PADDING;
+/// The width it takes when `width` is asked for: room for the labels, or for
+/// the icons only. In between it would show icons in an empty space.
+pub fn sidebar_fits(width: f32) -> f32 {
+    if width < SIDEBAR_LABELS + SIDEBAR_PADDING {
+        SIDEBAR_ICONS
+    } else {
+        width.min(360.)
+    }
+}
 /// The width the sidebar starts with: the narrowest that keeps the labels
 /// (2pt spare against rounding to pixels).
 pub const SIDEBAR_START: f32 = SIDEBAR_LABELS + SIDEBAR_PADDING + 2.;
@@ -217,7 +228,7 @@ impl Prefs {
             let value = value.trim();
             match key.trim() {
                 "sidebar_width" => {
-                    p.sidebar_width = value.parse().unwrap_or(p.sidebar_width).clamp(64., 360.)
+                    p.sidebar_width = sidebar_fits(value.parse().unwrap_or(p.sidebar_width))
                 }
                 "sidebar_v2" => sidebar_v2 = value == "true",
                 "main_widths" => {
@@ -408,8 +419,11 @@ mod tests {
             Prefs::from_text("sidebar_width=213").sidebar_width,
             SIDEBAR_START
         );
-        // An icon-only sidebar stays as it was.
-        assert_eq!(Prefs::from_text("sidebar_width=100").sidebar_width, 100.);
+        // An icon-only sidebar is as wide as its icons, whatever it was.
+        for old in ["64", "100", "180"] {
+            let p = Prefs::from_text(&format!("sidebar_width={old}\nsidebar_v2=true"));
+            assert_eq!(p.sidebar_width, SIDEBAR_ICONS);
+        }
         // Widened since: kept.
         let wide = Prefs {
             sidebar_width: 300.,

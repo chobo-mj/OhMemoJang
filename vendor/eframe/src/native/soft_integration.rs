@@ -231,10 +231,15 @@ impl Native {
             || once.unwrap_or(false)
             || self.blank;
         let mut parts = vec![];
+        // A gap that no panel covers shows the usual ground, not black.
+        let base = if surface.layered() {
+            egui::Color32::TRANSPARENT
+        } else {
+            ctx.style().visuals.panel_fill.to_opaque()
+        };
         if let Some(mut canvas) = surface.canvas() {
-            parts = self
-                .shown
-                .draw(ctx, textures, &mut canvas, shapes, pixels_per_point, fresh);
+            let (shown, ppp) = (&mut self.shown, pixels_per_point);
+            parts = shown.draw(ctx, textures, &mut canvas, shapes, ppp, base, fresh);
         }
         let opacity = opacity.unwrap_or(1.);
         let done = if all {

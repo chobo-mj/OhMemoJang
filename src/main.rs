@@ -1764,7 +1764,7 @@ fn sidebar_edge_step(
                 ..
             } if drag.is_none() && (pos.x - edge).abs() <= 6. && free(*pos) => *drag = Some(width),
             egui::Event::PointerMoved(pos) if drag.is_some() => {
-                out = Some(((pos.x - left).clamp(64., 360.), false))
+                out = Some((prefs::sidebar_fits(pos.x - left), false))
             }
             egui::Event::PointerButton {
                 pos,
@@ -1773,7 +1773,7 @@ fn sidebar_edge_step(
                 ..
             } if drag.is_some() => {
                 *drag = None;
-                out = Some(((pos.x - left).clamp(64., 360.), true));
+                out = Some((prefs::sidebar_fits(pos.x - left), true));
             }
             egui::Event::PointerGone | egui::Event::WindowFocused(false) => {
                 if let Some(from) = drag.take() {

@@ -87,9 +87,7 @@ impl From<String> for Failure {
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Replaced => {
-                f.write_str("저장 폴더의 메모가 다른 곳에서 바뀌었어요. 종료했다가 다시 켜 주세요")
-            }
+            Self::Replaced => f.write_str("저장 폴더의 메모가 다른 곳에서 바뀌었어요"),
             Self::Empty => f.write_str("저장 폴더가 비어 있어요"),
             Self::Refused(Refused::InUse(who) | Refused::Elsewhere(who)) => {
                 write!(f, "{who}에서 이 폴더를 쓰고 있어요")

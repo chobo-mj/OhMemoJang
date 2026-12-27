@@ -403,7 +403,7 @@ impl App {
             return;
         };
         let text = format!(
-            "지난번에 저장 폴더에 쓸 수 없어서 메모 {}개를 이 PC에 따로 보관해 두었어요 ({}).",
+            "저장 폴더에 쓰지 못한 메모 {}개를 이 PC에 따로 보관해 두었어요 ({}).",
             r.memos,
             day(r.when)
         );
@@ -639,37 +639,79 @@ impl App {
         }
     }
 
+    /// Another PC wrote to the folder meanwhile: its memos are opened. Those
+    /// of here are kept, and offered right after.
+    fn open_replaced(&mut self) {
+        let Some(dir) = self.saving_dir() else {
+            return;
+        };
+        if self.keep_rescue().is_none() {
+            self.toast = "여기서 쓴 내용을 따로 보관하지 못해서 열지 않았어요".into();
+            return;
+        }
+        self.saving.settled();
+        self.tray.say(None);
+        let page = self.page;
+        match self.load(&dir, false) {
+            Ok(()) => {
+                self.apply_shortcuts();
+                self.page = page;
+            }
+            Err(what) => self.saving.problem = Some(Problem::new(what, dir)),
+        }
+    }
+
     /// Shown on top of the main window for as long as saving fails.
     pub fn save_banner(&mut self, ui: &mut egui::Ui) {
         if self.saving.error.is_empty() {
             return;
         }
         let red = Color32::from_rgb(196, 62, 52);
+        let replaced = self.saving.replaced;
+        let text = if replaced {
+            "다른 곳에서 메모가 바뀌었어요".to_owned()
+        } else {
+            self.saving.error.clone()
+        };
+        let (mut again, mut place) = (false, false);
         egui::Frame::NONE
             .fill(red)
             .corner_radius(8.)
             .inner_margin(egui::Margin::symmetric(14, 6))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let text = RichText::new(&self.saving.error).color(Color32::WHITE);
-                    ui.add(egui::Label::new(text).truncate());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let mut button = |name: &str| {
-                            let text = RichText::new(name).color(red).strong();
-                            ui.add(egui::Button::new(text).fill(Color32::WHITE))
-                                .clicked()
-                        };
-                        if button("다시 시도") {
-                            self.saving.try_now();
-                        }
-                        if button("저장 위치") {
-                            self.settings = true;
-                            self.settings_from = self.page;
-                            self.desktop.settings_tab = crate::settings::DATA;
-                        }
+                ui.set_height(26.);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let button = |ui: &mut egui::Ui, name: &str| {
+                        let text = RichText::new(name).color(red).strong();
+                        ui.add(egui::Button::new(text).fill(Color32::WHITE))
+                    };
+                    if replaced {
+                        again = button(ui, "다시 열기")
+                            .on_hover_text(
+                                "바뀐 메모를 열어요. 여기서 쓴 내용은 따로 보관하고, 되살릴지 물어봐요",
+                            )
+                            .clicked();
+                    } else {
+                        again = button(ui, "다시 시도").clicked();
+                        place = button(ui, "저장 위치").clicked();
+                    }
+                    // What is left of the line.
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let text = RichText::new(text).color(Color32::WHITE);
+                        ui.add(egui::Label::new(text).truncate());
                     });
                 });
             });
+        if again && replaced {
+            self.open_replaced();
+        } else if again {
+            self.saving.try_now();
+        }
+        if place {
+            self.settings = true;
+            self.settings_from = self.page;
+            self.desktop.settings_tab = crate::settings::DATA;
+        }
         ui.add_space(6.);
     }
 }
@@ -831,11 +873,17 @@ mod tests {
             assert!(app.saving.replaced, "{}", app.saving.error);
             assert_ne!(title_of(&dir), "여기서 나중에");
             assert_eq!(read(&dir).unwrap().unwrap().notes.len(), count + 1);
-            // At the end the own version is kept beside it.
-            app.save_for_good(true);
-            drop(app);
-            let mut app = app_in(&dir, "x");
-            app.load_or_start();
+            // The own version is kept beside it: at the end of the program,
+            // or when the other one is opened right away.
+            if written_before {
+                app.open_replaced();
+            } else {
+                app.save_for_good(true);
+                drop(app);
+                app = app_in(&dir, "x");
+                app.load_or_start();
+            }
+            assert!(app.saving.error.is_empty() && app.saving.problem.is_none());
             assert_eq!(app.data.notes.len(), count + 1);
             let r = app.saving.rescue.take().expect("kept");
             assert_eq!(
