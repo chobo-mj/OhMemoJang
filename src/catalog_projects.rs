@@ -126,7 +126,12 @@ impl App {
         }
         self.place_project_note(id, ProjectLocation::root(project));
         #[cfg(feature = "catalog-revamp")]
-        self.revamp_stamp_membership([id]);
+        {
+            self.revamp_stamp_membership([id]);
+            if project.is_none() {
+                self.revamp_settle([(id, [false, true])]);
+            }
+        }
     }
 
     /// A new, empty memo in a project or a folder of it, shown nowhere yet.

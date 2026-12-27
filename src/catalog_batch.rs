@@ -711,6 +711,23 @@ impl App {
                 _ => Vec::new(),
             };
             self.revamp_stamp_membership(moved);
+            // Taken out of its place, or a rule's move taken back: the
+            // rules do not put it there again.
+            let settled: Vec<(usize, [bool; 2])> = match edit {
+                Edit::Folder(changes) => (changes.iter())
+                    .filter(|&&(_, old, new)| endpoints(forward, old, new).1.is_none())
+                    .map(|c| (c.0, [true, false]))
+                    .collect(),
+                Edit::Project(changes) => (changes.iter())
+                    .filter(|&&(_, old, new)| endpoints(forward, old, new).1.project.is_none())
+                    .map(|c| (c.0, [false, true]))
+                    .collect(),
+                Edit::Classify(changes) if !forward => (changes.iter())
+                    .map(|c| (c.id, [c.folder.is_some(), c.place.is_some()]))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            self.revamp_settle(settled);
         }
         self.toast = if count == 0 {
             verb.into()

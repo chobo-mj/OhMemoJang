@@ -852,8 +852,7 @@ impl App {
         use super::nav::{KINDS, PERIODS, SCHEDULES, STATUS_FILTERS};
         let nav = self.catalog.nav.views[self.revamp_tab()].sanitized();
         let mut out = Vec::new();
-        // Cards list open memos only, whatever this is set to.
-        if nav.status != 0 && !self.revamp_cards_shown() {
+        if nav.status != 0 {
             out.push((
                 STATUS_FILTERS[nav.status as usize].to_string(),
                 NavAct::Status(0),
@@ -3268,6 +3267,7 @@ pub(super) mod tests {
             ranks: None,
             mine: &[],
             sorts: None,
+            found: None,
         };
         let detached = HostView {
             tab: PROJECT_TAB,
@@ -3283,6 +3283,7 @@ pub(super) mod tests {
             ranks: None,
             mine: &[],
             sorts: None,
+            found: None,
         };
         assert_eq!(build(&app, &index, &main).order, [0]);
         assert_eq!(build(&app, &index, &detached).order, [3], "its own search");
@@ -3609,9 +3610,13 @@ pub(super) mod tests {
         let (_, order, ..) = app.revamp_shown(today());
         assert!(!order.contains(&2));
         assert_eq!(app.catalog.selected, Some(2), "still in the preview");
-        // A filter, not a fold, closes it as before.
+        // Nor does a filter close it; hiding its folder does.
         app.catalog.folders[1].open = true;
+        app.revamp_shown(today());
         app.catalog.nav.views[FOLDER_TAB].status = 2;
+        app.revamp_shown(today());
+        assert_eq!(app.catalog.selected, Some(2));
+        app.catalog.hidden_folders.insert(2);
         app.revamp_shown(today());
         assert_eq!(app.catalog.selected, None);
         // The project view: 알파 folded with memo 1 (알파 / 알파 하위).

@@ -77,6 +77,10 @@ pub(super) struct CardInputs<'a> {
     pub query: &'a str,
     pub branch: Option<ProjectBranch>,
     pub settings: CardSettings,
+    /// Stands for all that is read of the memos besides the index.
+    pub reads: u64,
+    /// By memo ID, whether the search is in it (none: looked for here).
+    pub found: Option<&'a [bool]>,
 }
 
 impl CardSettings {
@@ -250,20 +254,34 @@ impl App {
         let index = self.revamp_index();
         let nav = self.catalog.nav.views[PROJECT_TAB].sanitized();
         let query = self.catalog.revamp.query[PROJECT_TAB].trim().to_lowercase();
+        let (notes, view) = (&self.data.notes, &mut self.catalog.revamp);
+        let bodies = nav.body_search && !query.is_empty();
+        let titles = !query.is_empty() || !self.catalog.m5.sort.is_empty();
+        let reads = crate::lists::key((
+            titles.then(|| view.title_print(notes)),
+            view.schedule_print(notes, self.catalog.activity.revision),
+            bodies.then(|| view.found.refresh(notes, &query)),
+        ));
+        let found = std::mem::take(&mut view.found);
         let inputs = CardInputs {
             nav: &nav,
             query: &query,
             branch: self.catalog.project_branch,
             settings: self.catalog.m5.cards.sanitized(),
+            reads,
+            found: bodies.then_some(found.hits.as_slice()),
         };
         let key = self.revamp_card_key(today, &inputs);
-        if let Some((at, grid)) = &self.catalog.revamp.cards {
-            if *at == key {
-                return grid.clone();
+        let known = self.catalog.revamp.cards.as_ref();
+        let grid = match known.filter(|(at, _)| *at == key) {
+            Some((_, grid)) => grid.clone(),
+            None => {
+                let grid = Rc::new(self.revamp_cards(&index, today, &inputs));
+                self.catalog.revamp.cards = Some((key, grid.clone()));
+                grid
             }
-        }
-        let grid = Rc::new(self.revamp_cards(&index, today, &inputs));
-        self.catalog.revamp.cards = Some((key, grid.clone()));
+        };
+        self.catalog.revamp.found = found;
         grid
     }
 
@@ -273,7 +291,7 @@ impl App {
         crate::lists::key((
             (
                 self.catalog.revamp.index_epoch(),
-                self.data.notes.revision(),
+                inputs.reads,
                 self.catalog.m5.revision,
                 self.catalog.order_revision,
                 self.catalog.nav.revision,
@@ -391,7 +409,11 @@ impl App {
                 within.contains(&Location::Project(branch))
             };
             let title_hit = |id: usize| {
-                in_scope(id) && pattern.matches_note(&self.data.notes[id], nav.body_search)
+                in_scope(id)
+                    && match inputs.found {
+                        Some(found) => found.get(id) == Some(&true),
+                        None => pattern.matches_note(&self.data.notes[id], nav.body_search),
+                    }
             };
             if !name_hit && !ids.iter().any(|&id| title_hit(id)) {
                 continue;
@@ -2506,5 +2528,42 @@ mod tests {
         assert!(c.top.iter().all(|&id| a.data.notes[id].done));
         a.catalog.revamp.query[PROJECT_TAB] = "끝난 0".into();
         assert_eq!(card(&mut a, 0).top.len(), 1);
+    }
+
+    #[test]
+    fn a_memo_chosen_from_a_card_stays_open_when_it_drops_out_of_its_rows() {
+        let mut a = fixture();
+        for k in 0..12 {
+            add(
+                &mut a,
+                &format!("더 {k}"),
+                ProjectLocation::root(Some(0)),
+                |n| {
+                    n.date = Some(today());
+                },
+            );
+        }
+        let (ctx, out) = started(&mut a, 1300.);
+        let r = on_card(&a, &out, 0, "메모 0");
+        click(&mut a, &ctx, 1300., r.center());
+        assert_eq!(a.catalog.selected, Some(0));
+        // No longer 중요 and due much later: others come first.
+        a.data.notes[0].starred = false;
+        a.data.notes[0].date = None;
+        run(&mut a, &ctx, 1300., vec![]);
+        run(&mut a, &ctx, 1300., vec![]);
+        assert!(!card(&mut a, 0).top.contains(&0));
+        assert_eq!(a.catalog.selected, Some(0));
+    }
+
+    #[test]
+    fn the_status_filter_shows_that_it_narrows_the_cards() {
+        let mut a = fixture();
+        a.catalog.nav.views[PROJECT_TAB].status = 2;
+        let (_, out) = started(&mut a, 1300.);
+        assert_eq!(a.revamp_active_filters()[0].0, "완료만");
+        let named = named(&out);
+        assert!(named.iter().any(|(_, l, _)| l == "필터 — 켜짐 (완료만)"));
+        assert!(named.iter().any(|(_, l, _)| l == "필터 끄기 — 완료만"));
     }
 }

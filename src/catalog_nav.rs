@@ -683,6 +683,8 @@ pub(super) struct Preset {
     pub kind: u8,
     pub schedule: u8,
     pub starred: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub both_unfiled: bool,
     pub dates: bool,
     pub details: bool,
     /// A density preset (`style::PRESETS` index) applied with it.
@@ -711,6 +713,7 @@ impl Preset {
             kind: nav.kind,
             schedule: nav.schedule,
             starred: nav.starred,
+            both_unfiled: nav.both_unfiled,
             dates: nav.dates,
             details: nav.details,
             density,
@@ -727,6 +730,7 @@ impl Preset {
         nav.kind = self.kind;
         nav.schedule = self.schedule;
         nav.starred = self.starred;
+        nav.both_unfiled = self.both_unfiled;
         nav.dates = self.dates;
         nav.details = self.details;
     }
@@ -748,6 +752,7 @@ pub(super) fn apply_builtin(k: usize, nav: &mut NavPrefs) {
         nav.kind = 0;
         nav.schedule = 0;
         nav.starred = false;
+        nav.both_unfiled = false;
         nav.dates = NavPrefs::default().dates;
     };
     match k {
@@ -1428,5 +1433,32 @@ mod tests {
         assert_eq!(folder["sort"], 1);
         assert!(folder["selected"].is_null());
         assert_eq!(folder["recent"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn presets_carry_and_reset_the_filter_for_memos_filed_nowhere() {
+        let mut nav = NavPrefs {
+            both_unfiled: true,
+            ..Default::default()
+        };
+        let kept = Preset::capture("정리".into(), FOLDER_TAB, &nav, None);
+        let saved = serde_json::to_value(&kept).unwrap();
+        for (k, (name, _)) in BUILTIN.iter().enumerate() {
+            nav.both_unfiled = true;
+            apply_builtin(k, &mut nav);
+            assert!(!nav.both_unfiled, "{name}");
+        }
+        serde_json::from_value::<Preset>(saved)
+            .unwrap()
+            .apply(&mut nav);
+        assert!(nav.both_unfiled);
+        // One saved before it knew: off.
+        let old = Preset::capture("전".into(), FOLDER_TAB, &NavPrefs::default(), None);
+        let old = serde_json::to_value(&old).unwrap();
+        assert!(old.get("both_unfiled").is_none(), "nothing more is saved");
+        serde_json::from_value::<Preset>(old)
+            .unwrap()
+            .apply(&mut nav);
+        assert!(!nav.both_unfiled);
     }
 }

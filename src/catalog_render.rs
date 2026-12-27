@@ -676,7 +676,7 @@ impl App {
     fn revamp_filter_summary(&self, nav: &super::nav::NavPrefs) -> String {
         use super::nav::*;
         let mut parts = Vec::new();
-        if nav.status != 0 && !self.revamp_cards_shown() {
+        if nav.status != 0 {
             parts.push(STATUS_FILTERS[nav.status as usize]);
         }
         if nav.period != 0 {
@@ -1852,6 +1852,9 @@ impl App {
                 };
                 let undo = self.revamp_preset_undo();
                 preset.apply(self.revamp_nav_mut());
+                if preset.both_unfiled {
+                    self.revamp_show_unfiled();
+                }
                 if let Some(density) = preset
                     .density
                     .filter(|&d| (d as usize) < style::PRESETS.len())
@@ -1978,14 +1981,7 @@ impl App {
                     _ => {}
                 }
                 if matches!(other, NavAct::BothUnfiled) && nav.both_unfiled {
-                    let node = if self.revamp_tab() == FOLDER_TAB {
-                        super::index::Location::Folder(None)
-                    } else {
-                        super::index::Location::Project(ProjectBranch::Unfiled)
-                    };
-                    self.revamp_select(node, true);
-                    self.catalog.revamp.folder_unfiled_open = true;
-                    self.catalog.project_expanded.insert(ProjectBranch::Unfiled);
+                    self.revamp_show_unfiled();
                 }
                 if matches!(other, NavAct::Layout(_) | NavAct::Kanban) {
                     self.catalog.revamp.peek = false;
@@ -1995,6 +1991,18 @@ impl App {
         }
         self.catalog.dragging = None;
         self.saving.request();
+    }
+
+    /// Selects the view's unfiled memos and opens their group.
+    fn revamp_show_unfiled(&mut self) {
+        let node = if self.revamp_tab() == FOLDER_TAB {
+            super::index::Location::Folder(None)
+        } else {
+            super::index::Location::Project(ProjectBranch::Unfiled)
+        };
+        self.revamp_select(node, true);
+        self.catalog.revamp.folder_unfiled_open = true;
+        self.catalog.project_expanded.insert(ProjectBranch::Unfiled);
     }
 
     pub(super) fn revamp_tool(&mut self, tool: Tool) {

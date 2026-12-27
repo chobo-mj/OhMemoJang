@@ -149,6 +149,8 @@ impl App {
             query: &query,
             branch: host.selected_project.map(ProjectBranch::Project),
             settings: host.settings.sanitized(),
+            reads: self.data.notes.revision(),
+            found: None,
         };
         let key = self.revamp_card_key(today, &inputs);
         if let Some((at, grid)) = &host.cache {

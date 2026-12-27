@@ -20,6 +20,8 @@ pub(super) struct Travel {
     jump: Option<(usize, usize)>,
     history: Option<bool>,
     pub created: Option<usize>,
+    /// The memo the line says is open but not listed.
+    told: Option<usize>,
 }
 
 impl App {
@@ -192,12 +194,15 @@ impl App {
 
     pub(super) fn revamp_travel_bar(&mut self, ui: &mut egui::Ui, order: &[usize]) {
         let tab = self.revamp_tab();
-        let offscreen = self
-            .catalog
-            .selected
-            .filter(|id| !order.contains(id) && self.revamp_folded_away(*id));
+        let offscreen = self.catalog.selected.filter(|id| !order.contains(id));
+        let filtered = offscreen.is_some_and(|id| self.revamp_filtered_out(id));
+        let offscreen = offscreen.filter(|&id| filtered || self.revamp_folded_away(id));
         let cards = self.revamp_cards_shown();
+        // The line would push the text down that is just being written.
+        let writing = self.revamp_written_in(ui.ctx());
         let t = &mut self.catalog.revamp.travel;
+        let offscreen = offscreen.filter(|id| t.told == Some(*id) || writing != Some(*id));
+        t.told = offscreen;
         if let Some(id) = t.created.take() {
             if !order.contains(&id) {
                 t.created = Some(id);
@@ -216,7 +221,9 @@ impl App {
                 }
             }
             if let Some(id) = offscreen.filter(|_| t.created.is_none()) {
-                ui.label(if cards {
+                ui.label(if filtered {
+                    "보고 있는 메모는 지금 검색이나 필터에 맞지 않아요"
+                } else if cards {
                     "미리보기 중인 메모는 카드에 보이지 않아요"
                 } else {
                     "미리보기 중인 메모의 그룹이 접혀 있어요"

@@ -345,7 +345,7 @@ impl App {
         let mut action = None;
         let mut titled = false;
         let fill = self.data.notes[i].color;
-        egui::Frame::NONE
+        let page = egui::Frame::NONE
             .fill(fill)
             .corner_radius(18.)
             .inner_margin(20.)
@@ -358,6 +358,9 @@ impl App {
                     }
                     let title = ui.add(
                         egui::TextEdit::multiline(&mut n.title)
+                            // Its own field: another memo shown in its place
+                            // does not take over the keyboard.
+                            .id_salt(("inline_title", i))
                             .font(egui::FontId::proportional(22.))
                             .desired_rows(1)
                             .desired_width((ui.available_width() - 34.).max(60.))
@@ -432,6 +435,10 @@ impl App {
                     });
                 });
             });
+        #[cfg(feature = "catalog-revamp")]
+        self.revamp_note_writing(ui, i, page.response.rect);
+        #[cfg(not(feature = "catalog-revamp"))]
+        let _ = page;
         if titled {
             self.title_edited(i);
         }
