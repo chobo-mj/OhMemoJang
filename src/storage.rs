@@ -127,6 +127,10 @@ pub struct NoteRec {
     pub reminder: Option<NaiveDateTime>,
     pub alarm_repeat: u8,
     pub alarm_lead: u16,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub alarm_day: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alarm_early_done: Option<NaiveDateTime>,
     pub alarm_more: Vec<NaiveDateTime>,
     pub locked: bool,
     pub purged: bool,
@@ -555,6 +559,9 @@ impl SettingsRec {
     }
 }
 
+fn is_zero(v: &u8) -> bool {
+    *v == 0
+}
 fn color(c: Color32) -> [u8; 4] {
     c.to_array()
 }
@@ -1004,6 +1011,8 @@ fn note_rec(n: &Note) -> NoteRec {
         reminder: n.reminder,
         alarm_repeat: n.alarm_repeat,
         alarm_lead: n.alarm_lead,
+        alarm_day: n.alarm_day,
+        alarm_early_done: n.alarm_early_done,
         alarm_more: n.alarm_more.clone(),
         locked: n.locked,
         purged: n.purged,
@@ -1058,6 +1067,8 @@ fn note_from(r: &NoteRec, i: usize) -> Note {
     n.reminder = r.reminder;
     n.alarm_repeat = r.alarm_repeat.min(4);
     n.alarm_lead = r.alarm_lead;
+    n.alarm_day = r.alarm_day.min(31);
+    n.alarm_early_done = r.alarm_early_done;
     n.alarm_more = r.alarm_more.clone();
     n.locked = r.locked;
     n.purged = r.purged;

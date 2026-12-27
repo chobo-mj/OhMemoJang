@@ -39,6 +39,11 @@ pub struct Note {
     pub alarm_repeat: u8,
     /// An early reminder this many minutes before the main alarm (0: none).
     pub alarm_lead: u16,
+    /// The day of the month chosen for a monthly alarm (0: that of
+    /// `reminder`): February does not make the 31st the 28th for good.
+    pub alarm_day: u8,
+    /// The main alarm whose early reminder was answered.
+    pub alarm_early_done: Option<NaiveDateTime>,
     /// Extra one-time alarms.
     pub alarm_more: Vec<NaiveDateTime>,
     pub locked: bool,
@@ -95,6 +100,8 @@ impl Note {
             reminder: None,
             alarm_repeat: 0,
             alarm_lead: 0,
+            alarm_day: 0,
+            alarm_early_done: None,
             alarm_more: vec![],
             locked: false,
             purged: false,

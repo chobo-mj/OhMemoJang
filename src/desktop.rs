@@ -984,11 +984,14 @@ impl App {
                 },
             );
             if applied {
-                self.data.notes[i].reminder = self.desktop.reminder_date.and_hms_opt(
+                let n = &mut self.data.notes[i];
+                n.reminder = self.desktop.reminder_date.and_hms_opt(
                     self.desktop.reminder_hour,
                     self.desktop.reminder_minute,
                     0,
                 );
+                n.alarm_day = chrono::Datelike::day(&self.desktop.reminder_date) as u8;
+                n.alarm_early_done = None;
                 open = false;
             }
             if add_extra {

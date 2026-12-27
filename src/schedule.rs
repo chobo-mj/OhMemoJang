@@ -26,7 +26,15 @@ impl ScheduleEdit {
     fn new(n: &crate::model::Note, note: usize, today: NaiveDate) -> Self {
         let start = n.date.unwrap_or(today);
         let end = start + Duration::days(n.duration.max(1) as i64 - 1);
-        let end_time = n.end_time.unwrap_or_else(|| n.time + Duration::hours(1));
+        // An hour, but not past midnight.
+        let end_time = n.end_time.unwrap_or_else(|| {
+            let later = n.time.overflowing_add_signed(Duration::hours(1));
+            if later.1 == 0 {
+                later.0
+            } else {
+                n.time
+            }
+        });
         let mut s = Self {
             deadline: n.deadline,
             note,
@@ -59,6 +67,22 @@ impl ScheduleEdit {
             }
         }
         s
+    }
+    /// After a time was changed from `was`: on one day the end is not before
+    /// the start. Moving the start takes the end along.
+    fn keep_order(&mut self, was: ((u32, u32), (u32, u32))) {
+        let minutes = |(h, m): (u32, u32)| h * 60 + m;
+        let time = |m: u32| (m / 60, m % 60);
+        let (start, end) = (minutes(self.start_hm), minutes(self.end_hm));
+        if self.start != self.end || end >= start {
+            return;
+        }
+        if self.start_hm != was.0 {
+            let long = minutes(was.1).saturating_sub(minutes(was.0));
+            self.end_hm = time((start + long).min(24 * 60 - 1));
+        } else {
+            self.end_hm = self.start_hm;
+        }
     }
     fn rule(&self) -> Repeat {
         match self.kind {
@@ -166,6 +190,7 @@ impl App {
                             );
                         });
                         ui.add_space(10.);
+                        let times = (s.start_hm, s.end_hm);
                         if date_time_row(ui, "시작", s.field == 0, s.start, &mut s.start_hm) {
                             s.field = 0;
                             s.month = s.start.with_day(1).unwrap();
@@ -174,6 +199,7 @@ impl App {
                             s.field = 1;
                             s.month = s.end.with_day(1).unwrap();
                         }
+                        s.keep_order(times);
                         ui.add_space(8.);
                         let before = s.start;
                         if s.field == 0 {
@@ -311,6 +337,34 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_later_start_takes_the_end_along_and_times_never_swap() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 11).unwrap();
+        let n = crate::model::Note::new("회의", Some(today), 0);
+        let mut s = ScheduleEdit::new(&n, 0, today);
+        assert_eq!((s.start_hm, s.end_hm), ((9, 0), (10, 0)));
+        let was = (s.start_hm, s.end_hm);
+        s.start_hm = (14, 0);
+        s.keep_order(was);
+        assert_eq!(s.end_hm, (15, 0));
+        let was = (s.start_hm, s.end_hm);
+        s.start_hm = (23, 30);
+        s.keep_order(was);
+        assert_eq!(s.end_hm, (23, 59));
+        // An end before the start is the start; over several days it is fine.
+        let was = (s.start_hm, s.end_hm);
+        s.end_hm = (8, 0);
+        s.keep_order(was);
+        assert_eq!(s.end_hm, (23, 30));
+        s.end = today + Duration::days(1);
+        s.end_hm = (8, 0);
+        s.keep_order(was);
+        assert_eq!(s.end_hm, (8, 0));
+        // Near midnight without an end time.
+        let mut n = n;
+        n.time = chrono::NaiveTime::from_hms_opt(23, 30, 0).unwrap();
+        assert_eq!(ScheduleEdit::new(&n, 0, today).end_hm, (23, 30));
+    }
     #[test]
     fn editing_round_trips_the_rule_of_a_note() {
         let today = NaiveDate::from_ymd_opt(2026, 11, 11).unwrap();

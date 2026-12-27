@@ -21,12 +21,16 @@ pub fn set_process_identity() {
     }
 }
 
+/// The alarm a notification was for: main, early or extra (m, p, x), and its
+/// time.
+pub type Which = Option<(char, Option<chrono::NaiveDateTime>)>;
+
 /// What was pressed on an alarm's notification.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Answer {
-    Open(usize, Option<char>),
-    Snooze(usize, Option<char>),
-    Done(usize, Option<char>),
+    Open(usize, Which),
+    Snooze(usize, Which),
+    Done(usize, Which),
 }
 
 static ANSWERS: Mutex<Vec<Answer>> = Mutex::new(Vec::new());
@@ -105,15 +109,20 @@ pub fn answer(arguments: &str) -> bool {
 }
 fn parse(arguments: &str) -> Option<Answer> {
     let arguments = arguments.strip_prefix(SCHEME).unwrap_or(arguments);
-    // "<what>:<memo>" or "<what>:<memo><which alarm>" (m, p, x).
+    // "<what>:<memo>", then which alarm (m, p, x) and its time.
     arguments.split_once(':').and_then(|(what, token)| {
         let digits: String = token.chars().take_while(char::is_ascii_digit).collect();
         let note: usize = digits.parse().ok()?;
-        let letter = token[digits.len()..].chars().next();
+        let mut rest = token[digits.len()..].chars();
+        let which = rest.next().filter(char::is_ascii_alphabetic).map(|letter| {
+            let at = rest.as_str();
+            let at = chrono::NaiveDateTime::parse_from_str(at, "%Y%m%d%H%M%S").ok();
+            (letter, at)
+        });
         Some(match what {
-            "open" => Answer::Open(note, letter),
-            "snooze" => Answer::Snooze(note, letter),
-            "done" => Answer::Done(note, letter),
+            "open" => Answer::Open(note, which),
+            "snooze" => Answer::Snooze(note, which),
+            "done" => Answer::Done(note, which),
             _ => return None,
         })
     })
@@ -127,9 +136,8 @@ fn escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// The notification for `note`'s alarm.
-pub fn xml(note: usize, which: char, title: &str, when: &str, sound: bool) -> String {
-    let id = format!("{note}{which}");
+/// The notification for an alarm; `id` names it ([`parse`]).
+pub fn xml(id: &str, title: &str, when: &str, sound: bool) -> String {
     let title = if title.trim().is_empty() {
         "제목 없음"
     } else {
@@ -314,22 +322,15 @@ mod imp {
             .get_or_insert_with(register)
     }
 
-    pub fn show(
-        note: usize,
-        which: char,
-        title: &str,
-        when: &str,
-        sound: bool,
-    ) -> Result<(), String> {
+    pub fn show(note: usize, id: &str, title: &str, when: &str, sound: bool) -> Result<(), String> {
         let ready = prepare();
         if !ready {
             return Err("알림 등록 실패".into());
         }
         let err = |e: windows::core::Error| e.message().to_string();
-        let id = format!("{note}{which}");
-        let id2 = id.clone();
+        let (id, id2) = (id.to_owned(), id.to_owned());
         let doc = XmlDocument::new().map_err(err)?;
-        doc.LoadXml(&HSTRING::from(xml(note, which, title, when, sound)))
+        doc.LoadXml(&HSTRING::from(xml(&id, title, when, sound)))
             .map_err(err)?;
         let toast = ToastNotification::CreateToastNotification(&doc).map_err(err)?;
         // The same memo's newer alarm replaces its older notification.
@@ -425,7 +426,7 @@ mod imp {
     pub fn prepare() -> bool {
         false
     }
-    pub fn show(_: usize, _: char, _: &str, _: &str, _: bool) -> Result<(), String> {
+    pub fn show(_: usize, _: &str, _: &str, _: &str, _: bool) -> Result<(), String> {
         Err("Windows only".into())
     }
     pub fn remove(_: usize) {}
@@ -447,18 +448,18 @@ mod tests {
     use super::*;
     #[test]
     fn notification_text_is_escaped_and_buttons_carry_the_memo() {
-        let x = xml(7, 'm', "a<b & \"c\"", "11월 18일 09:00", true);
+        let x = xml("7m20261118090000", "a<b & \"c\"", "11월 18일 09:00", true);
         assert!(x.contains("a&lt;b &amp; &quot;c&quot;"));
         for a in [
-            "ohmemojang:open:7",
-            "ohmemojang:snooze:7",
-            "ohmemojang:done:7",
+            "ohmemojang:open:7m20261118090000",
+            "ohmemojang:snooze:7m20261118090000",
+            "ohmemojang:done:7m20261118090000",
         ] {
             assert!(x.contains(a));
         }
         assert!(x.contains("Notification.Reminder"));
-        assert!(xml(1, 'm', "", "", false).contains(r#"silent="true""#));
-        assert!(xml(1, 'm', "", "", false).contains("제목 없음"));
+        assert!(xml("1m", "", "", false).contains(r#"silent="true""#));
+        assert!(xml("1m", "", "", false).contains("제목 없음"));
     }
     #[test]
     fn presses_come_back_as_answers() {
@@ -476,7 +477,7 @@ mod tests {
                 Answer::Snooze(4, None),
                 Answer::Done(5, None),
                 Answer::Done(6, None),
-                Answer::Done(8, Some('p'))
+                Answer::Done(8, Some(('p', None)))
             ]
         );
     }

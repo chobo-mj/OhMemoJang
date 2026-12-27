@@ -9,12 +9,13 @@
 use crate::*;
 use chrono::{Datelike, NaiveDateTime, Weekday};
 use egui::{Rect, Sense, Stroke};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// Which of a memo's alarms is showing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
-    Main,
+    /// The main alarm, set for this time.
+    Main(NaiveDateTime),
     /// The early reminder before the main alarm at this time.
     Early(NaiveDateTime),
     /// An extra one-time alarm.
@@ -25,9 +26,22 @@ impl Kind {
     /// The letter carried by the notification's buttons.
     pub fn letter(self) -> char {
         match self {
-            Kind::Main => 'm',
+            Kind::Main(_) => 'm',
             Kind::Early(_) => 'p',
             Kind::Extra(_) => 'x',
+        }
+    }
+    /// The time it is about.
+    pub fn at(self) -> NaiveDateTime {
+        match self {
+            Kind::Main(t) | Kind::Early(t) | Kind::Extra(t) => t,
+        }
+    }
+    /// The memo still has this alarm.
+    fn set_in(self, n: &Note) -> bool {
+        match self {
+            Kind::Main(t) | Kind::Early(t) => n.reminder == Some(t),
+            Kind::Extra(t) => n.alarm_more.contains(&t),
         }
     }
 }
@@ -52,16 +66,22 @@ pub struct Alarms {
     pub kind: HashMap<usize, Kind>,
     /// Due alarms shown as Windows notifications (not in the popup).
     pub toasted: Vec<usize>,
-    /// Early reminders already given: (memo, main alarm time).
-    early_given: HashSet<(usize, NaiveDateTime)>,
     checked: f64,
 }
 
 /// The next time of a repeating alarm after `now` (`rule` as `REPEATS`).
-pub fn next_repeat(at: NaiveDateTime, rule: u8, now: NaiveDateTime) -> Option<NaiveDateTime> {
+/// `day`: the day of the month that was chosen, which a short month does not
+/// change (0: that of `at`).
+pub fn next_repeat(
+    at: NaiveDateTime,
+    rule: u8,
+    day: u8,
+    now: NaiveDateTime,
+) -> Option<NaiveDateTime> {
     if rule == 0 {
         return None;
     }
+    let day = if day == 0 { at.day() } else { day.into() };
     let step = |t: NaiveDateTime| -> NaiveDateTime {
         match rule {
             1 => t + chrono::Duration::days(1),
@@ -80,7 +100,7 @@ pub fn next_repeat(at: NaiveDateTime, rule: u8, now: NaiveDateTime) -> Option<Na
                 } else {
                     (t.year(), t.month() + 1)
                 };
-                let mut d = t.day();
+                let mut d = day.clamp(1, 31);
                 loop {
                     if let Some(date) = NaiveDate::from_ymd_opt(y, m, d) {
                         break date.and_time(t.time());
@@ -96,28 +116,33 @@ pub fn next_repeat(at: NaiveDateTime, rule: u8, now: NaiveDateTime) -> Option<Na
     }
     Some(t)
 }
+/// The last time of a repeating alarm up to `now`: one that nobody answered
+/// goes on with today's.
+fn last_repeat(n: &Note, now: NaiveDateTime) -> Option<NaiveDateTime> {
+    let mut at = n.reminder.filter(|t| *t <= now)?;
+    while let Some(next) = next_repeat(at, n.alarm_repeat, n.alarm_day, at).filter(|t| *t <= now) {
+        at = next;
+    }
+    Some(at)
+}
 
 /// The alarm of each memo that has come due (the main one first, then an
 /// extra one, then the early reminder).
-pub fn due_now(
-    notes: &[Note],
-    now: NaiveDateTime,
-    early_given: &HashSet<(usize, NaiveDateTime)>,
-) -> Vec<(usize, Kind)> {
+pub fn due_now(notes: &[Note], now: NaiveDateTime) -> Vec<(usize, Kind)> {
     notes
         .iter()
         .enumerate()
         .filter(|(_, n)| !n.deleted)
         .filter_map(|(i, n)| {
-            if n.reminder.is_some_and(|t| t <= now) {
-                return Some((i, Kind::Main));
+            if let Some(t) = n.reminder.filter(|t| *t <= now) {
+                return Some((i, Kind::Main(t)));
             }
             if let Some(t) = n.alarm_more.iter().copied().filter(|t| *t <= now).min() {
                 return Some((i, Kind::Extra(t)));
             }
             let at = n.reminder?;
             let lead = chrono::Duration::minutes(i64::from(n.alarm_lead));
-            (n.alarm_lead > 0 && at - lead <= now && !early_given.contains(&(i, at)))
+            (n.alarm_lead > 0 && at - lead <= now && n.alarm_early_done != Some(at))
                 .then_some((i, Kind::Early(at)))
         })
         .collect()
@@ -132,14 +157,18 @@ impl App {
         self.data
             .notes
             .iter()
-            .enumerate()
-            .filter(|(_, n)| !n.deleted)
-            .flat_map(|(i, n)| {
+            .filter(|n| !n.deleted)
+            .flat_map(|n| {
                 let early = n
                     .reminder
-                    .filter(|at| n.alarm_lead > 0 && !self.alarms.early_given.contains(&(i, *at)));
+                    .filter(|at| n.alarm_lead > 0 && n.alarm_early_done != Some(*at));
+                // One that is showing: when it comes again.
+                let again = n
+                    .reminder
+                    .and_then(|at| next_repeat(at, n.alarm_repeat, n.alarm_day, now));
                 n.reminder
                     .into_iter()
+                    .chain(again)
                     .chain(early.map(|at| at - chrono::Duration::minutes(i64::from(n.alarm_lead))))
                     .chain(n.alarm_more.iter().copied())
             })
@@ -152,11 +181,8 @@ impl App {
     fn alarm_text(&self, i: usize, kind: Kind) -> String {
         let n = &self.data.notes[i];
         match kind {
-            Kind::Main => {
-                let when = n
-                    .reminder
-                    .map(|w| w.format("%-m월 %-d일 %H:%M").to_string())
-                    .unwrap_or_default();
+            Kind::Main(at) => {
+                let when = at.format("%-m월 %-d일 %H:%M").to_string();
                 if n.alarm_repeat > 0 {
                     format!("{when} · {} 반복", REPEATS[n.alarm_repeat as usize])
                 } else {
@@ -168,42 +194,60 @@ impl App {
         }
     }
     /// An alarm answered (from a notification or the popup): 0 open, 1 in
-    /// five minutes, 2 done. `letter` tells which alarm when the program
-    /// was started for the answer and does not know yet.
-    pub fn answer_alarm(&mut self, i: usize, what: u8, letter: Option<char>) {
-        if i >= self.data.notes.len() {
+    /// five minutes, 2 done. `which`: the alarm the notification was for;
+    /// without it, the one that is showing.
+    pub fn answer_alarm(
+        &mut self,
+        i: usize,
+        what: u8,
+        which: Option<(char, Option<NaiveDateTime>)>,
+    ) {
+        let Some(n) = self.data.notes.get(i) else {
             return;
-        }
+        };
         let now = Local::now().naive_local();
-        let kind = self.alarms.kind.remove(&i).unwrap_or_else(|| {
-            let n = &self.data.notes[i];
-            match letter {
-                Some('p') => n.reminder.map(Kind::Early).unwrap_or(Kind::Main),
-                Some('x') => n
-                    .alarm_more
-                    .iter()
-                    .copied()
-                    .filter(|t| *t <= now)
-                    .min()
-                    .map(Kind::Extra)
-                    .unwrap_or(Kind::Main),
-                _ => Kind::Main,
-            }
-        });
-        self.alarms.due.retain(|&d| d != i);
-        self.alarms.toasted.retain(|&d| d != i);
+        let shown = self.alarms.kind.get(&i).copied();
+        let kind = match which {
+            Some((letter, Some(at))) => Some(match letter {
+                'p' => Kind::Early(at),
+                'x' => Kind::Extra(at),
+                _ => Kind::Main(at),
+            }),
+            // An older notification, or the program was started for it and
+            // does not know yet which alarm is due.
+            _ => shown.or_else(|| match which.map(|w| w.0) {
+                Some('p') => n.reminder.map(Kind::Early),
+                Some('x') => {
+                    let past = n.alarm_more.iter().copied().filter(|t| *t <= now);
+                    past.min().map(Kind::Extra)
+                }
+                _ => n.reminder.map(Kind::Main),
+            }),
+        };
+        if shown.is_none() || shown == kind {
+            self.alarms.kind.remove(&i);
+            self.alarms.due.retain(|&d| d != i);
+            self.alarms.toasted.retain(|&d| d != i);
+            crate::toast::remove(i);
+        }
+        // The alarm was set anew since: only the old notification goes.
+        if let Some(kind) = kind.filter(|k| k.set_in(n)) {
+            self.settle_alarm(i, what, kind, now);
+        }
+        if what == 0 {
+            self.open_sticker(i, None);
+        }
+    }
+    fn settle_alarm(&mut self, i: usize, what: u8, kind: Kind, now: NaiveDateTime) {
         // Saved right away, like a change made by hand.
         crate::storage::INPUT.store(true, std::sync::atomic::Ordering::Relaxed);
-        crate::toast::remove(i);
         let later = now + chrono::Duration::minutes(5);
         let n = &mut self.data.notes[i];
         match kind {
-            Kind::Main => {
+            Kind::Main(at) => {
                 // A repeating alarm moves on to its next time; a snooze is
                 // then an extra alarm, so the schedule keeps its hour.
-                let next = n
-                    .reminder
-                    .and_then(|at| next_repeat(at, n.alarm_repeat, now));
+                let next = next_repeat(at, n.alarm_repeat, n.alarm_day, now);
                 if what == 1 {
                     if next.is_some() {
                         n.alarm_more.push(later);
@@ -216,7 +260,7 @@ impl App {
                 }
             }
             Kind::Early(at) => {
-                self.alarms.early_given.insert((i, at));
+                n.alarm_early_done = Some(at);
                 if what == 1 {
                     n.alarm_more.push(later);
                 }
@@ -227,9 +271,6 @@ impl App {
                     n.alarm_more.push(later);
                 }
             }
-        }
-        if what == 0 {
-            self.open_sticker(i, self.data.notes[i].date);
         }
     }
     /// Run about once a second from `update`.
@@ -244,36 +285,54 @@ impl App {
         let t = ctx.input(|i| i.time);
         if t - self.alarms.checked >= 1. {
             self.alarms.checked = t;
+            // A repeating alarm that nobody answered rings again when it is
+            // due again.
+            let now = Local::now().naive_local();
+            for i in 0..self.data.notes.len() {
+                let n = &self.data.notes[i];
+                let last = last_repeat(n, now).filter(|_| n.alarm_repeat > 0 && !n.deleted);
+                if last.is_some() && last != n.reminder {
+                    self.data.notes[i].reminder = last;
+                }
+            }
             // A showing alarm that was changed meanwhile goes away.
-            let notes = &self.data.notes;
-            let kinds = &self.alarms.kind;
-            self.alarms.due.retain(|&i| {
-                notes.get(i).is_some_and(|n| match kinds.get(&i) {
-                    Some(Kind::Extra(at)) => n.alarm_more.contains(at),
-                    _ => n.reminder.is_some(),
+            let gone: Vec<usize> = self
+                .alarms
+                .due
+                .iter()
+                .copied()
+                .filter(|i| {
+                    let n = self.data.notes.get(*i).filter(|n| !n.deleted);
+                    let kind = self.alarms.kind.get(i);
+                    !n.zip(kind).is_some_and(|(n, k)| k.set_in(n))
                 })
-            });
-            let due = self.alarms.due.clone();
-            self.alarms.toasted.retain(|i| due.contains(i));
-            self.alarms.kind.retain(|i, _| due.contains(i));
+                .collect();
+            for i in gone {
+                self.alarms.kind.remove(&i);
+                self.alarms.due.retain(|d| *d != i);
+                self.alarms.toasted.retain(|d| *d != i);
+                crate::toast::remove(i);
+            }
             // While all alarms are off nothing fires; turning them back on
             // shows the alarms that came due meanwhile.
             if !self.desktop.mute {
                 let mut new = false;
-                let now = Local::now().naive_local();
-                for (i, kind) in due_now(&self.data.notes, now, &self.alarms.early_given) {
-                    if self.alarms.due.contains(&i) {
+                for (i, kind) in due_now(&self.data.notes, now) {
+                    // Another alarm of the same memo rings too: the main one
+                    // after its early reminder, tomorrow's after today's.
+                    if self.alarms.kind.insert(i, kind) == Some(kind) {
                         continue;
                     }
+                    self.alarms.due.retain(|d| *d != i);
+                    self.alarms.toasted.retain(|d| *d != i);
                     self.alarms.due.push(i);
-                    self.alarms.kind.insert(i, kind);
                     // As a Windows notification when it can be (it has its
                     // own sound); otherwise the popup below.
                     let when = self.alarm_text(i, kind);
                     let n = &self.data.notes[i];
+                    let id = format!("{i}{}{}", kind.letter(), kind.at().format("%Y%m%d%H%M%S"));
                     if self.desktop.toast_center
-                        && crate::toast::show(i, kind.letter(), &n.title, &when, self.desktop.sound)
-                            .is_ok()
+                        && crate::toast::show(i, &id, &n.title, &when, self.desktop.sound).is_ok()
                     {
                         self.alarms.toasted.push(i);
                     } else {
@@ -294,7 +353,8 @@ impl App {
         {
             return;
         }
-        if self.desktop.popup {
+        // An alarm nobody would see is shown whatever the setting says.
+        if self.desktop.popup || !self.main_open {
             self.alarm_popup(ctx);
         } else {
             // Without the popup, the alarm is a notice in the main window.
@@ -378,11 +438,12 @@ impl App {
                             2.,
                             n.color,
                         );
-                        let kind = self.alarms.kind.get(&i).copied().unwrap_or(Kind::Main);
+                        let kind = self.alarms.kind.get(&i).copied();
+                        let kind = kind.unwrap_or(Kind::Main(now));
                         let when = match kind {
                             Kind::Extra(t) => t,
                             Kind::Early(_) => now,
-                            Kind::Main => n.reminder.unwrap_or(now),
+                            Kind::Main(t) => t,
                         };
                         let late = now - when > chrono::Duration::minutes(1);
                         let text = self.alarm_text(i, kind);
@@ -453,21 +514,21 @@ mod tests {
     fn repeating_alarms_move_to_their_next_time() {
         let t = at("2026-11-20", 9, 0); // a Friday
         let now = at("2026-11-20", 9, 1);
-        assert_eq!(next_repeat(t, 0, now), None);
-        assert_eq!(next_repeat(t, 1, now), Some(at("2026-11-21", 9, 0)));
+        assert_eq!(next_repeat(t, 0, 0, now), None);
+        assert_eq!(next_repeat(t, 1, 0, now), Some(at("2026-11-21", 9, 0)));
         assert_eq!(
-            next_repeat(t, 2, now),
+            next_repeat(t, 2, 0, now),
             Some(at("2026-11-23", 9, 0)),
             "평일: over the weekend"
         );
-        assert_eq!(next_repeat(t, 3, now), Some(at("2026-11-27", 9, 0)));
+        assert_eq!(next_repeat(t, 3, 0, now), Some(at("2026-11-27", 9, 0)));
         assert_eq!(
-            next_repeat(at("2026-01-31", 9, 0), 4, at("2026-01-31", 9, 1)),
+            next_repeat(at("2026-01-31", 9, 0), 4, 0, at("2026-01-31", 9, 1)),
             Some(at("2026-02-28", 9, 0))
         );
         // Missed for days: the first time after now.
         assert_eq!(
-            next_repeat(t, 1, at("2026-11-25", 12, 0)),
+            next_repeat(t, 1, 0, at("2026-11-25", 12, 0)),
             Some(at("2026-11-26", 9, 0))
         );
     }
@@ -483,9 +544,8 @@ mod tests {
         a.data.notes[0].alarm_lead = 10;
         a.data.notes[0].alarm_repeat = 1;
         a.data.notes[1].alarm_more = vec![at("2026-11-11", 8, 0)];
-        let given = HashSet::new();
         // 9:50: the early reminder of memo 0, the extra alarm of memo 1.
-        let due = due_now(&a.data.notes, at("2026-11-11", 9, 51), &given);
+        let due = due_now(&a.data.notes, at("2026-11-11", 9, 51));
         assert_eq!(
             due,
             vec![
@@ -497,30 +557,59 @@ mod tests {
         a.alarms.kind.insert(0, Kind::Early(main));
         a.answer_alarm(0, 2, None);
         assert_eq!(a.data.notes[0].reminder, Some(main));
-        assert!(due_now(
-            &a.data.notes,
-            at("2026-11-11", 9, 55),
-            &a.alarms.early_given
-        )
-        .iter()
-        .all(|(i, _)| *i != 0));
+        assert!(due_now(&a.data.notes, at("2026-11-11", 9, 55))
+            .iter()
+            .all(|(i, _)| *i != 0));
         // Confirming the extra alarm removes it.
         a.alarms.kind.insert(1, Kind::Extra(at("2026-11-11", 8, 0)));
         a.answer_alarm(1, 2, None);
         assert!(a.data.notes[1].alarm_more.is_empty());
         // The main alarm of a daily alarm: done moves it to tomorrow.
-        a.alarms.kind.insert(0, Kind::Main);
+        a.alarms.kind.insert(0, Kind::Main(main));
         a.answer_alarm(0, 2, None);
         let next = a.data.notes[0].reminder.unwrap();
         assert!(next > main && next.time() == main.time());
+        // The old notification, answered only now, changes nothing.
+        a.answer_alarm(0, 2, Some(('m', Some(main))));
+        assert_eq!(a.data.notes[0].reminder, Some(next));
         // Snoozing a repeating alarm: an extra alarm in five minutes.
-        a.alarms.kind.insert(0, Kind::Main);
+        a.alarms.kind.insert(0, Kind::Main(next));
         a.answer_alarm(0, 1, None);
         assert_eq!(a.data.notes[0].alarm_more.len(), 1);
         // Started for an answer: the letter tells which alarm.
         a.data.notes[2].reminder = Some(main);
-        a.answer_alarm(2, 2, Some('m'));
+        a.answer_alarm(2, 2, Some(('m', None)));
         assert_eq!(a.data.notes[2].reminder, None);
+    }
+    #[test]
+    fn an_unanswered_alarm_rings_again_and_keeps_its_day_of_the_month() {
+        let mut a = App::sample(NaiveDate::from_ymd_opt(2026, 11, 11).unwrap());
+        let n = &mut a.data.notes[0];
+        n.reminder = Some(at("2026-01-31", 9, 0));
+        n.alarm_repeat = 4;
+        n.alarm_day = 31;
+        let now = |s: &str| at(s, 12, 0);
+        // Nobody answered since January: it goes on with this month's.
+        assert_eq!(
+            last_repeat(n, now("2026-03-30")),
+            Some(at("2026-02-28", 9, 0))
+        );
+        assert_eq!(
+            last_repeat(n, now("2026-03-31")),
+            Some(at("2026-03-31", 9, 0))
+        );
+        // February's last day does not become the day.
+        let next = next_repeat(at("2026-02-28", 9, 0), 4, 31, now("2026-02-28"));
+        assert_eq!(next, Some(at("2026-03-31", 9, 0)));
+        // The early reminder and the main alarm are two alarms.
+        n.alarm_lead = 10;
+        n.alarm_repeat = 0;
+        n.reminder = Some(at("2026-05-04", 10, 0));
+        let at_time = |m| due_now(std::slice::from_ref(n), at("2026-05-04", 9, 50) + m);
+        let early = at_time(chrono::Duration::zero());
+        let main = at_time(chrono::Duration::minutes(10));
+        assert_ne!(early, main);
+        assert_eq!(main, vec![(0, Kind::Main(at("2026-05-04", 10, 0)))]);
     }
     #[test]
     fn the_program_sleeps_until_the_next_alarm_that_is_still_ahead() {
@@ -570,9 +659,8 @@ mod tests {
         a.data.notes[1].reminder = Some(at(9, 30));
         a.data.notes[2].reminder = Some(at(8, 0));
         a.data.notes[2].deleted = true;
-        let g = HashSet::new();
         let ids = |v: Vec<(usize, Kind)>| v.into_iter().map(|(i, _)| i).collect::<Vec<_>>();
-        assert_eq!(ids(due_now(&a.data.notes, at(9, 10), &g)), vec![0]);
-        assert_eq!(ids(due_now(&a.data.notes, at(9, 30), &g)), vec![0, 1]);
+        assert_eq!(ids(due_now(&a.data.notes, at(9, 10))), vec![0]);
+        assert_eq!(ids(due_now(&a.data.notes, at(9, 30))), vec![0, 1]);
     }
 }
