@@ -2685,95 +2685,6 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
         (a.b() as f32 * (1. - t) + b.b() as f32 * t) as u8,
     )
 }
-pub fn nav_button(
-    ui: &mut egui::Ui,
-    text: &str,
-    selected: bool,
-    icon: Icon,
-    badge: Option<String>,
-    accent: bool,
-) -> egui::Response {
-    let tone = crate::ui::t(ui);
-    let accent_color = crate::ui::accent(ui);
-    let paper = crate::ui::paper(ui);
-    let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 33.), Sense::click());
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));
-    if selected || r.hovered() || accent {
-        ui.painter().rect_filled(
-            rect.shrink2(Vec2::new(0., 1.)),
-            8.,
-            if paper && accent {
-                tone.ink
-            } else if paper && selected {
-                crate::ui::MEMO_YELLOW
-            } else if selected || accent {
-                tone.accent_soft
-            } else {
-                tone.hover
-            },
-        );
-    }
-    if selected && !paper {
-        let marker = Rect::from_min_size(
-            rect.left_top() + Vec2::new(0., 7.),
-            Vec2::new(
-                3.,
-                if crate::ui::variant(ui) == 2 {
-                    22.
-                } else {
-                    16.
-                },
-            ),
-        );
-        ui.painter().rect_filled(marker, 2., accent_color);
-    }
-    let highlight = if paper && accent {
-        crate::ui::MEMO_YELLOW
-    } else if paper {
-        tone.ink
-    } else if ui.visuals().dark_mode {
-        Color32::from_rgb(255, 164, 140)
-    } else {
-        accent_color
-    };
-    let color = if selected || accent {
-        highlight
-    } else {
-        tone.ink
-    };
-    crate::icons::paint_icon(
-        ui.painter(),
-        Rect::from_center_size(
-            egui::pos2(rect.left() + 17., rect.center().y),
-            Vec2::splat(17.),
-        ),
-        icon,
-        if selected || accent {
-            highlight
-        } else {
-            tone.muted
-        },
-    );
-    ui.painter().text(
-        egui::pos2(rect.left() + 34., rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        text,
-        egui::FontId::proportional(13.5),
-        color,
-    );
-    if let Some(b) = badge {
-        let font = egui::FontId::proportional(11.);
-        let galley = ui.painter().layout_no_wrap(b, font, highlight);
-        let badge = Rect::from_center_size(
-            egui::pos2(rect.right() - 14., rect.center().y),
-            Vec2::new((galley.size().x + 12.).max(22.), 20.),
-        );
-        ui.painter().rect_filled(badge, 10., tone.accent_soft);
-        ui.painter()
-            .galley(badge.center() - galley.size() / 2., galley, highlight);
-    }
-    r.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
 /// Sidebar project row with a hash mark.
 pub fn project_button(ui: &mut egui::Ui, name: &str, selected: bool) -> egui::Response {
     let tone = crate::ui::t(ui);
@@ -3061,8 +2972,7 @@ mod tests {
         // Any page, settings open, sidebar folded to its icons.
         a.page = 5;
         a.settings = true;
-        a.sidebar = false;
-        a.sidebar_width = 64.;
+        a.sidebar = crate::sidebar::Sidebar::new(0., 200.);
         let ctx = egui::Context::default();
         let input = egui::RawInput {
             events: vec![egui::Event::Key {
@@ -3075,8 +2985,8 @@ mod tests {
             ..Default::default()
         };
         let _ = ctx.run(input, |ctx| a.main_shortcuts(ctx));
-        assert!(a.focus_search && a.sidebar && !a.settings);
-        assert!(a.sidebar_width >= 160., "the search box is shown");
+        assert!(a.focus_search && !a.settings);
+        assert!(!a.sidebar.hidden(), "the search box is shown");
         assert_eq!(a.page, 5, "the page stays");
         // There is no global search shortcut any more.
         assert_eq!(a.shortcuts.len(), crate::shortcut_settings::GLOBAL.len());

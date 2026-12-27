@@ -758,11 +758,13 @@ impl App {
         let alone = side == Some(true) || (self.cal.painting && self.cal.horizontal);
         // What is left below the headings, however far it is scrolled.
         let room = ui.clip_rect().height() - (ui.cursor().top() - start) - 6.;
-        let room = (room / rows as f32).floor();
         let height = if alone {
-            room.clamp(74., 260.)
+            (room / rows as f32).floor().clamp(74., 260.)
         } else {
-            // All weeks in sight; the day's list comes below them.
+            // All weeks in sight, and in the main window the beginning of
+            // the day's list below them.
+            let list = if self.cal.painting { 0. } else { 150. };
+            let room = ((room - list) / rows as f32).floor();
             height.min(room.max(74.))
         };
         let (all, _) =
@@ -2772,10 +2774,12 @@ mod calendar_side_tests {
     }
 
     #[test]
-    fn the_work_calendar_starts_side_by_side_and_the_page_calendar_below() {
+    fn the_days_schedule_starts_below_the_calendar_and_goes_beside_it() {
         let today = Local::now().date_naive();
         let mut app = App::sample(today);
-        assert!(app.prefs.cal_side_work && !app.prefs.cal_side_page);
+        assert!(!app.prefs.cal_side_work && !app.prefs.cal_side_page);
+        assert!(detail_y(&mut app, true).unwrap() > 250.);
+        app.prefs.cal_side_work = true;
         let side = detail_y(&mut app, true).expect("the day's schedule is shown");
         let below = detail_y(&mut app, false).expect("the day's schedule is shown");
         assert!(side < 120., "beside the grid, at the top: {side}");
@@ -2790,14 +2794,13 @@ mod calendar_side_tests {
     #[test]
     fn the_side_by_side_settings_are_saved_with_the_other_settings() {
         let mut p = crate::prefs::Prefs::default();
-        assert!(p.cal_side_work && !p.cal_side_page);
-        p.cal_side_work = false;
-        p.cal_side_page = true;
+        assert!(!p.cal_side_work && !p.cal_side_page);
+        p.cal_side_work = true;
         let back = crate::prefs::Prefs::from_text(&p.to_text());
-        assert!(!back.cal_side_work && back.cal_side_page);
+        assert!(back.cal_side_work && !back.cal_side_page);
         // a settings file from before has neither key: the defaults apply
         let old = crate::prefs::Prefs::from_text("start_page=0\n");
-        assert!(old.cal_side_work && !old.cal_side_page);
+        assert!(!old.cal_side_work && !old.cal_side_page);
     }
 }
 

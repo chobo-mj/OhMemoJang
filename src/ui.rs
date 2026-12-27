@@ -1689,6 +1689,10 @@ fn banner_size() -> Option<[usize; 2]> {
 pub fn banner(ui: &mut Ui, width: f32) -> Response {
     let size = Vec2::new(width, width / banner_ratio());
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    paint_banner(ui, rect, 1.);
+    response
+}
+pub fn paint_banner(ui: &Ui, rect: Rect, opacity: f32) {
     let key = Id::new("ohmemojang_banner_texture");
     let texture = ui
         .ctx()
@@ -1710,10 +1714,9 @@ pub fn banner(ui: &mut Ui, width: f32) -> Response {
             t.id(),
             rect,
             egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
-            Color32::WHITE,
+            Color32::WHITE.gamma_multiply(opacity),
         );
     }
-    response
 }
 
 #[cfg(test)]

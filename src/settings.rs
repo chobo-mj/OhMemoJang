@@ -97,7 +97,8 @@ impl App {
             ui.spacing_mut().item_spacing.y = 2.;
             for (k, name, icon) in all {
                 let on = self.desktop.settings_tab == k;
-                if studio::nav_button(ui, name, on, icon, None, false).clicked() && !on {
+                let entry = sidebar::Entry::new(icon, name, on);
+                if entry.show(ui, list.width(), 1.).clicked() && !on {
                     self.desktop.settings_tab = k;
                     self.desktop.last_action.clear();
                 }

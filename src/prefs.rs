@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct MainWidths {
+    /// The calendar of 내 작업실, with the day's list below and beside it.
+    /// 0: what the memo list leaves.
     pub work_calendar: [f32; 2],
     pub calendar_detail: [f32; 2],
     pub agenda_preview: [f32; 2],
@@ -22,7 +24,7 @@ pub struct MainWidths {
 impl Default for MainWidths {
     fn default() -> Self {
         Self {
-            work_calendar: [560., 820.],
+            work_calendar: [0.; 2],
             calendar_detail: [0.; 2],
             agenda_preview: [380.; 2],
             memo_preview: 0.,
@@ -79,20 +81,20 @@ impl CatalogPanes {
     }
 }
 
-/// The sidebar shows its labels from this inner width; narrower, it shows
-/// icons only.
+/// The room inside the sidebar in which all its names can be read.
 pub const SIDEBAR_LABELS: f32 = 160.;
 /// The sidebar's left and right padding together.
 pub const SIDEBAR_PADDING: f32 = 24.;
-/// Its width with icons only: the program's own icon is the widest.
-pub const SIDEBAR_ICONS: f32 = 46. + SIDEBAR_PADDING;
-/// The width it takes when `width` is asked for: room for the labels, or for
-/// the icons only. In between it would show icons in an empty space.
-pub fn sidebar_fits(width: f32) -> f32 {
+/// Its width with icons only, and the most it can have.
+pub const SIDEBAR_ICONS: f32 = 34. + SIDEBAR_PADDING;
+pub const SIDEBAR_MAX: f32 = 360.;
+/// The width it starts with when `width` was saved: it rests with its names
+/// or with its icons, never in between.
+fn sidebar_fits(width: f32) -> f32 {
     if width < SIDEBAR_LABELS + SIDEBAR_PADDING {
         SIDEBAR_ICONS
     } else {
-        width.min(360.)
+        width.min(SIDEBAR_MAX)
     }
 }
 /// The width the sidebar starts with: the narrowest that keeps the labels
@@ -104,6 +106,8 @@ const _: () = assert!(SIDEBAR_START - SIDEBAR_PADDING >= SIDEBAR_LABELS);
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
     pub sidebar_width: f32,
+    /// Its width with names, while it shows only icons.
+    pub sidebar_wide: f32,
     pub main_widths: MainWidths,
     pub drop_schedule_choice: bool,
     pub close_completed_sticker: bool,
@@ -128,7 +132,7 @@ pub struct Prefs {
     /// The "still running in the tray" notice was shown once.
     pub tray_hint_done: bool,
     /// The main window's calendar shows the selected day's schedule beside the
-    /// grid (side by side): in 내 작업실 (on by default) and in the 캘린더 page.
+    /// grid, not below it: in 내 작업실 and in the 캘린더 page.
     pub cal_side_work: bool,
     pub cal_side_page: bool,
     /// A copied table is pasted as tab separated text, not as a table.
@@ -150,6 +154,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             sidebar_width: SIDEBAR_START,
+            sidebar_wide: SIDEBAR_START,
             main_widths: MainWidths::default(),
             drop_schedule_choice: false,
             close_completed_sticker: true,
@@ -164,7 +169,7 @@ impl Default for Prefs {
             data_path: String::new(),
             first_run_done: false,
             tray_hint_done: false,
-            cal_side_work: true,
+            cal_side_work: false,
             cal_side_page: false,
             paste_table_text: false,
             main_place: None,
@@ -184,8 +189,9 @@ impl Prefs {
     pub fn to_text(&self) -> String {
         let hidden: Vec<String> = self.hidden_pages.iter().map(|p| p.to_string()).collect();
         format!(
-            "sidebar_width={}\nsidebar_v2=true\ndrop_schedule_choice={}\nclose_completed_sticker={}\nrearrange_completed_stickers={}\nstart_page={}\nhidden_pages={}\ncal_theme={}\ncal_font={}\ncal_hide_done={}\ncal_strike={}\ncal_weeks={}\ndata_path={}\nfirst_run_done={}\ntray_hint_done={}\ncal_side_work={}\ncal_side_page={}\npaste_table_text={}\nmain_place={}\nstand_edit={}\nstand_new_memo={}\nstand_range={}\nstand_drop={}\nstand_band={}\nstand_move={}\nsticker_reopen_position={}\nkeep_stickers_on_desktop={}\nmain_widths={}\n",
+            "sidebar_width={}\nsidebar_wide={}\nsidebar_v2=true\ndrop_schedule_choice={}\nclose_completed_sticker={}\nrearrange_completed_stickers={}\nstart_page={}\nhidden_pages={}\ncal_theme={}\ncal_font={}\ncal_hide_done={}\ncal_strike={}\ncal_weeks={}\ndata_path={}\nfirst_run_done={}\ntray_hint_done={}\ncal_side_work={}\ncal_side_page={}\npaste_table_text={}\nmain_place={}\nstand_edit={}\nstand_new_memo={}\nstand_range={}\nstand_drop={}\nstand_band={}\nstand_move={}\nsticker_reopen_position={}\nkeep_stickers_on_desktop={}\nmain_widths={}\n",
             self.sidebar_width,
+            self.sidebar_wide,
             self.drop_schedule_choice,
             self.close_completed_sticker,
             self.rearrange_completed_stickers,
@@ -229,6 +235,12 @@ impl Prefs {
             match key.trim() {
                 "sidebar_width" => {
                     p.sidebar_width = sidebar_fits(value.parse().unwrap_or(p.sidebar_width))
+                }
+                "sidebar_wide" => {
+                    let wide = value.parse().unwrap_or(p.sidebar_wide);
+                    if (SIDEBAR_START..=SIDEBAR_MAX).contains(&wide) {
+                        p.sidebar_wide = wide;
+                    }
                 }
                 "sidebar_v2" => sidebar_v2 = value == "true",
                 "main_widths" => {

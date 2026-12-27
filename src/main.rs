@@ -41,6 +41,7 @@ mod selection;
 mod session;
 mod settings;
 mod shortcut_settings;
+mod sidebar;
 mod storage;
 mod studio;
 mod system;
@@ -99,10 +100,7 @@ struct App {
     data: Workspace,
     page: usize,
     active: usize,
-    sidebar: bool,
-    sidebar_width: f32,
-    /// Width before the sidebar edge drag began, while it is being dragged.
-    sidebar_drag: Option<f32>,
+    sidebar: sidebar::Sidebar,
     split: bool,
     dark: bool,
     dark_brighter: bool,
@@ -265,8 +263,6 @@ fn program_fonts() -> egui::FontDefinitions {
     fonts
 }
 
-/// Side of an icon button in the icon-only sidebar.
-const COMPACT_ICON: f32 = 38.;
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Result<Self, String> {
         system::log_display();
@@ -281,7 +277,7 @@ impl App {
         let mut a = Self::sample(Local::now().date_naive());
         a.prefs = prefs::Prefs::load();
         composer::set_paste_tables_as_text(a.prefs.paste_table_text);
-        a.sidebar_width = a.prefs.sidebar_width;
+        a.sidebar = sidebar::Sidebar::new(a.prefs.sidebar_width, a.prefs.sidebar_wide);
         a.cal.theme = a.prefs.cal_theme;
         a.load_or_start();
         a.clipboard = clipboard_history::ClipboardHistory::start(&cc.egui_ctx);
@@ -329,9 +325,7 @@ impl App {
             data: Workspace::sample(today),
             page: 0,
             active: 0,
-            sidebar: true,
-            sidebar_width: prefs::SIDEBAR_START,
-            sidebar_drag: None,
+            sidebar: sidebar::Sidebar::new(prefs::SIDEBAR_START, prefs::SIDEBAR_START),
             split: true,
             dark: false,
             dark_brighter: false,
@@ -923,7 +917,7 @@ impl App {
             // sticker, it keeps its last picture for a moment.
             let now = ctx.input(|i| i.time);
             let changes = lists::CHANGES.load(std::sync::atomic::Ordering::Relaxed);
-            if studio::may_rest(self.main_quiet(ctx, changes, now)) {
+            if !self.sidebar.moving() && studio::may_rest(self.main_quiet(ctx, changes, now)) {
                 ui::keep_picture(ctx);
                 root.request_repaint_after(std::time::Duration::from_secs_f64(
                     studio::REST_MAX + 0.05,
@@ -977,10 +971,7 @@ impl App {
     /// icon-only width) when needed.
     fn search_shortcut(&mut self) {
         self.settings = false;
-        self.sidebar = true;
-        if self.sidebar_width < prefs::SIDEBAR_LABELS + prefs::SIDEBAR_PADDING {
-            self.sidebar_width = prefs::SIDEBAR_START;
-        }
+        self.sidebar.open_for_search();
         self.focus_search = true;
     }
     /// A page chosen in the menu. It also leaves the settings, even when it
@@ -1042,55 +1033,7 @@ impl App {
     }
     fn main_ui(&mut self, ctx: &egui::Context) {
         let tone = self.app_tone();
-        if self.sidebar {
-            let left = ctx.screen_rect().left();
-            let edge = left + self.sidebar_width;
-            // Only a free edge can be grabbed: not under a popup, menu or
-            // tip, and not while a card or sticker is being dragged.
-            let free = |pos: egui::Pos2| {
-                ctx.dragged_id().is_none()
-                    && ctx
-                        .layer_id_at(pos)
-                        .is_none_or(|l| l.order == egui::Order::Background)
-            };
-            let (events, focused) = ctx.input(|i| (i.events.clone(), i.focused));
-            if let Some(width) = sidebar_edge_step(
-                &mut self.sidebar_drag,
-                self.sidebar_width,
-                left,
-                &events,
-                focused,
-                free,
-            ) {
-                self.sidebar_width = width.0;
-                if width.1 {
-                    self.prefs.sidebar_width = width.0;
-                }
-            }
-            // `free` reads the context: never inside `ctx.input` (its lock
-            // is held there, and taking it again hangs the program).
-            let hover = ctx.input(|i| i.pointer.hover_pos());
-            if self.sidebar_drag.is_some()
-                || hover.is_some_and(|p| (p.x - edge).abs() <= 6. && free(p))
-            {
-                ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-            }
-            egui::SidePanel::left("sidebar")
-                .exact_width(self.sidebar_width)
-                .resizable(false)
-                .show_separator_line(false)
-                .frame(
-                    egui::Frame::NONE
-                        .fill(tone.sidebar)
-                        .inner_margin(egui::Margin {
-                            left: 12,
-                            right: 12,
-                            top: 14,
-                            bottom: 12,
-                        }),
-                )
-                .show(ctx, |ui| self.sidebar_ui(ui));
-        }
+        self.sidebar_panel(ctx);
         self.window_bar(ctx);
         // Choosing another page (or search result) leaves the settings.
         if self.settings && self.page != self.settings_from {
@@ -1105,7 +1048,12 @@ impl App {
             let fits = max_width - 40. >= views::SIDE_BY_SIDE;
             let side = usize::from(self.prefs.cal_side_work && fits);
             let id = egui::Id::new(if side == 1 { "split_side" } else { "split" });
-            let width = self.prefs.main_widths.work_calendar[side].clamp(380., max_width);
+            let width = match self.prefs.main_widths.work_calendar[side] {
+                chosen if chosen > 0. => chosen,
+                // Until then the memos get what their names need.
+                _ => available.width() - (available.width() * 0.27).clamp(330., 420.),
+            };
+            let width = width.clamp(380., max_width);
             // SidePanel remembers the last layout even when the window gets
             // narrower. Seed it from the saved user width, clamped for this frame.
             if egui::containers::panel::PanelState::load(ctx, id)
@@ -1191,9 +1139,10 @@ impl App {
         } else {
             page_name(self.page)
         };
-        if !self.sidebar && icons::icon_button(ui, icons::Icon::Sidebar, "메뉴 열기").clicked()
+        if self.sidebar.hidden()
+            && icons::icon_button(ui, icons::Icon::Sidebar, "메뉴 열기").clicked()
         {
-            self.sidebar = true;
+            self.sidebar.open();
         }
         let ink = ui::t(ui).ink;
         ui.label(RichText::new(title).size(20.).strong().color(ink));
@@ -1307,308 +1256,6 @@ impl App {
         }
         if !matches!(self.page, 0 | 2 | 3) {
             self.page = 0;
-        }
-    }
-    fn compact_sidebar(&mut self, ui: &mut egui::Ui) {
-        let id = egui::Id::new("sidebar_app_icon");
-        let texture = ui
-            .ctx()
-            .data_mut(|d| d.get_temp::<egui::TextureHandle>(id))
-            .unwrap_or_else(|| {
-                let icon = app_icon::window();
-                let image = egui::ColorImage::from_rgba_unmultiplied(
-                    [icon.width as usize, icon.height as usize],
-                    &icon.rgba,
-                );
-                let tex =
-                    ui.ctx()
-                        .load_texture("sidebar_app_icon", image, egui::TextureOptions::LINEAR);
-                ui.ctx().data_mut(|d| d.insert_temp(id, tex.clone()));
-                tex
-            });
-        ui.vertical_centered(|ui| {
-            ui.image((texture.id(), Vec2::splat(COMPACT_ICON + 8.)));
-            ui.add_space(12.);
-            ui.spacing_mut().interact_size = Vec2::splat(COMPACT_ICON);
-            let search = ui.menu_button("   ", |ui| {
-                let r = ui::search_field(ui, &mut self.search, "compact_search", "검색", 220.);
-                if r.changed() {
-                    self.search_typed();
-                }
-            });
-            icons::paint_icon(
-                ui.painter(),
-                search.response.rect.shrink(COMPACT_ICON * 0.2),
-                icons::Icon::Search,
-                ui::t(ui).ink,
-            );
-            search.response.on_hover_text("검색");
-            if icons::icon_button_sized(ui, icons::Icon::PlusCircle, "빠른 메모", COMPACT_ICON)
-                .clicked()
-            {
-                self.new_sticker();
-            }
-            for (page, name, icon) in PAGES {
-                if !self.prefs.hidden_pages.contains(&page)
-                    && icons::toggle_icon_sized(
-                        ui,
-                        icon,
-                        name,
-                        page_shown(page, self.page) && !self.settings,
-                        COMPACT_ICON,
-                    )
-                    .clicked()
-                {
-                    self.open_page(page);
-                }
-            }
-            ui.add_space(6.);
-            self.compact_projects(ui);
-            ui.add_space(6.);
-            if icons::toggle_icon_sized(
-                ui,
-                icons::Icon::Settings,
-                "설정",
-                self.settings,
-                COMPACT_ICON,
-            )
-            .clicked()
-            {
-                self.settings = !self.settings;
-            }
-        });
-    }
-    /// The narrow sidebar has no room for the project list: a ▶ button opens
-    /// a popup to choose the project instead.
-    fn compact_projects(&mut self, ui: &mut egui::Ui) {
-        let active = self.project_filter.is_some();
-        let button = ui.menu_button("   ", |ui| {
-            ui.set_min_width(180.);
-            let mut any = false;
-            let mut chosen = None;
-            for (i, p) in self.data.projects.iter().enumerate() {
-                if self.extra.hidden_projects.contains(&i)
-                    || self.extra.deleted_projects.contains(&i)
-                {
-                    continue;
-                }
-                any = true;
-                let selected = self.project_filter == Some(i);
-                if tutorial::marked(
-                    studio::project_button(ui, p, selected),
-                    tutorial::Spot::Projects,
-                )
-                .clicked()
-                {
-                    chosen = Some(i);
-                    ui.close_menu();
-                }
-            }
-            if let Some(p) = chosen {
-                self.choose_project(p);
-            }
-            if !any {
-                ui::hint(ui, "메모에서 프로젝트를 만들면 여기에 나와요");
-            }
-            ui.separator();
-            if ui.button("프로젝트 수첩").clicked() {
-                self.open_project_dock();
-                ui.close_menu();
-            }
-            if ui.button("프로젝트 관리").clicked() {
-                self.extra.project_manager = true;
-                ui.close_menu();
-            }
-        });
-        let rect = button.response.rect.shrink(COMPACT_ICON * 0.28);
-        let ink = if active {
-            ui::t(ui).ink
-        } else {
-            ui::t(ui).muted
-        };
-        let (a, b, c) = (
-            rect.left_top(),
-            rect.left_bottom(),
-            egui::pos2(rect.right(), rect.center().y),
-        );
-        ui.painter().add(egui::Shape::convex_polygon(
-            vec![a, b, c],
-            ink,
-            egui::Stroke::NONE,
-        ));
-        button.response.on_hover_text("프로젝트");
-    }
-    fn sidebar_ui(&mut self, ui: &mut egui::Ui) {
-        if ui.available_width() < prefs::SIDEBAR_LABELS {
-            self.compact_sidebar(ui);
-            return;
-        }
-        // The window can be moved here as well.
-        let top = egui::Rect::from_min_size(
-            ui.clip_rect().min,
-            Vec2::new(ui.clip_rect().width() - 8., chrome::BAR),
-        );
-        chrome::drag_area(ui, top, true);
-        // The original brand banner is present in every light theme.
-        ui::banner(ui, ui.available_width().max(16.));
-        ui.add_space(10.);
-        ui.horizontal(|ui| {
-            let width = ui.available_width() - 28. - ui.spacing().item_spacing.x;
-            if std::mem::take(&mut self.focus_search) {
-                ui.memory_mut(|m| {
-                    m.request_focus(egui::Id::new(("search_field", "global_search")))
-                });
-            }
-            let r = ui::search_field(ui, &mut self.search, "global_search", "검색", width);
-            if r.changed() {
-                self.search_typed();
-            }
-            if icons::toggle_icon(
-                ui,
-                icons::Icon::Filter,
-                "상세 검색",
-                self.extra.search_options,
-            )
-            .clicked()
-            {
-                self.extra.search_options = !self.extra.search_options;
-            }
-        });
-        ui.add_space(8.);
-        ui.horizontal(|ui| {
-            let width = (ui.available_width() - 28. - ui.spacing().item_spacing.x).max(16.);
-            let quick = ui
-                .allocate_ui(Vec2::new(width, 30.), |ui| {
-                    studio::nav_button(ui, "빠른 메모", false, icons::Icon::PlusCircle, None, true)
-                })
-                .inner;
-            if quick.on_hover_text("새 스티커 메모").clicked() {
-                self.new_sticker();
-            }
-            if icons::icon_button(ui, icons::Icon::Sidebar, "메뉴 접기").clicked() {
-                self.sidebar = false;
-            }
-        });
-        ui.add_space(6.);
-        let today = Local::now().date_naive();
-        let mut cache = std::mem::take(&mut self.lists);
-        let key = lists::key((today, self.data.notes.len()));
-        let today_count = *cache.get("today_count", key, || {
-            self.data
-                .notes
-                .iter()
-                .enumerate()
-                .filter(|(i, n)| self.visible(*i) && n.occurs(today) && !n.done_on(Some(today)))
-                .count()
-        });
-        self.lists = cache;
-        for (page, name, icon) in PAGES {
-            if self.prefs.hidden_pages.contains(&page) {
-                continue;
-            }
-            let badge = (page == 2 && today_count > 0).then(|| today_count.to_string());
-            let r = studio::nav_button(
-                ui,
-                name,
-                page_shown(page, self.page) && !self.settings,
-                icon,
-                badge,
-                false,
-            );
-            if page == 6 {
-                tutorial::mark(ui.ctx(), tutorial::Spot::NavUtilities, r.rect);
-            }
-            if page == 7 {
-                tutorial::mark(ui.ctx(), tutorial::Spot::NavClipboard, r.rect);
-            }
-            if r.clicked() {
-                self.open_page(page);
-            }
-        }
-        ui.add_space(18.);
-        ui.horizontal(|ui| {
-            ui.add_space(8.);
-            ui::caption(ui, "프로젝트");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icons::small_icon(ui, icons::Icon::Settings, "프로젝트 관리").clicked() {
-                    self.extra.project_manager = true;
-                }
-                if icons::small_icon(ui, icons::Icon::Detach, "프로젝트 수첩 (따로 띄우기)")
-                    .clicked()
-                {
-                    self.open_project_dock();
-                }
-            });
-        });
-        ui.add_space(2.);
-        // egui keeps a scroll area at least 64 points high unless told
-        // otherwise; in a short window that put the list under "설정".
-        egui::ScrollArea::vertical()
-            .id_salt("sidebar_projects")
-            .max_height((ui.available_height() - 48.).max(0.))
-            .min_scrolled_height(0.)
-            .show(ui, |ui| {
-                let mut any = false;
-                let mut chosen = None;
-                let mut noted = None;
-                for (i, p) in self.data.projects.iter().enumerate() {
-                    if self.extra.hidden_projects.contains(&i)
-                        || self.extra.deleted_projects.contains(&i)
-                    {
-                        continue;
-                    }
-                    any = true;
-                    let selected = self.project_filter == Some(i);
-                    let r = tutorial::marked(
-                        studio::project_button(ui, p, selected),
-                        tutorial::Spot::Projects,
-                    );
-                    if r.clicked() {
-                        chosen = Some(i);
-                    }
-                    float::context_menu(&r, 180., |ui| {
-                        if let Some(show) = self.project_dock_item(ui, i) {
-                            noted = Some((i, show));
-                        }
-                    });
-                }
-                if let Some(p) = chosen {
-                    self.choose_project(p);
-                }
-                if let Some((p, show)) = noted {
-                    self.put_in_project_dock(p, show);
-                }
-                if !any {
-                    ui.horizontal(|ui| {
-                        ui.add_space(8.);
-                        ui::hint(ui, "메모에서 프로젝트를 만들면 여기에 나와요");
-                    });
-                }
-            });
-        // Reserve a fixed footer against the visible panel, even when the
-        // project list consumes all available height.
-        let clip = ui.clip_rect();
-        let settings_rect = egui::Rect::from_min_size(
-            egui::pos2(clip.left() + 12., clip.bottom() - 48.),
-            Vec2::new((clip.width() - 24.).max(0.), 36.),
-        );
-        let mut footer = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt("sidebar_settings_footer")
-                .max_rect(settings_rect),
-        );
-        footer.set_clip_rect(clip);
-        if studio::nav_button(
-            &mut footer,
-            "설정",
-            self.settings,
-            icons::Icon::Settings,
-            None,
-            false,
-        )
-        .clicked()
-        {
-            self.settings = !self.settings;
         }
     }
     /// Dialogs that belong to the application rather than to one window.
@@ -1779,58 +1426,6 @@ fn shorten(s: &str, n: usize) -> String {
         s
     }
 }
-/// One frame of dragging the sidebar's right edge. `drag` holds the width
-/// from before the drag. Returns the new width and whether to save it.
-///
-/// A drag whose release never arrives (another window took the mouse or the
-/// focus, the pointer was lost) puts the width back instead of leaving the
-/// edge stuck to the pointer, where the next click anywhere would fold the
-/// menu down to its narrowest.
-fn sidebar_edge_step(
-    drag: &mut Option<f32>,
-    width: f32,
-    left: f32,
-    events: &[egui::Event],
-    focused: bool,
-    free: impl Fn(egui::Pos2) -> bool,
-) -> Option<(f32, bool)> {
-    let edge = left + width;
-    let mut out = None;
-    for event in events {
-        match event {
-            egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                ..
-            } if drag.is_none() && (pos.x - edge).abs() <= 6. && free(*pos) => *drag = Some(width),
-            egui::Event::PointerMoved(pos) if drag.is_some() => {
-                out = Some((prefs::sidebar_fits(pos.x - left), false))
-            }
-            egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                ..
-            } if drag.is_some() => {
-                *drag = None;
-                out = Some((prefs::sidebar_fits(pos.x - left), true));
-            }
-            egui::Event::PointerGone | egui::Event::WindowFocused(false) => {
-                if let Some(from) = drag.take() {
-                    out = Some((from, false));
-                }
-            }
-            _ => {}
-        }
-    }
-    if !focused {
-        if let Some(from) = drag.take() {
-            out = Some((from, false));
-        }
-    }
-    out
-}
 fn main() -> eframe::Result {
     // Started by another copy to record a shortcut (settings › 단축키).
     if let Some(parent) = keys::recorder_parent() {
@@ -1927,7 +1522,6 @@ mod workspace_layout_tests {
                 app.dark = dark;
                 app.dark_brighter = brighter;
                 app.light_theme = light;
-                app.sidebar = true;
                 let ctx = egui::Context::default();
                 let mut positions = Vec::new();
                 for &(page, settings, labels) in pages {
@@ -1974,142 +1568,17 @@ mod workspace_layout_tests {
 }
 
 #[cfg(test)]
-mod sidebar_edge_tests {
+mod pane_width_tests {
     use super::*;
-
-    /// The sidebar starts as narrow as its labels allow: every menu label is
-    /// drawn as text (not the icon-only sidebar) and ends inside the padding.
-    #[test]
-    fn the_sidebar_starts_narrow_with_every_label_whole() {
-        let mut app = App::sample(Local::now().date_naive());
-        assert_eq!(app.sidebar_width, prefs::SIDEBAR_START);
-        let ctx = egui::Context::default();
-        if let Ok(bytes) = std::fs::read("C:/Windows/Fonts/malgun.ttf") {
-            let mut fonts = egui::FontDefinitions::default();
-            fonts
-                .font_data
-                .insert("korean".into(), egui::FontData::from_owned(bytes).into());
-            fonts
-                .families
-                .get_mut(&egui::FontFamily::Proportional)
-                .unwrap()
-                .insert(0, "korean".into());
-            ctx.set_fonts(fonts);
-        }
-        let draw = |app: &mut App| {
-            let mut input = egui::RawInput {
-                viewport_id: main_viewport(),
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    Vec2::new(1200., 900.),
-                )),
-                ..Default::default()
-            };
-            input.viewports.entry(main_viewport()).or_default();
-            ctx.run(input, |ctx| {
-                app.theme(ctx);
-                app.main_ui(ctx);
-            })
-        };
-        draw(&mut app);
-        let output = draw(&mut app);
-        let edge = prefs::SIDEBAR_START - prefs::SIDEBAR_PADDING / 2.;
-        for label in PAGES
-            .iter()
-            .map(|&(_, name, _)| name)
-            .chain(["빠른 메모", "설정"])
-        {
-            let rect = output
-                .shapes
-                .iter()
-                .find_map(|s| match &s.shape {
-                    egui::Shape::Text(t) if t.galley.job.text == label => {
-                        Some(t.visual_bounding_rect())
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("‘{label}’ is drawn as text"));
-            assert!(
-                rect.right() <= edge + 0.5,
-                "‘{label}’ ends at {} past {edge}",
-                rect.right()
-            );
-        }
-    }
-
-    /// At the smallest window the program allows (980×640) the sidebar's
-    /// project list ends above "설정": no project name is drawn under it.
-    #[test]
-    fn the_project_list_stays_above_settings_in_the_smallest_window() {
-        let mut app = App::sample(Local::now().date_naive());
-        let ctx = egui::Context::default();
-        if let Ok(bytes) = std::fs::read("C:/Windows/Fonts/malgun.ttf") {
-            let mut fonts = egui::FontDefinitions::default();
-            fonts
-                .font_data
-                .insert("korean".into(), egui::FontData::from_owned(bytes).into());
-            fonts
-                .families
-                .get_mut(&egui::FontFamily::Proportional)
-                .unwrap()
-                .insert(0, "korean".into());
-            ctx.set_fonts(fonts);
-        }
-        let draw = |app: &mut App| {
-            let mut input = egui::RawInput {
-                viewport_id: main_viewport(),
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    Vec2::new(980., 640.),
-                )),
-                ..Default::default()
-            };
-            input.viewports.entry(main_viewport()).or_default();
-            ctx.run(input, |ctx| {
-                app.theme(ctx);
-                app.main_ui(ctx);
-            })
-        };
-        draw(&mut app);
-        let output = draw(&mut app);
-        // The visible part of each sidebar text with this label.
-        let seen = |label: &str| -> Vec<egui::Rect> {
-            output
-                .shapes
-                .iter()
-                .filter_map(|s| match &s.shape {
-                    egui::Shape::Text(t)
-                        if t.galley.job.text == label
-                            && t.visual_bounding_rect().left() < app.sidebar_width =>
-                    {
-                        Some(s.clip_rect.intersect(t.visual_bounding_rect()))
-                    }
-                    _ => None,
-                })
-                .filter(|r| r.is_positive())
-                .collect()
-        };
-        let settings = seen("설정");
-        assert_eq!(settings.len(), 1, "‘설정’ once in the sidebar");
-        let settings = settings[0];
-        assert!(!app.data.projects.is_empty());
-        for name in &app.data.projects {
-            for r in seen(name) {
-                assert!(
-                    r.bottom() <= settings.top(),
-                    "‘{name}’ shows at {r:?}, under ‘설정’ at {settings:?}"
-                );
-            }
-        }
-    }
 
     #[test]
     fn workspace_widths_restore_after_a_fresh_context() {
         let today = Local::now().date_naive();
         let mut app = App::sample(today);
-        app.sidebar = false;
+        app.sidebar = sidebar::Sidebar::new(0., 200.);
         app.split = true;
         app.prefs.cal_side_work = true;
+        app.prefs.main_widths.work_calendar = [560., 820.];
         let ctx = egui::Context::default();
         let id = egui::Id::new("split_side");
         let panel = |ctx: &egui::Context| {
@@ -2175,95 +1644,38 @@ mod sidebar_edge_tests {
         assert_eq!(reopened.extra.wiki_left_width, 235.);
         assert_eq!(reopened.extra.wiki_detail_width, 340.);
         reopened.split = true;
-        reopened.sidebar = false;
+        reopened.sidebar = sidebar::Sidebar::new(0., 200.);
         let fresh = egui::Context::default();
         draw(&mut reopened, &fresh, 1000., 0., vec![]);
         assert_eq!(reopened.prefs.main_widths.work_calendar[1], wanted);
         draw(&mut reopened, &fresh, 1450., 0.1, vec![]);
         assert!((panel(&fresh).width() - wanted).abs() < 1.);
     }
-    fn press(x: f32, down: bool) -> egui::Event {
-        egui::Event::PointerButton {
-            pos: egui::pos2(x, 300.),
-            button: egui::PointerButton::Primary,
-            pressed: down,
-            modifiers: Default::default(),
-        }
-    }
-    fn moved(x: f32) -> egui::Event {
-        egui::Event::PointerMoved(egui::pos2(x, 300.))
-    }
+
+    /// Until its divider is moved the calendar takes what a narrow list of
+    /// memos leaves, however wide the window is.
     #[test]
-    fn dragging_the_edge_sets_and_saves_the_width() {
-        let mut drag = None;
-        let free = |_| true;
-        assert_eq!(
-            sidebar_edge_step(&mut drag, 236., 0., &[press(238., true)], true, free),
-            None
-        );
-        assert_eq!(drag, Some(236.));
-        let out = sidebar_edge_step(&mut drag, 236., 0., &[moved(300.)], true, free);
-        assert_eq!(
-            out,
-            Some((300., false)),
-            "follows the pointer, not saved yet"
-        );
-        let out = sidebar_edge_step(&mut drag, 300., 0., &[press(310., false)], true, free);
-        assert_eq!(out, Some((310., true)), "saved on release");
-        assert_eq!(drag, None);
-    }
-    #[test]
-    fn a_release_that_never_comes_puts_the_width_back() {
-        // The menu folded to its narrowest when the release went to another
-        // window: the edge stayed on the pointer until the next click.
-        for lost in [egui::Event::WindowFocused(false), egui::Event::PointerGone] {
-            let mut drag = None;
-            let free = |_| true;
-            sidebar_edge_step(&mut drag, 236., 0., &[press(236., true)], true, free);
-            sidebar_edge_step(&mut drag, 236., 0., &[moved(80.)], true, free);
-            let out =
-                sidebar_edge_step(&mut drag, 80., 0., std::slice::from_ref(&lost), true, free);
-            assert_eq!(out, Some((236., false)), "{lost:?}");
-            assert_eq!(drag, None);
-            // A later click far left does nothing.
-            let out = sidebar_edge_step(
-                &mut drag,
-                236.,
-                0.,
-                &[press(20., true), press(20., false)],
-                true,
-                free,
+    fn at_first_the_list_is_narrow_and_the_calendar_wide() {
+        for (window, list) in [(980., 330.), (1440., 339.), (2560., 420.)] {
+            let mut app = App::sample(Local::now().date_naive());
+            let ctx = egui::Context::default();
+            for _ in 0..2 {
+                let size = Vec2::new(window, 900.);
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| app.main_ui(ctx));
+            }
+            let panel = egui::containers::panel::PanelState::load(&ctx, egui::Id::new("split"));
+            let calendar = panel.unwrap().rect;
+            let left = calendar.left() - prefs::SIDEBAR_START;
+            assert!((left - list).abs() < 1., "{left} of {window}");
+            assert!((calendar.right() - window).abs() < 1.);
+            assert_eq!(
+                app.prefs.main_widths.work_calendar, [0.; 2],
+                "nothing was chosen"
             );
-            assert_eq!(out, None);
         }
-        let mut drag = None;
-        sidebar_edge_step(&mut drag, 236., 0., &[press(236., true)], true, |_| true);
-        let out = sidebar_edge_step(&mut drag, 236., 0., &[moved(70.)], false, |_| true);
-        assert_eq!(out, Some((236., false)), "the window lost the focus");
-    }
-    #[test]
-    fn the_edge_is_not_grabbed_under_a_popup_or_away_from_it() {
-        let mut drag = None;
-        assert_eq!(
-            sidebar_edge_step(&mut drag, 236., 0., &[press(238., true)], true, |_| false),
-            None
-        );
-        assert_eq!(drag, None);
-        assert_eq!(
-            sidebar_edge_step(&mut drag, 236., 0., &[press(250., true)], true, |_| true),
-            None
-        );
-        assert_eq!(drag, None);
-        // Narrowest and widest stay in range.
-        sidebar_edge_step(&mut drag, 236., 0., &[press(236., true)], true, |_| true);
-        let out = sidebar_edge_step(
-            &mut drag,
-            236.,
-            0.,
-            &[moved(5.), press(900., false)],
-            true,
-            |_| true,
-        );
-        assert_eq!(out, Some((360., true)));
     }
 }
