@@ -324,7 +324,7 @@ impl App {
     /// The enabled rules' suggestions for these candidates, by memo.
     fn revamp_suggest_rows(&self, candidates: &[usize]) -> Vec<Suggestion> {
         let today = Local::now().date_naive();
-        let open: Vec<usize> = self.studio.windows.keys().copied().collect();
+        let open: Vec<usize> = self.studio.open_windows();
         let mut rows: Vec<Suggestion> = Vec::new();
         let mut at: HashMap<usize, usize> = HashMap::new();
         for rule in self.catalog.m5.rules.iter().filter(|r| r.enabled) {
@@ -584,9 +584,10 @@ impl App {
             self.toast = "분류 규칙이 아직 없습니다. 규칙을 만든 뒤 추천을 받을 수 있습니다".into();
             return;
         }
-        let range = if self.revamp_rule_candidates(tab, true).len()
-            != self.revamp_rule_candidates(tab, false).len()
-        {
+        // Only a filter or a search narrows it, not the group that is open.
+        let narrowed =
+            self.revamp_searching() || self.catalog.nav.views[tab].sanitized().filtering();
+        let range = if narrowed && !self.revamp_rule_candidates(tab, true).is_empty() {
             Range::Shown
         } else {
             Range::All
@@ -795,6 +796,8 @@ impl App {
         let choices = Choices::of(self);
         let now = ctx.input(|i| i.time);
         let problems = self.revamp_rule_problems(&editor.rule());
+        let query = editor.query.draft.query.problems(self, false);
+        editor.query.missing = super::smart::missing(&query);
         let hidden = self.catalog_hidden_mask();
         let mut open = true;
         let mut done = None;
@@ -810,9 +813,12 @@ impl App {
             true,
             &mut open,
             |ui| {
-                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                if ui::escape_pressed(ui) {
                     done = Some(false);
                 }
+                let ok = problems.is_empty() && !editor.query.draft.name.trim().is_empty();
+                let why = "이름, 조건과 분류할 곳을 확인하세요";
+                done = ui::dialog_footer(ui, "저장", ok, why).or(done);
                 ui.horizontal(|ui| {
                     ui.label("이름");
                     ui.add(
@@ -849,6 +855,7 @@ impl App {
                         .map_or_else(|| "바꾸지 않음".to_string(), |f| choices.folder(f));
                     egui::ComboBox::from_id_salt("rule_folder")
                         .width(260.)
+                        .truncate()
                         .selected_text(text)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut editor.target.folder, None, "바꾸지 않음");
@@ -869,6 +876,7 @@ impl App {
                         .map_or_else(|| "바꾸지 않음".to_string(), |p| choices.project(p));
                     egui::ComboBox::from_id_salt("rule_project")
                         .width(200.)
+                        .truncate()
                         .selected_text(text)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut editor.target.project, None, "바꾸지 않음");
@@ -886,6 +894,7 @@ impl App {
                         );
                         egui::ComboBox::from_id_salt("rule_project_folder")
                             .width(200.)
+                            .truncate()
                             .selected_text(text)
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(
@@ -911,29 +920,6 @@ impl App {
                 {
                     ui.colored_label(ui.visuals().error_fg_color, p.message());
                 }
-                ui.add_space(8.);
-                let ok = problems.is_empty() && !editor.query.draft.name.trim().is_empty();
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add_enabled_ui(ok, |ui| {
-                            icons::icon_button(
-                                ui,
-                                Icon::Check,
-                                "적용 — 규칙만 저장합니다 (메모는 옮기지 않음)",
-                            )
-                        })
-                        .inner
-                        .on_disabled_hover_text("이름, 조건과 분류할 곳을 확인하세요")
-                        .clicked()
-                    {
-                        done = Some(true);
-                    }
-                    if icons::icon_button(ui, Icon::Close, "취소 — 저장하지 않고 닫습니다")
-                        .clicked()
-                    {
-                        done = Some(false);
-                    }
-                });
             },
         );
         match done {
@@ -1000,7 +986,7 @@ impl App {
             true,
             &mut open,
             |ui| {
-                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                if ui::escape_pressed(ui) {
                     done = Some(false);
                 }
                 ui.label(

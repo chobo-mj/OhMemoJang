@@ -217,7 +217,7 @@ pub(super) struct NoteDialog {
 /// so drawing alone never changes saved data.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct NavLive {
-    selected: Option<NodeKey>,
+    pub(super) selected: Option<NodeKey>,
     smart: Option<u8>,
     mine: Option<u64>,
     expanded: Vec<NodeKey>,
@@ -2877,19 +2877,25 @@ pub(super) mod tests {
             [NodeKey::Folder(1)]
         );
         let out = run(&mut app, &ctx, 1200., vec![]);
-        button(&out, "더 보기");
-        app.revamp_tool(super::super::render::Tool::Favorite);
+        // Used less often: by name, behind "더 보기".
+        let more = |app: &mut App, name: &str| {
+            let out = run(app, &ctx, 1200., vec![]);
+            click(app, &ctx, 1200., button(&out, "더 보기").center());
+            let out = run(app, &ctx, 1200., vec![]);
+            click(app, &ctx, 1200., button(&out, name).center());
+        };
+        assert!(texts(&out).iter().all(|(t, _)| t != "즐겨찾기"));
+        more(&mut app, "즐겨찾기");
         assert!(app.catalog.nav.is_favorite(FOLDER_TAB, NodeKey::Folder(1)));
         let out = run(&mut app, &ctx, 1200., vec![]);
         assert!(texts(&out).iter().any(|(t, _)| t == "즐겨찾기"));
-        app.revamp_tool(super::super::render::Tool::CollapseAll);
+        more(&mut app, "모두 접기");
         assert!(app.catalog.folders.iter().all(|f| !f.open));
         app.revamp_nav_act(super::super::render::NavAct::Empty);
         // The project view: expand everything with the toolbar.
         app.catalog.tab = PROJECT_TAB;
         run(&mut app, &ctx, 1200., vec![]);
-        app.revamp_tool(super::super::render::Tool::ExpandAll);
-        run(&mut app, &ctx, 1200., vec![]);
+        more(&mut app, "모두 펼치기");
         assert!(app
             .catalog
             .project_expanded

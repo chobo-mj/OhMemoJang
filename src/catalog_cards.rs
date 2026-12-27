@@ -292,7 +292,7 @@ impl App {
             (nav.group_sort, &nav.fold_status),
             (nav.period, nav.kind, nav.schedule, nav.starred),
             // Open memo windows matter to the 스티커 filter only.
-            (nav.kind != 0).then(|| self.studio.windows.keys().copied().collect::<Vec<_>>()),
+            (nav.kind != 0).then(|| self.studio.open_windows()),
             &self.data.projects,
             inputs.settings,
             inputs.query,
@@ -318,7 +318,7 @@ impl App {
         let pattern = super::picker::Pattern::new(query);
         let rows = inputs.settings.rows();
         let filters = nav.period != 0 || nav.kind != 0 || nav.schedule != 0 || nav.starred;
-        let open: HashSet<usize> = self.studio.windows.keys().copied().collect();
+        let open: HashSet<usize> = self.studio.open_windows().into_iter().collect();
         let projects: Vec<usize> = index
             .project_roots
             .iter()

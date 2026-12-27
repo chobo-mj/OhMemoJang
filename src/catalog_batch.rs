@@ -414,6 +414,12 @@ impl App {
         if scope == OrderScope::All {
             original.sort_by_key(|&id| (self.data.notes[id].created, id));
         }
+        // Memos without a place of their own stand as the view shows them.
+        #[cfg(feature = "catalog-revamp")]
+        if let OrderScope::Folder(Some(_)) = scope {
+            let nav = self.catalog.nav.views[FOLDER_TAB].sanitized();
+            nav.sort_memos(&self.data.notes, &mut original);
+        }
         self.catalog_ordered(scope, &mut original);
         let moving: HashSet<_> = ids.iter().copied().collect();
         let mut ordered: Vec<_> = original

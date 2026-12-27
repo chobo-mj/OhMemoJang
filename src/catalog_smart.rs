@@ -480,7 +480,7 @@ impl App {
         let tab = self.revamp_tab();
         let today = Local::now().date_naive();
         if editor.preview_due(now) {
-            let open: Vec<usize> = self.studio.windows.keys().copied().collect();
+            let open: Vec<usize> = self.studio.open_windows();
             let activity = self.revamp_activity_recorded();
             let pool = candidates(self, index, tab);
             self.catalog.revamp.mine_cache.evaluations += 1;
@@ -522,6 +522,7 @@ impl App {
         let mut done = None;
         let choices = Choices::of(self);
         let activity = self.revamp_activity_recorded();
+        editor.missing = missing(&editor.draft.query.problems(self, activity));
         ui::dialog(
             ctx,
             "catalog_mine_editor",
@@ -534,7 +535,7 @@ impl App {
             true,
             &mut open,
             |ui| {
-                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                if ui::escape_pressed(ui) {
                     done = Some(false);
                 }
                 done = editor.ui(ui, &choices, activity, now).or(done);
@@ -838,6 +839,8 @@ pub(super) struct Editor {
     pub(super) allowed: fn(Field) -> bool,
     /// The examples menu (smart folders).
     pub(super) examples: bool,
+    /// Conditions whose folder or project is gone.
+    pub(super) missing: Vec<usize>,
 }
 
 impl Editor {
@@ -853,6 +856,7 @@ impl Editor {
             focus: true,
             allowed: |_| true,
             examples: true,
+            missing: vec![],
         }
     }
 
@@ -879,6 +883,17 @@ impl Editor {
             && self.changed_at.is_none_or(|at| now - at >= PREVIEW_DELAY)
     }
 
+    /// What is wrong with the conditions.
+    fn problems(&self, activity: bool) -> Vec<Problem> {
+        let mut all = self.draft.query.problems_with(activity);
+        for n in &self.missing {
+            if !all.contains(&Problem::Missing(*n)) {
+                all.push(Problem::Missing(*n));
+            }
+        }
+        all
+    }
+
     /// Draw the editor; `Some(true)`: apply, `Some(false)`: cancel.
     fn ui(
         &mut self,
@@ -887,7 +902,26 @@ impl Editor {
         activity: bool,
         now: f64,
     ) -> Option<bool> {
-        let mut done = None;
+        let name_ok = !self.draft.name.trim().is_empty();
+        let ok = self.problems(activity).is_empty() && name_ok && self.draft.views != 0;
+        let why = if !name_ok {
+            "이름을 적어 주세요"
+        } else if self.draft.views == 0 {
+            "표시할 곳을 하나 이상 고르세요"
+        } else {
+            "빨간 글씨의 조건을 고쳐 주세요"
+        };
+        let done = ui::dialog_footer(ui, "저장", ok, why);
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width() - 10.);
+                self.body(ui, choices, activity, now);
+            });
+        done
+    }
+
+    fn body(&mut self, ui: &mut egui::Ui, choices: &Choices, activity: bool, now: f64) {
         let mut changed = false;
         egui::Grid::new("mine_head")
             .num_columns(2)
@@ -914,7 +948,8 @@ impl Editor {
                 });
                 ui.end_row();
                 ui.label("색");
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.set_max_width(400.);
                     if icons::toggle_icon(
                         ui,
                         Icon::Minus,
@@ -948,8 +983,8 @@ impl Editor {
                 ui.horizontal(|ui| {
                     let mut folders = self.draft.views & IN_FOLDERS != 0;
                     let mut projects = self.draft.views & IN_PROJECTS != 0;
-                    ui.checkbox(&mut folders, "폴더 보기");
-                    ui.checkbox(&mut projects, "프로젝트 보기");
+                    ui.checkbox(&mut folders, "폴더");
+                    ui.checkbox(&mut projects, "프로젝트");
                     self.draft.views = (if folders { IN_FOLDERS } else { 0 })
                         | (if projects { IN_PROJECTS } else { 0 });
                 });
@@ -972,7 +1007,6 @@ impl Editor {
                 ui.end_row();
             });
         changed |= self.conditions_ui(ui, choices, activity);
-        let problems = self.draft.query.problems_with(activity);
         ui.separator();
         match &self.preview {
             Some((generation, count, titles)) if *generation == self.generation => match count {
@@ -990,36 +1024,9 @@ impl Editor {
                 ui::hint(ui, "결과를 세는 중…");
             }
         }
-        ui.add_space(6.);
-        let name_ok = !self.draft.name.trim().is_empty();
-        let ok = problems.is_empty() && name_ok && self.draft.views != 0;
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let apply = ui.add_enabled_ui(ok, |ui| {
-                icons::icon_button(
-                    ui,
-                    Icon::Check,
-                    "적용 — 스마트 폴더를 저장합니다 (메모는 바뀌지 않음)",
-                )
-            });
-            let apply = apply.inner.on_disabled_hover_text(if !name_ok {
-                "이름을 넣으세요"
-            } else if self.draft.views == 0 {
-                "표시할 보기를 하나 이상 고르세요"
-            } else {
-                "조건을 고쳐야 저장할 수 있습니다"
-            });
-            if apply.clicked() {
-                done = Some(true);
-            }
-            if icons::icon_button(ui, Icon::Close, "취소 — 저장하지 않고 닫습니다").clicked()
-            {
-                done = Some(false);
-            }
-        });
         if changed {
             self.changed(now);
         }
-        done
     }
 
     /// The query's conditions: their rows with problems, adding (the fields
@@ -1033,7 +1040,7 @@ impl Editor {
     ) -> bool {
         let mut changed = false;
         ui.separator();
-        let problems = self.draft.query.problems_with(activity);
+        let problems = self.problems(activity);
         let mut remove = None;
         egui::ScrollArea::vertical()
             .max_height(220.)
@@ -1121,6 +1128,7 @@ impl Editor {
         let mut chosen = current;
         egui::ComboBox::from_id_salt("field")
             .width(130.)
+            .truncate()
             .selected_text(current.title())
             .show_ui(ui, |ui| {
                 for field in Field::ALL {
@@ -1151,6 +1159,7 @@ impl Editor {
                     project.map_or_else(|| "프로젝트 미지정".to_string(), |p| choices.project(p));
                 egui::ComboBox::from_id_salt("project")
                     .width(220.)
+                    .truncate()
                     .selected_text(text)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(project, None, "프로젝트 미지정");
@@ -1163,6 +1172,7 @@ impl Editor {
                 let text = folder.map_or_else(|| "폴더 미지정".to_string(), |f| choices.folder(f));
                 egui::ComboBox::from_id_salt("folder")
                     .width(220.)
+                    .truncate()
                     .selected_text(text)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(folder, None, "폴더 미지정 (미분류)");
@@ -1177,6 +1187,7 @@ impl Editor {
             Condition::ProjectFolder { folder, below } => {
                 egui::ComboBox::from_id_salt("project_folder")
                     .width(220.)
+                    .truncate()
                     .selected_text(choices.project_folder(*folder))
                     .show_ui(ui, |ui| {
                         for (f, name) in &choices.project_folders {
@@ -1188,6 +1199,7 @@ impl Editor {
             Condition::State { state } => {
                 egui::ComboBox::from_id_salt("state")
                     .width(200.)
+                    .truncate()
                     .selected_text(state.title())
                     .show_ui(ui, |ui| {
                         for s in StateMatch::ALL {
@@ -1198,6 +1210,7 @@ impl Editor {
             Condition::Wiki { wiki } => {
                 egui::ComboBox::from_id_salt("wiki")
                     .width(160.)
+                    .truncate()
                     .selected_text(if *wiki {
                         "위키"
                     } else {
@@ -1219,6 +1232,7 @@ impl Editor {
                 let typed = matches!(schedule, ScheduleMatch::Between { .. });
                 egui::ComboBox::from_id_salt("schedule")
                     .width(160.)
+                    .truncate()
                     .selected_text(if typed {
                         "기간 직접 입력".to_string()
                     } else {
@@ -1253,6 +1267,7 @@ impl Editor {
             Condition::Starred { starred } => {
                 egui::ComboBox::from_id_salt("starred")
                     .width(140.)
+                    .truncate()
                     .selected_text(if *starred { "중요" } else { "중요 아님" })
                     .show_ui(ui, |ui| {
                         ui.selectable_value(starred, true, "중요");
@@ -1262,6 +1277,7 @@ impl Editor {
             Condition::Sticker { open } => {
                 egui::ComboBox::from_id_salt("sticker")
                     .width(180.)
+                    .truncate()
                     .selected_text(if *open {
                         "열려 있음"
                     } else {
@@ -1283,6 +1299,7 @@ impl Editor {
             Condition::Attachment { kind } => {
                 egui::ComboBox::from_id_salt("attachment")
                     .width(140.)
+                    .truncate()
                     .selected_text(kind.title())
                     .show_ui(ui, |ui| {
                         for k in Attachment::ALL {
@@ -1332,6 +1349,7 @@ fn date_range_ui(
     };
     egui::ComboBox::from_id_salt("range")
         .width(170.)
+        .truncate()
         .selected_text(title)
         .show_ui(ui, |ui| {
             for (t, r) in choices {
@@ -1463,6 +1481,15 @@ pub(super) fn examples(activity: bool) -> Vec<(&'static str, QueryDef)> {
         ));
     }
     list
+}
+
+/// The conditions that lead to something that is gone.
+pub(super) fn missing(problems: &[Problem]) -> Vec<usize> {
+    let gone = |p: &Problem| match p {
+        Problem::Missing(n) => Some(*n),
+        _ => None,
+    };
+    problems.iter().filter_map(gone).collect()
 }
 
 impl QueryDef {

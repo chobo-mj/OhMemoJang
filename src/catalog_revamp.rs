@@ -1386,6 +1386,19 @@ impl App {
         self.catalog.folder_drop_list = false;
     }
 
+    pub(super) fn close_view_dialogs(&mut self) {
+        let v = &mut self.catalog.revamp;
+        v.style_dialog = None;
+        v.color_apply = None;
+        v.status_dialog = None;
+        v.note_dialog = None;
+        v.delete_dialog = None;
+        v.mine_editor = None;
+        v.mine_delete = None;
+        v.sort_dialog = None;
+        v.picker = None;
+    }
+
     /// The index, rebuilt first if the data changed.
     pub(super) fn revamp_index(&mut self) -> Rc<Index> {
         let mut state = std::mem::take(&mut self.catalog.revamp);
@@ -1428,7 +1441,7 @@ impl App {
         let tab = self.catalog.tab.min(1);
         let nav = self.catalog.nav.views[tab].sanitized();
         let query = state.query[tab].trim().to_lowercase();
-        let open: Vec<usize> = self.studio.windows.keys().copied().collect();
+        let open: Vec<usize> = self.studio.open_windows();
         let dragging_folder = matches!(self.catalog.dragging, Some((FolderDrag::Folder(_), _)));
         let names = (nav.group_sort == 1 || !query.is_empty()).then(|| {
             crate::lists::key((
@@ -1833,6 +1846,7 @@ impl App {
                 self.catalog.project_folder_rename = None;
             }
         }
+        let memo_before = self.catalog.selected;
         let before = self.revamp_nav_live(tab);
         let old_nav = self.catalog.nav.views[tab].clone();
         let previous_folder = self.catalog.folder_selected;
@@ -1912,6 +1926,12 @@ impl App {
             }
         }
         let after = self.revamp_nav_live(tab);
+        // Delete is about what was picked last: a group or a memo.
+        if self.catalog.selected != memo_before {
+            self.catalog.group_last = false;
+        } else if after.selected != before.selected {
+            self.catalog.group_last = true;
+        }
         if after != before {
             self.revamp_store_nav(tab, &before, after);
         }

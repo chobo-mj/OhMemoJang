@@ -90,7 +90,9 @@ impl App {
         }
         if ctx.input_mut(|i| i.consume_key(none, egui::Key::Delete)) {
             let ids = self.revamp_move_ids();
-            if ids.is_empty() {
+            if self.catalog.group_last && !self.catalog_selecting() {
+                self.revamp_delete_group_key();
+            } else if ids.is_empty() {
                 self.toast = "휴지통으로 보낼 메모를 먼저 고르세요".into();
             } else {
                 self.catalog_batch_action(ids, BatchAction::Trash);
@@ -98,6 +100,23 @@ impl App {
         }
         if ctx.input_mut(|i| i.consume_key(none, egui::Key::F2)) {
             self.revamp_rename_key();
+        }
+    }
+
+    /// Delete with a group picked last: asks what becomes of its memos.
+    fn revamp_delete_group_key(&mut self) {
+        match self.revamp_key_group() {
+            Some(Location::Folder(Some(folder))) => {
+                self.catalog.revamp.delete_dialog = Some(super::panes::DeleteDialog {
+                    folder,
+                    with_notes: false,
+                    focused: false,
+                });
+            }
+            Some(Location::Project(ProjectBranch::Project(p))) => {
+                self.extra.delete_project = Some(p);
+            }
+            _ => self.toast = "지울 메모를 먼저 고르세요".into(),
         }
     }
 

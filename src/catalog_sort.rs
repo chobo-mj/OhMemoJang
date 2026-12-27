@@ -478,7 +478,10 @@ impl App {
             .copied()
             .filter(|id| !shown.contains(id))
             .collect();
-        rest.sort_unstable();
+        // Those not on the screen as the view would show them.
+        let nav = self.catalog.nav.views[self.revamp_tab()].sanitized();
+        nav.sort_memos(&self.data.notes, &mut rest);
+        self.revamp_apply_sort(&self.revamp_effective_sort(scope), &mut rest);
         let mut now: Vec<usize> = shown.into_iter().chain(rest).collect();
         if let Some(order) = self.revamp_hand_order(scope) {
             // Remembered places first, also of memos not in the group now
@@ -747,7 +750,7 @@ impl App {
             true,
             &mut open,
             |ui| {
-                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                if ui::escape_pressed(ui) {
                     done = Some(false);
                 }
                 done = dialog.ui(ui, has_parent, below, activity).or(done);

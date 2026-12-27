@@ -1165,6 +1165,7 @@ pub fn dialog<R>(
     let mut add = Some(add);
     let mut out = None;
     let mut close = false;
+    let mut list_open = false;
     let raise = ctx.data_mut(|d| d.remove_temp::<bool>(raise_key(vid)).unwrap_or(false));
     ctx.show_viewport_immediate(vid, builder, |ctx, class| {
         in_program_look(ctx, || {
@@ -1194,6 +1195,8 @@ pub fn dialog<R>(
             }
             crate::win_style::shape(ctx, 1.);
             crate::win_style::resize_edges(ctx, 5.);
+            // Escape closes a list that is open in the dialog first.
+            list_open = ctx.memory(|m| m.any_popup_open());
             let fill = ctx.style().visuals.window_fill;
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(fill).inner_margin(egui::Margin {
@@ -1218,9 +1221,10 @@ pub fn dialog<R>(
                         content(ui);
                     }
                 });
-            if ctx.input(|i| i.viewport().close_requested())
-                || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-            {
+            let escape = |ctx: &egui::Context| {
+                ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            };
+            if ctx.input(|i| i.viewport().close_requested()) || (escape(ctx) && !list_open) {
                 close = true;
             }
         });
@@ -1232,6 +1236,40 @@ pub fn dialog<R>(
         ctx.data_mut(|d| d.remove::<DialogShown>(key));
     }
     out
+}
+/// The buttons of a dialog whose content may not fit: at its lower edge,
+/// whatever is above. Call it before the content. `why`: what is missing
+/// while it cannot be confirmed. Returns the answer.
+pub fn dialog_footer(ui: &mut Ui, confirm: &str, ok: bool, why: &str) -> Option<bool> {
+    let mut answer = None;
+    egui::TopBottomPanel::bottom(ui.id().with("dialog_footer"))
+        .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+            top: 10,
+            ..Default::default()
+        }))
+        .show_separator_line(false)
+        .resizable(false)
+        .show_inside(ui, |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let r = ui.add_enabled_ui(ok, |ui| primary(ui, confirm)).inner;
+                if r.on_disabled_hover_text(why).clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("취소").clicked() {
+                    answer = Some(false);
+                }
+                if !ok {
+                    hint(ui, why);
+                }
+            });
+        });
+    answer
+}
+/// Escape was pressed for the dialog itself, not to close a list or a menu
+/// that is open in it. Taken: nothing else sees it.
+pub fn escape_pressed(ui: &Ui) -> bool {
+    !ui.memory(|m| m.any_popup_open())
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
 }
 /// How a dialog was opened.
 #[derive(Clone, Copy)]

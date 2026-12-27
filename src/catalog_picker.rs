@@ -20,6 +20,22 @@ const INITIALS: [char; 19] = [
     'ㅌ', 'ㅍ', 'ㅎ',
 ];
 
+/// Two consonants the Korean input method joins into one letter: ㄱ and ㅅ
+/// typed for "검사" arrive as ㄳ.
+const JOINED: [(char, [char; 2]); 11] = [
+    ('ㄳ', ['ㄱ', 'ㅅ']),
+    ('ㄵ', ['ㄴ', 'ㅈ']),
+    ('ㄶ', ['ㄴ', 'ㅎ']),
+    ('ㄺ', ['ㄹ', 'ㄱ']),
+    ('ㄻ', ['ㄹ', 'ㅁ']),
+    ('ㄼ', ['ㄹ', 'ㅂ']),
+    ('ㄽ', ['ㄹ', 'ㅅ']),
+    ('ㄾ', ['ㄹ', 'ㅌ']),
+    ('ㄿ', ['ㄹ', 'ㅍ']),
+    ('ㅀ', ['ㄹ', 'ㅎ']),
+    ('ㅄ', ['ㅂ', 'ㅅ']),
+];
+
 /// The initial consonant of a Hangul syllable.
 fn initial(c: char) -> Option<char> {
     let code = u32::from(c);
@@ -41,7 +57,13 @@ pub(super) struct Pattern {
 impl Pattern {
     /// `query` already lowercase and trimmed.
     pub(super) fn new(query: &str) -> Self {
-        let chars: Vec<char> = query.chars().collect();
+        let chars: Vec<char> = query
+            .chars()
+            .flat_map(|c| match JOINED.iter().find(|(joined, _)| *joined == c) {
+                Some((_, two)) => two.to_vec(),
+                None => vec![c],
+            })
+            .collect();
         Self {
             initials: chars.iter().any(|c| INITIALS.contains(c)),
             text: query.to_string(),
@@ -513,6 +535,10 @@ impl App {
                     .interact_pos()
                     .is_some_and(|p| !area.response.rect.contains(p))
         });
+        if chosen.is_some() || escape {
+            // The list has the keyboard again: Ctrl+Z, the arrows.
+            ctx.memory_mut(|m| m.request_focus(catalog_list_focus()));
+        }
         if let Some(k) = chosen {
             let entry = picker.entries[k].clone();
             self.revamp_move_apply(&picker.ids, &entry);

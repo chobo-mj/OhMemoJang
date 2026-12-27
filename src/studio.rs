@@ -395,6 +395,12 @@ pub struct FontDialog {
     pub sample: String,
 }
 impl Studio {
+    /// The memos with a window on the screen, in order. Closed ones are kept
+    /// too, to know where they were.
+    pub fn open_windows(&self) -> Vec<usize> {
+        let windows = self.windows.iter();
+        windows.filter(|(_, w)| w.open).map(|(&i, _)| i).collect()
+    }
     pub fn open(&mut self, i: usize, occurrence: Option<NaiveDate>) {
         let w = self.windows.entry(i).or_insert_with(|| {
             let mut w = Window::new(Mode::Editor);

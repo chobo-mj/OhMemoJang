@@ -149,6 +149,8 @@ pub struct Catalog {
     pub assignments: BTreeMap<usize, usize>,
     folder_revision: u64,
     pub selected: Option<usize>,
+    /// A group was picked after the memo: Delete is about the group.
+    group_last: bool,
     pub selected_day: Option<NaiveDate>,
     pub selection: crate::selection::Selection<usize>,
     selection_order: Vec<usize>,
@@ -786,6 +788,9 @@ impl App {
         if self.catalog.tab != previous_tab {
             self.catalog.selection.clear();
             self.catalog.dragging = None;
+            // A dialog of the other view would be left open unseen.
+            #[cfg(feature = "catalog-revamp")]
+            self.close_view_dialogs();
         }
         if self.catalog.tab == BOARD_TAB {
             self.board(ui);
@@ -826,6 +831,8 @@ impl App {
                 .map(|i| (i, self.data.notes[i].date))
                 .collect();
             self.catalog_split_list(ui, &rows, false, false);
+            #[cfg(feature = "catalog-revamp")]
+            self.revamp_picker_ui(ui);
         }
         self.catalog_drag_input(ui.ctx());
         self.catalog_completion_dialog(ui.ctx());
@@ -2027,6 +2034,7 @@ impl App {
     }
 
     fn catalog_select(&mut self, _ui: &egui::Ui, i: usize, day: Option<NaiveDate>) {
+        self.catalog.group_last = false;
         self.catalog.selected = Some(i);
         self.catalog.selected_day = day;
     }
@@ -2079,7 +2087,8 @@ impl App {
             || self.extra.completion_scope.is_some()
             || self.catalog.batch_completion.is_some()
             || self.catalog_modal_open();
-        let focused = ctx.memory(|m| m.has_focus(focus));
+        // The list has the keyboard, or nothing does.
+        let focused = ctx.memory(|m| m.focused()).is_none_or(|id| id == focus);
         self.catalog
             .selection
             .keyboard(&ctx, &self.catalog.selection_order, focused, blocked);
