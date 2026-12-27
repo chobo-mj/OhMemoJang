@@ -280,6 +280,7 @@ pub fn stack_below(main: isize, windows: &[isize]) {
 /// brought up (Win+D). It stays an ordinary window of this program: nothing
 /// of it is put into Explorer's windows, so nothing of it can stay behind on
 /// the wallpaper. Clicking it works, but does not bring it to the front.
+/// Several windows may stand there; they keep their order among themselves.
 pub fn stand_on_desktop(hwnd: isize) {
     #[cfg(windows)]
     desk::stand(hwnd);
@@ -323,7 +324,7 @@ pub use desk::{
 
 #[cfg(windows)]
 mod desk {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use windows_sys::Win32::{
         Foundation::{BOOL, HWND, LPARAM, RECT},
         Graphics::Dwm::{
@@ -437,8 +438,9 @@ mod desk {
     const STAY: u32 = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
 
     /// Puts `h` right above the desktop window `desktop`, with no window that
-    /// can be seen in between. Returns whether it had to be moved.
-    pub(super) unsafe fn place_above(h: HWND, desktop: HWND) -> bool {
+    /// can be seen in between but those of `beside`, which stand there too.
+    /// Returns whether it had to be moved.
+    pub(super) unsafe fn place_above(h: HWND, desktop: HWND, beside: &[isize]) -> bool {
         if h.is_null() || desktop.is_null() || IsWindow(h) == 0 {
             return false;
         }
@@ -446,9 +448,11 @@ mod desk {
             // Minimized along with the others: back, without the focus.
             ShowWindow(h, SW_SHOWNOACTIVATE);
         }
+        let passed =
+            |n: HWND| IsWindowVisible(n) == 0 || IsIconic(n) != 0 || beside.contains(&(n as isize));
         // Up from the desktop: the first window that can be seen.
         let mut n = GetWindow(desktop, GW_HWNDPREV);
-        while !n.is_null() && n != h && (IsWindowVisible(n) == 0 || IsIconic(n) != 0) {
+        while !n.is_null() && n != h && passed(n) {
             n = GetWindow(n, GW_HWNDPREV);
         }
         if n == h && !topmost(h) {
@@ -458,7 +462,7 @@ mod desk {
             // Some versions of Windows made it one while the desktop was up.
             SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, STAY);
             n = GetWindow(desktop, GW_HWNDPREV);
-            while !n.is_null() && (n == h || IsWindowVisible(n) == 0 || IsIconic(n) != 0) {
+            while !n.is_null() && (n == h || passed(n)) {
                 n = GetWindow(n, GW_HWNDPREV);
             }
         }
@@ -472,9 +476,9 @@ mod desk {
     }
 
     thread_local! {
-        /// The window standing on the desktop, the hook that tells when
+        /// The windows standing on the desktop, the hook that tells when
         /// another window comes to the front, and the timer for a second look.
-        static STANDING: Cell<isize> = const { Cell::new(0) };
+        static STANDING: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
         static HOOK: Cell<HWINEVENTHOOK> = const { Cell::new(std::ptr::null_mut()) };
         static TIMER: Cell<usize> = const { Cell::new(0) };
         static LOOKS: Cell<usize> = const { Cell::new(0) };
@@ -498,13 +502,27 @@ mod desk {
         }
     }
 
+    /// Every standing window back to its place. Returns false when none is
+    /// left (their program closed them).
+    unsafe fn keep_all() -> bool {
+        // Moving a window can call back into this thread: no borrow is held.
+        let all = STANDING.with(|s| {
+            let mut s = s.borrow_mut();
+            s.retain(|h| IsWindow(*h as HWND) != 0);
+            s.clone()
+        });
+        let desktop = icon_window();
+        for h in &all {
+            place_above(*h as HWND, desktop, &all);
+        }
+        !all.is_empty()
+    }
+
     unsafe extern "system" fn tick(_: HWND, _: u32, _: usize, _: u32) {
-        let h = STANDING.with(Cell::get);
-        if h == 0 || IsWindow(h as HWND) == 0 {
+        if !keep_all() {
             stop();
             return;
         }
-        place_above(h as HWND, icon_window());
         let look = LOOKS.with(|n| n.replace((n.get() + 1).min(AGAIN.len())));
         look_again(AGAIN.get(look).copied().unwrap_or(IDLE));
     }
@@ -518,16 +536,14 @@ mod desk {
         _: u32,
         _: u32,
     ) {
-        let h = STANDING.with(Cell::get);
-        if h != 0 && IsWindow(h as HWND) != 0 {
-            place_above(h as HWND, icon_window());
+        if keep_all() {
             LOOKS.with(|n| n.set(1));
             look_again(AGAIN[0]);
         }
     }
 
     fn stop() {
-        STANDING.with(|h| h.set(0));
+        STANDING.with(|s| s.borrow_mut().clear());
         let (hook, timer) = (
             HOOK.with(|h| h.replace(std::ptr::null_mut())),
             TIMER.with(|t| t.replace(0)),
@@ -561,16 +577,22 @@ mod desk {
             if IsWindow(h) == 0 {
                 return;
             }
-            stop();
             let style = GetWindowLongW(h, GWL_EXSTYLE) as u32;
             // Out of the taskbar and Alt+Tab; a click does not raise it.
             let own = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
             SetWindowLongW(h, GWL_EXSTYLE, (style | own) as i32);
             exclude_from_peek(h, true);
             taskbar_button(hwnd, false);
-            STANDING.with(|s| s.set(hwnd));
-            HOOK.with(|k| k.set(hook_foreground(came_to_front)));
-            place_above(h, icon_window());
+            STANDING.with(|s| {
+                let mut s = s.borrow_mut();
+                if !s.contains(&hwnd) {
+                    s.push(hwnd);
+                }
+            });
+            if HOOK.with(Cell::get).is_null() {
+                HOOK.with(|k| k.set(hook_foreground(came_to_front)));
+            }
+            keep_all();
             LOOKS.with(|n| n.set(1));
             look_again(AGAIN[0]);
         }
@@ -578,7 +600,12 @@ mod desk {
 
     pub fn leave(hwnd: isize) {
         let h = hwnd as HWND;
-        if STANDING.with(Cell::get) == hwnd {
+        let left = STANDING.with(|s| {
+            let mut s = s.borrow_mut();
+            s.retain(|other| *other != hwnd);
+            s.len()
+        });
+        if left == 0 {
             stop();
         }
         // SAFETY: calls on a window of this thread.
@@ -944,19 +971,43 @@ mod tests {
         // From the top: two programs, the "desktop", something behind it.
         let all @ [calendar, first, second, desktop, behind] = stack::<5>(true);
         unsafe {
-            assert!(super::desk::place_above(calendar, desktop));
+            assert!(super::desk::place_above(calendar, desktop, &[]));
             assert_eq!([next(first), next(second)], [second, calendar]);
             assert_eq!([next(calendar), next(desktop)], [desktop, behind]);
-            assert!(!super::desk::place_above(calendar, desktop), "stays there");
+            assert!(
+                !super::desk::place_above(calendar, desktop, &[]),
+                "stays there"
+            );
             // The desktop is brought up above the programs (Win+D).
             SetWindowPos(desktop, HWND_TOP, 0, 0, 0, 0, FLAGS);
-            assert!(super::desk::place_above(calendar, desktop));
+            assert!(super::desk::place_above(calendar, desktop, &[]));
             assert_eq!(next(calendar), desktop);
             assert_eq!(next(desktop), first);
             // And goes back down.
             SetWindowPos(desktop, second, 0, 0, 0, 0, FLAGS);
-            assert!(super::desk::place_above(calendar, desktop));
+            assert!(super::desk::place_above(calendar, desktop, &[]));
             assert_eq!([next(second), next(calendar)], [calendar, desktop]);
+        }
+        close(&all);
+    }
+
+    #[test]
+    fn windows_standing_side_by_side_do_not_push_each_other_away() {
+        let _alone = alone();
+        let all @ [calendar, project, program, desktop] = stack::<4>(true);
+        let both = [calendar as isize, project as isize];
+        unsafe {
+            for h in [calendar, project] {
+                assert!(super::desk::place_above(h, desktop, &both));
+            }
+            // Both are between the program and the desktop, and stay as they are.
+            let order = [next(program), next(next(program))];
+            assert!(order.contains(&calendar) && order.contains(&project));
+            assert_eq!(next(order[1]), desktop);
+            for h in [calendar, project] {
+                assert!(!super::desk::place_above(h, desktop, &both), "stays there");
+            }
+            assert_eq!([next(program), next(next(program))], order);
         }
         close(&all);
     }

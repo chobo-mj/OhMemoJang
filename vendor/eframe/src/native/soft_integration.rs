@@ -11,6 +11,8 @@
 //! * `eframe_rest` (`bool`, once): the program built nothing for this window
 //!   this time; it keeps showing its last picture.
 //! * `eframe_paint_once` (`bool`, once): show the whole window again.
+//! * `eframe_place` (once): where the window goes, in pixels of the whole
+//!   desktop. It is moved before its next picture is shown.
 //! * `eframe_opacity` (`f32`): how opaque a translucent window is as a whole.
 //! * `eframe_stable_hover_rects`: areas in which moving the mouse changes
 //!   nothing, so it needs no new frame.
