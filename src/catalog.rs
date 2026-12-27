@@ -225,7 +225,6 @@ pub struct Catalog {
     rename: Option<usize>,
     rename_focus: bool,
     find_index: usize,
-    find_focus: bool,
     replace_message: String,
     /// Memos the replace dialog works on, kept while nothing it depends on
     /// changed (the dialog is drawn every frame; the search reads every memo).
@@ -449,10 +448,6 @@ fn table_cell(ui: &mut egui::Ui, rect: egui::Rect, salt: impl std::hash::Hash) -
 }
 
 impl Catalog {
-    pub fn focus_find(&mut self) {
-        self.find_focus = true;
-    }
-
     pub fn create_folder(&mut self) -> usize {
         let parent = self
             .folder_selected
@@ -1018,10 +1013,6 @@ impl App {
                 "목록에서 찾기",
                 240.,
             );
-            if self.catalog.find_focus {
-                r.request_focus();
-                self.catalog.find_focus = false;
-            }
             reset = r.changed();
             if crate::icons::small_icon(ui, crate::icons::Icon::ChevronLeft, "이전 찾기").clicked()
             {
@@ -3950,7 +3941,12 @@ impl App {
     }
 }
 
-fn remap_spans(spans: &mut Vec<crate::composer::Span>, start: usize, end: usize, added: usize) {
+pub(crate) fn remap_spans(
+    spans: &mut Vec<crate::composer::Span>,
+    start: usize,
+    end: usize,
+    added: usize,
+) {
     let removed = end - start;
     let shift = |position: usize| position.saturating_sub(removed) + added;
     for span in spans.iter_mut() {
@@ -4116,7 +4112,7 @@ fn panel_height(ui: &egui::Ui) -> f32 {
     (bottom - ui.cursor().top() - 8.).clamp(180., 720.)
 }
 
-fn find_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
+pub(crate) fn find_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
     if query.is_empty() {
         return vec![];
     }

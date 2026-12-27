@@ -1,8 +1,10 @@
 pub(crate) mod edge;
+mod find;
 mod menu;
 use crate::icons::{icon_button, Icon};
 use crate::*;
 use egui::{Pos2, Rect, Sense};
+use find::Find;
 pub(crate) use menu::menu_window;
 use menu::{open_menu, toggle_menu, Menu, MenuKind};
 use std::collections::BTreeMap;
@@ -71,6 +73,8 @@ pub struct Window {
     swatch_drag: Option<(Vec2, Pos2, Vec2)>,
     calendar_bar: bool,
     menu: Option<Menu>,
+    /// The bar for finding text in this memo, while it is open.
+    find: Option<Find>,
     /// The menu that a press on this window has just closed, and when.
     menu_closed: Option<(MenuKind, f64)>,
     /// Where the window was last seen on screen, for reopening it there.
@@ -142,6 +146,8 @@ pub struct Arrange {
     pub layout: Layout,
     pub fold: Option<Mode>,
     pub screen: edge::Screen,
+    /// Unfinished memos of earlier days that were not opened (the daily memos).
+    pub left_out: usize,
 }
 impl Window {
     pub(crate) fn new(mode: Mode) -> Self {
@@ -177,6 +183,7 @@ impl Window {
             swatch_drag: None,
             calendar_bar: false,
             menu: None,
+            find: None,
             menu_closed: None,
             last_pos: None,
             fit_place: false,
@@ -439,9 +446,10 @@ pub fn plan(layout: Layout, area: Rect, sizes: &[Vec2]) -> Vec<Pos2> {
             .iter()
             .enumerate()
             .map(|(k, size)| {
-                let step = 30. * (k % 12) as f32;
+                // Every dozen begins a little to the right of the one before.
+                let (step, group) = (30. * (k % 12) as f32, 44. * (k / 12) as f32);
                 crate::native_window::fit_position(
-                    area.min + Vec2::new(80. + step, 60. + step),
+                    area.min + Vec2::new(80. + step + group, 60. + step),
                     *size,
                     area,
                 )
@@ -449,29 +457,39 @@ pub fn plan(layout: Layout, area: Rect, sizes: &[Vec2]) -> Vec<Pos2> {
             .collect();
     }
     let mut out = Vec::with_capacity(sizes.len());
-    let mut y = area.top() + margin;
-    let mut edge = if layout == Layout::Right {
+    let right = layout == Layout::Right;
+    let start = if right {
         area.right() - margin
     } else {
         area.left() + margin
     };
+    let mut edge = start;
+    let mut top = area.top() + margin;
+    let mut y = top;
     let mut column = 0f32;
+    // How often the monitor was full: the next ones lie over the first, each
+    // time a little lower and further in, so every one can be seen and taken.
+    let mut layer = 0f32;
     for size in sizes {
-        if y + size.y > area.bottom() - margin && y > area.top() + margin {
-            edge += if layout == Layout::Right {
-                -(column + gap)
-            } else {
-                column + gap
-            };
-            y = area.top() + margin;
+        if y + size.y > area.bottom() - margin && y > top {
+            edge += if right { -(column + gap) } else { column + gap };
+            y = top;
             column = 0.;
         }
-        let x = if layout == Layout::Right {
-            edge - size.x
+        let fits = if right {
+            edge - size.x >= area.left()
         } else {
-            edge
+            edge + size.x <= area.right()
         };
-        out.push(Pos2::new(x, y));
+        if !fits && edge != start {
+            layer += 1.;
+            let aside = 28. * (layer % 8.);
+            edge = if right { start - aside } else { start + aside };
+            top = area.top() + margin + aside;
+            y = top;
+            column = 0.;
+        }
+        out.push(Pos2::new(if right { edge - size.x } else { edge }, y));
         y += size.y + gap;
         column = column.max(size.x);
     }
@@ -735,6 +753,7 @@ impl App {
         }
         if rearrange && self.prefs.rearrange_completed_stickers {
             self.arrange = self.arrange_screen(ctx).map(|screen| Arrange {
+                left_out: 0,
                 preserve_sticker_order: true,
                 layout: Layout::Right,
                 fold: Some(Mode::Title),
@@ -778,7 +797,12 @@ impl App {
             let locked = self.data.notes[i].locked;
             let w = self.studio.windows.get_mut(&i).unwrap();
             match a.fold {
-                Some(Mode::Title) if !locked => w.mode = Mode::Title,
+                Some(Mode::Title) if !locked => {
+                    if w.mode != Mode::Title {
+                        w.title_width = self.desktop.title_width;
+                    }
+                    w.mode = Mode::Title;
+                }
                 Some(Mode::Swatch) if w.mode != Mode::Swatch => {
                     w.swatch_size = self.desktop.swatch_size;
                     w.mode = Mode::Swatch
@@ -805,7 +829,14 @@ impl App {
             w.home = None;
             w.center = false;
         }
-        self.toast = format!("스티커 {}개를 정렬했습니다", ids.len());
+        self.toast = if a.left_out > 0 {
+            format!(
+                "지난 할 일이 {}개 더 있어요 · ‘할 일’에서 볼 수 있어요",
+                a.left_out
+            )
+        } else {
+            format!("스티커 {}개를 정렬했습니다", ids.len())
+        };
     }
     /// Where stickers are arranged: the monitor chosen in the settings, or
     /// the one the user is working on.
@@ -830,6 +861,13 @@ impl App {
         if due.is_empty() {
             return;
         }
+        // Someone who never ticks memos off has hundreds of old ones.
+        let (mut due, mut old): (Vec<usize>, Vec<usize>) = due
+            .into_iter()
+            .partition(|&i| self.data.notes[i].occurs(today));
+        old.sort_by_key(|&i| std::cmp::Reverse(self.data.notes[i].date));
+        let left_out = old.len().saturating_sub(DAILY_OLD);
+        due.extend(old.into_iter().take(DAILY_OLD));
         let mut opened = false;
         for i in due {
             if self
@@ -851,6 +889,7 @@ impl App {
             layout: Layout::Right,
             fold: Some(Mode::Title),
             screen,
+            left_out,
         });
     }
     /// Uncompleted memos of earlier days plus the memos of `today`.
@@ -989,6 +1028,9 @@ impl App {
         }
     }
 }
+
+/// At most this many unfinished memos of earlier days open with today's.
+const DAILY_OLD: usize = 15;
 
 /// The day the daily memos belong to: a new day starts at 05:00.
 fn daily_day(now: chrono::NaiveDateTime) -> NaiveDate {
@@ -1859,6 +1901,7 @@ impl App {
                                 self.note_editor(ui);
                             }
                         });
+                    self.memo_find(ctx, i, &mut w, paper);
                     let width = ctx
                         .input(|v| v.viewport().inner_rect.map(|r| r.width()))
                         .unwrap_or(size.x);
@@ -2210,27 +2253,28 @@ impl App {
                 other.open = false;
             }
         }
-        if ctx.input_mut(|v| consume(v, Action::Project)) {
-            self.desktop.project_popup = true;
-            self.desktop.focus_dialog = true;
+        let project = ctx.input_mut(|v| consume(v, Action::Project));
+        let find = ctx.input_mut(|v| consume(v, Action::Find));
+        let replace = ctx.input_mut(|v| consume(v, Action::Replace));
+        // They are about this memo, and stay in its window.
+        let open = matches!(w.mode, Mode::Sticker | Mode::Editor) && !self.data.notes[i].locked;
+        if project && open {
+            let screen = ctx.screen_rect();
+            let corner = Pos2::new(screen.right() - 260., screen.bottom() - 34.);
+            let at = Rect::from_min_size(corner.max(screen.min), Vec2::new(28., 28.));
+            toggle_menu(ctx, w, MenuKind::Project, at);
         }
-        if ctx.input_mut(|v| consume(v, Action::Find)) {
-            self.catalog.focus_find();
-            self.catalog.tab = crate::catalog::ALL_MEMOS_TAB;
-            self.page = 4;
-            self.main_open = true;
-            ctx.send_viewport_cmd_to(main_viewport(), egui::ViewportCommand::Focus);
-        }
-        if ctx.input_mut(|v| consume(v, Action::Replace)) {
-            self.catalog.replace_open = true;
-            self.catalog.selected = Some(i);
-            self.page = 4;
-            self.main_open = true;
-            ctx.send_viewport_cmd_to(main_viewport(), egui::ViewportCommand::Focus);
+        if (find || replace) && open {
+            w.open_find(&self.data.notes[i].document, replace);
         }
         // Leave Escape available for egui menu buttons, which close their own
         // menu state after this header handles the sticker shortcuts.
         if ctx.input(|v| v.key_pressed(egui::Key::Escape) && v.modifiers.is_none()) {
+            // The find bar goes first; the memo stays.
+            if let Some(bar) = &mut w.find {
+                bar.close = true;
+                return;
+            }
             if self
                 .studio
                 .drag
@@ -2502,7 +2546,11 @@ fn pin_button(ui: &mut egui::Ui, value: &mut bool) {
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::Button, true, *value, "항상 위에")
     });
-    if response.on_hover_text("항상 위에 · Ctrl+Shift+T").clicked() {
+    let tip = format!(
+        "항상 위에 · {}",
+        crate::keys::combo(crate::keys::Action::Topmost)
+    );
+    if response.on_hover_text(tip).clicked() {
         *value = !*value;
     }
 }
@@ -3204,6 +3252,7 @@ mod arrangement_tests {
         let first = a.new_sticker();
         let second = a.new_sticker();
         a.arrange = Some(Arrange {
+            left_out: 0,
             preserve_sticker_order: false,
             layout: Layout::Right,
             fold: Some(Mode::Swatch),

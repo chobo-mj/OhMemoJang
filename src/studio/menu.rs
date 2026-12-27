@@ -575,7 +575,7 @@ impl App {
         ui.horizontal(|ui| {
             if ui
                 .button("모두 닫기")
-                .on_hover_text("Ctrl+Shift+H")
+                .on_hover_text(crate::keys::combo(crate::keys::Action::CloseStickers).to_string())
                 .clicked()
             {
                 w.open = false;
@@ -624,6 +624,7 @@ impl App {
             Tidy::Fold(mode) => (Layout::Right, Some(mode)),
         };
         self.arrange = Some(Arrange {
+            left_out: 0,
             preserve_sticker_order: false,
             layout,
             fold,

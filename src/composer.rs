@@ -501,6 +501,9 @@ struct BodyLayoutKey {
 #[derive(Clone)]
 struct BodyLayoutCache {
     key: BodyLayoutKey,
+    /// The picture of all letters the galley points into. egui starts a new
+    /// one when it is full or the fonts change; the old places are wrong then.
+    atlas: std::sync::Arc<egui::mutex::Mutex<egui::epaint::TextureAtlas>>,
     galley: std::sync::Arc<egui::Galley>,
 }
 /// One reversible step. Body text and every table share one ordered list,
@@ -610,6 +613,15 @@ fn change_end(old: &str, new: &str) -> usize {
         .count();
     b.len() - tail
 }
+/// What the find bar of a memo's window found in the tab that is shown.
+#[derive(Clone, Default)]
+pub struct Found {
+    pub ranges: Vec<Range<usize>>,
+    /// The one the user is at.
+    pub at: usize,
+    /// It moved: bring it into view.
+    pub follow: bool,
+}
 #[derive(Clone)]
 pub struct Document {
     pub tabs: Vec<Tab>,
@@ -646,6 +658,7 @@ pub struct Document {
     undo: UndoStack,
     undo_cursor: Option<usize>,
     undo_focus: bool,
+    pub found: Found,
 }
 impl Default for Document {
     fn default() -> Self {
@@ -683,10 +696,49 @@ impl Default for Document {
             undo: UndoStack::default(),
             undo_cursor: None,
             undo_focus: false,
+            found: Found::default(),
         }
     }
 }
 impl Document {
+    /// The selected characters of the tab that is shown.
+    pub fn selection_range(&self) -> Range<usize> {
+        self.selection.clone()
+    }
+    /// The selected text of the tab that is shown, without pictures.
+    pub fn selected_text(&self) -> String {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return String::new();
+        };
+        let range = self.selection.clone();
+        let text: String = tab
+            .body
+            .chars()
+            .skip(range.start)
+            .take(range.len())
+            .collect();
+        strip_pictures(&text)
+    }
+    /// Puts `with` in place of every range of characters (in order, apart
+    /// from each other) of a tab, as one step to undo. Formatting stays with
+    /// its text.
+    pub fn replace_ranges(&mut self, tab: usize, ranges: &[Range<usize>], with: &str, now: f64) {
+        let Some(t) = self.tabs.get_mut(tab) else {
+            return;
+        };
+        let before = UndoKind::Body {
+            tab,
+            text: t.body.clone(),
+            spans: t.spans.clone(),
+        };
+        let added = with.chars().count();
+        for r in ranges.iter().rev() {
+            replace_chars(&mut t.body, r.clone(), with);
+            crate::catalog::remap_spans(&mut t.spans, r.start, r.end, added);
+        }
+        self.first_tab_changed |= tab == 0;
+        self.undo.push("바꾸기", before, now);
+    }
     pub fn normalize_tab_ids(&mut self) {
         let mut reserved: std::collections::HashSet<_> = self
             .tabs
@@ -768,6 +820,13 @@ impl Document {
     }
     pub fn redo(&mut self) -> Option<String> {
         self.apply_history(true)
+    }
+    /// `undo`, asked for outside the text itself (in the find bar).
+    pub fn undo_replacement(&mut self) {
+        if let Some(what) = self.undo() {
+            self.status = what;
+            self.first_tab_changed = true;
+        }
     }
     fn apply_history(&mut self, redo: bool) -> Option<String> {
         let e = if redo {
@@ -1267,11 +1326,12 @@ pub fn font_panel(ui: &mut egui::Ui, c: &mut FontChoice, sample: &str) -> bool {
         });
         ui.vertical(|ui| {
             ui.strong("서식");
+            use crate::keys::{combo, Action};
             for (kind, label) in [
-                (0, "굵게  Ctrl+B"),
-                (1, "기울임  Ctrl+I"),
-                (2, "밑줄  Ctrl+U"),
-                (3, "취소선"),
+                (0, format!("굵게  {}", combo(Action::Bold))),
+                (1, format!("기울임  {}", combo(Action::Italic))),
+                (2, format!("밑줄  {}", combo(Action::Underline))),
+                (3, "취소선".into()),
             ] {
                 ui.checkbox(flag(&mut c.format, kind), label);
             }
@@ -1802,6 +1862,7 @@ fn content_impl(
                 && k.spacer == spacer
                 && k.width == width
                 && k.pixels_per_point == ui.ctx().pixels_per_point()
+                && std::sync::Arc::ptr_eq(&cache.atlas, &ui.fonts(|f| f.texture_atlas()))
             {
                 return cache.galley.clone();
             }
@@ -1827,6 +1888,7 @@ fn content_impl(
                 width,
                 pixels_per_point: ui.ctx().pixels_per_point(),
             },
+            atlas: ui.fonts(|f| f.texture_atlas()),
             galley: galley.clone(),
         });
         ui.data_mut(|d| d.insert_temp(cache_id, cache.clone()));
@@ -1894,6 +1956,7 @@ fn content_impl(
                     }
                 }
             }
+            paint_found(ui, doc, &output);
             paint_pictures(ui, doc, id, &output, &pictures);
             paint_tables(ui, doc, id, &output, &tables, &font, &bold_font);
             show_links(ui, doc, id);
@@ -2972,9 +3035,24 @@ fn toolbar(ui: &mut egui::Ui, doc: &mut Document, id: Id, opacity: bool) -> egui
                         Tool::Size => {
                             (format!("글자 크기 · {:.0} pt", doc.font_size * 0.75), false)
                         }
-                        Tool::Bold => ("굵게 · Ctrl+B".into(), doc.format.bold),
-                        Tool::Italic => ("기울임 · Ctrl+I".into(), doc.format.italic),
-                        Tool::Underline => ("밑줄 · Ctrl+U".into(), doc.format.underline),
+                        Tool::Bold => (
+                            format!("굵게 · {}", crate::keys::combo(crate::keys::Action::Bold)),
+                            doc.format.bold,
+                        ),
+                        Tool::Italic => (
+                            format!(
+                                "기울임 · {}",
+                                crate::keys::combo(crate::keys::Action::Italic)
+                            ),
+                            doc.format.italic,
+                        ),
+                        Tool::Underline => (
+                            format!(
+                                "밑줄 · {}",
+                                crate::keys::combo(crate::keys::Action::Underline)
+                            ),
+                            doc.format.underline,
+                        ),
                         Tool::Strike => ("취소선".into(), doc.format.strike),
                         Tool::Color => ("글자 색 · 형광펜".into(), false),
                         Tool::Opacity => {
@@ -3560,6 +3638,45 @@ fn show_links(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
             });
         }
     });
+}
+/// Marks what the find bar found: every match, and the current one stronger.
+fn paint_found(ui: &egui::Ui, doc: &mut Document, output: &egui::text_edit::TextEditOutput) {
+    let follow = std::mem::take(&mut doc.found.follow);
+    let clip = ui.clip_rect();
+    let place = |index, prefer_next_row| {
+        let cursor = CCursor {
+            index,
+            prefer_next_row,
+        };
+        let r = output.galley.pos_from_ccursor(cursor);
+        r.translate(output.galley_pos.to_vec2())
+    };
+    for (k, range) in doc.found.ranges.iter().enumerate() {
+        let here = k == doc.found.at;
+        let first = place(range.start, true);
+        if here && follow {
+            ui.scroll_to_rect(first, Some(egui::Align::Center));
+        }
+        if !clip.expand(40.).y_range().contains(first.center().y) {
+            continue;
+        }
+        let color = if here {
+            Color32::from_rgba_unmultiplied(255, 140, 0, 120)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 200, 40, 80)
+        };
+        let mut line = first;
+        for at in range.clone() {
+            // A match may go on in the next line.
+            let (from, to) = (place(at, true), place(at + 1, false));
+            if (from.top() - line.top()).abs() > 1. {
+                ui.painter().rect_filled(line, 2., color);
+                line = from;
+            }
+            line = line.union(to);
+        }
+        ui.painter().rect_filled(line, 2., color);
+    }
 }
 /// The image a Ctrl+V should insert: the clipboard's picture, but only when
 /// it holds no text (a table or text clipboard also carries an image

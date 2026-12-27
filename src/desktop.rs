@@ -299,7 +299,8 @@ impl App {
             self.catalog.selected_day
         } else {
             None
-        };
+        }
+        .or_else(|| self.completion_day(i, None));
         let mut done = self.data.notes[i].done_on(day);
         let mut done_changed = false;
         let completion_enabled = !self.catalog_selecting();
@@ -992,7 +993,7 @@ impl App {
                                         .unwrap(),
                                 ),
                             ] {
-                                if crate::ui::pill(ui, false, label).clicked() {
+                                if t > now && crate::ui::pill(ui, false, label).clicked() {
                                     use chrono::Timelike;
                                     self.desktop.reminder_date = t.date();
                                     self.desktop.reminder_month = t.date().with_day(1).unwrap();
@@ -1037,6 +1038,18 @@ impl App {
                                 }
                             }
                         });
+                        // A time that has passed would ring at once. One that
+                        // repeats takes its next time instead.
+                        let now = Local::now().naive_local();
+                        let passed = self
+                            .desktop
+                            .reminder_date
+                            .and_hms_opt(
+                                self.desktop.reminder_hour,
+                                self.desktop.reminder_minute,
+                                0,
+                            )
+                            .is_none_or(|t| t <= now);
                         ui.add_space(4.);
                         let mut remove = None;
                         for (k, t) in n.alarm_more.iter().enumerate() {
@@ -1051,13 +1064,24 @@ impl App {
                             n.alarm_more.remove(k);
                         }
                         add_extra = ui
-                            .button("고른 시각을 추가 알람으로 넣기")
+                            .add_enabled(
+                                !passed,
+                                egui::Button::new("고른 시각을 추가 알람으로 넣기"),
+                            )
                             .on_hover_text("한 메모에 알람을 여러 개 둘 수 있어요")
                             .clicked();
                         ui.add_space(4.);
+                        let repeats = n.alarm_repeat != 0;
                         let mut out = (false, false);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            out.0 = crate::ui::primary(ui, "설정").clicked();
+                            let usable = !passed || repeats;
+                            out.0 = ui
+                                .add_enabled_ui(usable, |ui| crate::ui::primary(ui, "설정"))
+                                .inner
+                                .clicked();
+                            if !usable {
+                                crate::ui::hint(ui, "이미 지난 시각이에요");
+                            }
                             let n = &self.data.notes[i];
                             if n.reminder.is_some() || !n.alarm_more.is_empty() {
                                 out.1 = ui.button("알람 해제").clicked();
@@ -1076,6 +1100,10 @@ impl App {
                 );
                 n.alarm_day = chrono::Datelike::day(&self.desktop.reminder_date) as u8;
                 n.alarm_early_done = None;
+                let now = Local::now().naive_local();
+                if let Some(at) = n.reminder.filter(|t| *t <= now) {
+                    n.reminder = crate::alarm::next_repeat(at, n.alarm_repeat, n.alarm_day, now);
+                }
                 open = false;
             }
             if add_extra {
