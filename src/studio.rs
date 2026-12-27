@@ -1248,6 +1248,7 @@ impl App {
         n.document.image_scale = [0.25, 0.5, 0.75, 1., 1.][self.desktop.image_scale];
         n.document.image_fit = self.desktop.image_scale == 4;
         self.data.notes.push(n);
+        self.note_new_color(i);
         i
     }
     /// Whether memo `i` holds nothing: no title, no text, no picture or table

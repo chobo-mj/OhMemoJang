@@ -1972,8 +1972,8 @@ impl App {
                 if self.extra.board_tab == 0 {
                     if ui.button("+ 메모").clicked() {
                         let id = self.add_note(None);
-                        self.data.notes[id].project =
-                            self.board_project_filter.filter(|&p| p != NO_PROJECT);
+                        let project = self.board_project_filter.filter(|&p| p != NO_PROJECT);
+                        self.assign_project(id, project);
                         // In the middle of what is seen.
                         let at = self.extra.scene.center() - Vec2::new(127., 76.);
                         self.data.notes[id].pos = at.to_vec2().max(Vec2::ZERO);

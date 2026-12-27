@@ -1024,8 +1024,9 @@ impl App {
 
     /// The color edge of a card: the project's color, else the theme's line.
     pub(super) fn revamp_card_color(&self, ui: &egui::Ui, p: usize) -> egui::Color32 {
+        let mark = |c| super::style::mark(super::style::rgb(c), ui::t(ui).bg);
         self.revamp_branch_color(ProjectBranch::Project(p))
-            .map_or(ui::t(ui).line_strong, super::style::rgb)
+            .map_or(ui::t(ui).line_strong, mark)
     }
 
     /// A card's line for new memos in its foot (right to left): ✕, the

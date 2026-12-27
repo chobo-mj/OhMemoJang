@@ -32,6 +32,8 @@ pub(crate) use cards::bench_cards_layout;
 #[cfg(feature = "catalog-revamp")]
 #[path = "catalog_appearance.rs"]
 mod appearance;
+#[path = "catalog_colors.rs"]
+mod colors;
 #[cfg(feature = "catalog-revamp")]
 #[path = "catalog_glance.rs"]
 mod glance;
@@ -190,6 +192,8 @@ pub struct Catalog {
     /// the same record in every build; only the development view draws
     /// with them. Never changes memos (`Note.color` included).
     pub styles: style::Styles,
+    /// Colors of the memos made this session, while they are new.
+    new_colors: HashMap<usize, colors::NewColor>,
     /// What the development views remember between runs (layout, sorting,
     /// filters, selection, favorites, project statuses...), in the same
     /// record. The shipping build keeps these sections as they are.
@@ -702,7 +706,6 @@ impl style::ProjectColors for Catalog {
     }
 }
 
-#[cfg(feature = "catalog-revamp")]
 impl style::ProjectColorCommands for Catalog {
     fn set_project_color(&mut self, id: usize, color: Option<style::Rgb>) -> Option<style::Rgb> {
         let old = match color {
@@ -716,8 +719,8 @@ impl style::ProjectColorCommands for Catalog {
 }
 
 impl Catalog {
-    /// Folder hiding cannot change while an unreadable record is kept.
-    #[cfg(feature = "catalog-revamp")]
+    /// Folder hiding and colors cannot change while an unreadable record is
+    /// kept.
     pub fn view_read_only(&self) -> bool {
         self.view_unreadable.is_some()
     }
@@ -2302,6 +2305,7 @@ impl App {
         self.catalog.project_branch = None;
         self.catalog.project_expanded.clear();
         self.catalog.project_folder_rename = None;
+        self.catalog.new_colors.clear();
         #[cfg(feature = "catalog-revamp")]
         self.clear_revamp_transients();
         self.lists = Default::default();

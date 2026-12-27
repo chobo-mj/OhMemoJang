@@ -2101,19 +2101,14 @@ impl App {
         }
     }
 
-    /// "새 메모" of the project view: made in the selected location; a
-    /// project with a color gives the new memo that color when the view's
-    /// option is on. Existing memos keep theirs.
+    /// "새 메모" of the project view: made in the selected location, in the
+    /// color of its project. Existing memos keep theirs.
     /// A new memo at `location` with the project color policy: what every
     /// host shares (M5-6). Selecting and opening it is the host's own.
     pub(super) fn revamp_create_project_memo(&mut self, location: ProjectLocation) -> usize {
         let id = self.add_note(None);
         self.place_project_note(id, location);
-        if self.catalog.styles.views[PROJECT_TAB].project_color_new_memos {
-            if let Some(color) = location.project.and_then(|p| self.catalog.project_color(p)) {
-                self.data.notes[id].color = style::rgb(color);
-            }
-        }
+        self.take_project_color(id);
         id
     }
 
@@ -2129,12 +2124,9 @@ impl App {
         let mut note = Note::new(title, None, id);
         note.body.clear();
         self.data.notes.push(note);
+        self.note_new_color(id);
         self.place_project_note(id, location);
-        if self.catalog.styles.views[PROJECT_TAB].project_color_new_memos {
-            if let Some(color) = location.project.and_then(|p| self.catalog.project_color(p)) {
-                self.data.notes[id].color = style::rgb(color);
-            }
-        }
+        self.take_project_color(id);
         self.saving.request();
         id
     }

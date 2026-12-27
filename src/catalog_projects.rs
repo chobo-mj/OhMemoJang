@@ -125,6 +125,7 @@ impl App {
             return;
         }
         self.place_project_note(id, ProjectLocation::root(project));
+        self.take_project_color(id);
         #[cfg(feature = "catalog-revamp")]
         {
             self.revamp_stamp_membership([id]);
@@ -142,14 +143,7 @@ impl App {
             .filter(|place| self.valid_project_location(*place))?;
         let id = self.blank_note();
         self.place_project_note(id, place);
-        #[cfg(feature = "catalog-revamp")]
-        if self.catalog.styles.views[PROJECT_TAB].project_color_new_memos {
-            use style::ProjectColors as _;
-            let color = place.project.and_then(|p| self.catalog.project_color(p));
-            if let Some(color) = color {
-                self.data.notes[id].color = style::rgb(color);
-            }
-        }
+        self.take_project_color(id);
         self.drafts.push(id);
         Some(id)
     }
@@ -295,6 +289,7 @@ impl App {
                 let id = self.add_note(None);
                 let location = target.unwrap_or(ProjectLocation::root(None));
                 self.place_project_note(id, location);
+                self.take_project_color(id);
                 let root = location
                     .project
                     .map_or(ProjectBranch::Unfiled, ProjectBranch::Project);
@@ -626,8 +621,6 @@ impl App {
                 self.revamp_branch_hover(ui, &response, branch, open || self.revamp_searching());
                 if location.project.is_some() {
                     #[cfg(feature = "catalog-revamp")]
-                    let mut style = false;
-                    #[cfg(feature = "catalog-revamp")]
                     let mut group_act = None;
                     response.context_menu(|ui| {
                         #[cfg(feature = "catalog-revamp")]
@@ -651,19 +644,7 @@ impl App {
                                 ui.close_menu();
                             }
                         }
-                        #[cfg(feature = "catalog-revamp")]
-                        if matches!(branch, ProjectBranch::Project(_))
-                            && menu_cmd(ui, crate::icons::Icon::Palette, "색상 및 스타일").clicked()
-                        {
-                            style = true;
-                            ui.close_menu();
-                        }
                     });
-                    #[cfg(feature = "catalog-revamp")]
-                    if style {
-                        self.catalog.project_branch = Some(branch);
-                        self.revamp_open_style_dialog();
-                    }
                     #[cfg(feature = "catalog-revamp")]
                     if let Some(act) = group_act {
                         self.revamp_group_act(

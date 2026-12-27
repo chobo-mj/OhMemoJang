@@ -60,6 +60,9 @@ pub enum Undo {
     Trash(Vec<(usize, bool)>),
     /// The wiki's folders, and where every wiki memo was in them.
     Folders(Box<WikiPlaces>),
+    /// A project's color, and that of its memos.
+    #[cfg(not(feature = "catalog-revamp"))]
+    ProjectColor,
 }
 
 /// The wiki as it was before a folder was deleted.
@@ -96,6 +99,8 @@ impl App {
                     was.give(n);
                 }
             }
+            #[cfg(not(feature = "catalog-revamp"))]
+            Undo::ProjectColor => self.take_back_project_color(),
             Undo::Folders(was) => {
                 self.extra.folders = was.folders;
                 self.extra.folder_open = was.open;

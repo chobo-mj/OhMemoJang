@@ -2667,6 +2667,10 @@ mod tests {
             let mut a = office(dark);
             let name = |s: &str| format!("list_{s}{}", if dark { "_dark" } else { "" });
             let mut cam = crate::picture::Camera::new(egui::vec2(1240., 760.));
+            a.catalog.tab = FOLDER_TAB;
+            let mut small = crate::picture::Camera::new(egui::vec2(700., 520.));
+            picture(&mut small, &mut a, "", &name("small"));
+            a.catalog.tab = PROJECT_TAB;
             a.catalog.revamp.rules.suggested = vec![0, 1];
             picture(&mut cam, &mut a, "", &name("view"));
             a.revamp_open_suggestions();

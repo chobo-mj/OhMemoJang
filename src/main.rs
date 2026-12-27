@@ -504,6 +504,7 @@ impl App {
         let mut n = Note::new("", date, i);
         n.body.clear();
         self.data.notes.push(n);
+        self.note_new_color(i);
         // Closed while still blank, it is erased for good
         // ([`Self::drop_blank_drafts`]).
         self.drafts.push(i);

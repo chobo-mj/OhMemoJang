@@ -850,7 +850,7 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.set_min_height(34.);
                             let tone = crate::ui::t(ui);
-                            ui.label(RichText::new("#").color(tone.faint));
+                            self.project_color_button(ui, p);
                             ui.label(if hidden {
                                 RichText::new(&self.data.projects[p]).color(tone.faint)
                             } else {
@@ -1016,6 +1016,7 @@ impl App {
             // The development views' data of the source follows it.
             #[cfg(feature = "catalog-revamp")]
             self.catalog_project_merged(source, target);
+            self.merge_project_color(source, target);
             self.project_dock.merged(source, target);
             let filter = (!self.extra.hidden_projects.contains(&target)).then_some(target);
             if self.project_filter == Some(source) {

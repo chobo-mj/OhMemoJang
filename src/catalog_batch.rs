@@ -24,6 +24,7 @@ pub(super) enum Edit {
     Project(Vec<(usize, ProjectLocation, ProjectLocation)>),
     Trash(Vec<usize>),
     Order(OrderScope, Vec<usize>, Vec<usize>),
+    ProjectColor(Box<super::colors::Recolor>),
     /// Hide marks that changed, and the folder structure they were computed
     /// for (folder count, `visibility::structure_key`).
     #[cfg(feature = "catalog-revamp")]
@@ -594,6 +595,7 @@ impl App {
                 self.catalog.order_revision = self.catalog.order_revision.wrapping_add(1);
                 (0, "메모 순서 변경")
             }
+            Edit::ProjectColor(change) => return self.apply_project_color(change, forward),
             #[cfg(feature = "catalog-revamp")]
             Edit::FolderVisibility(changes, structure) => {
                 return self.revamp_apply_visibility(changes, *structure, forward);
