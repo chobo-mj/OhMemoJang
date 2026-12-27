@@ -36,6 +36,7 @@ pub struct Window {
     // A hover expands the view, without changing the saved fold state.
     edge_preview: Option<(Mode, bool)>,
     edge_busy: bool,
+    stay: edge::Stay,
     pub mode: Mode,
     pub sticker_preferred: bool,
     pub open: bool,
@@ -168,6 +169,7 @@ impl Window {
             dock: None,
             edge_preview: None,
             edge_busy: false,
+            stay: Default::default(),
             sticker_preferred: mode == Mode::Sticker,
             open: true,
             occurrence: None,
@@ -858,6 +860,7 @@ impl App {
             w.place = Some(p * scale);
             w.home = None;
             w.center = false;
+            w.stay.linger(ctx.input(|i| i.time));
         }
         self.toast = if a.left_out > 0 {
             format!(
@@ -1543,7 +1546,7 @@ impl App {
                 self.studio.windows.insert(i, w);
                 continue;
             }
-            if w.dock.is_some() && !self.studio.edge.revealed(i) {
+            if w.dock.is_some() && !w.stay.out && !self.studio.edge.revealed(i) {
                 w.end_preview();
                 w.applied = None;
                 w.hwnd = None;
@@ -1591,7 +1594,7 @@ impl App {
                     _ => Vec2::splat(8192.),
                 }
             };
-            let top = w.dock.is_some()
+            let top = w.dock.is_some() && mode != Mode::Editor
                 || self.data.notes[i].topmost
                     && !(mode == Mode::Swatch && self.desktop.unpin_minimized);
             let title = if self.data.notes[i].title.is_empty() {
@@ -2108,7 +2111,7 @@ impl App {
                         Mode::Sticker => !focused || self.data.notes[i].body.contains('\n'),
                         _ => crate::ui::keyboard_left(ctx),
                     };
-                    if written && (w.dock.is_none() || focused || w.edge_busy) {
+                    if written && (w.dock.is_none() || w.stay.out || focused || w.edge_busy) {
                         self.name_by_first_line(i);
                     }
                 }
@@ -2165,15 +2168,18 @@ impl App {
                     },
                 );
                 w.help = help;
-                if w.dock.is_some() {
+                if w.dock.is_some() || w.is_folded() {
                     w.edge_busy = crate::float::shown_in(ctx)
+                        || ctx.has_child_viewports()
                         || ctx.memory(|m| m.any_popup_open())
                         || (ctx.input(|v| v.focused) && ctx.wants_keyboard_input())
                         || ctx.input(|v| v.pointer.any_down())
                         || w.swatch_drag.is_some();
                 }
             });
+            // With 자동 숨기기 it stays one of its tab (`follow_member`).
             if w.dock.is_some()
+                && !self.desktop.edge.auto()
                 && (self.data.notes[i].topmost || !w.open || w.mode != Mode::Sticker)
             {
                 w.leave_edge(false);

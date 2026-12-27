@@ -475,7 +475,7 @@ impl App {
         self.editor = true;
         self.sticky = true;
         let new_window = !self.studio.windows.contains_key(&i);
-        self.studio.open(i, self.extra.edit_occurrence);
+        self.open_window(i, self.extra.edit_occurrence);
         if let Some(w) = self.studio.windows.get_mut(&i) {
             if new_window {
                 w.sticker_size = self.desktop.sticker_size;
