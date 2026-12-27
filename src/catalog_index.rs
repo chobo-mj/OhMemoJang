@@ -131,7 +131,7 @@ pub(super) fn schedule_fingerprint(notes: &crate::model::Notes) -> u64 {
             n.when(),
             n.deadline,
             n.duration,
-            n.recurring || !n.repeat.is_none(),
+            (n.recurring, n.repeat),
             (
                 n.content_modified_at,
                 n.last_accessed_at,

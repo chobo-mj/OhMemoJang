@@ -657,6 +657,7 @@ pub struct Document {
     tsel: Option<TSel>,
     undo: UndoStack,
     undo_cursor: Option<usize>,
+    /// The text takes the keyboard (back) in the next frame.
     undo_focus: bool,
     pub found: Found,
 }
@@ -801,7 +802,7 @@ impl Document {
     pub fn has_tables(&self) -> bool {
         self.tabs
             .iter()
-            .any(|t| t.blocks.iter().any(|b| matches!(b, Block::Table(_))))
+            .any(|t| (t.blocks.iter()).any(|b| matches!(b, Block::Table(_)) && t.shows(b)))
     }
     /// Nothing but text: no tables, pictures, tabs or formatting.
     pub fn is_plain(&self) -> bool {
@@ -4028,6 +4029,7 @@ fn paint_pictures(
             doc.selected_picture = Some(pid);
             doc.picture_tool_at = None;
             clicked_any = true;
+            doc.undo_focus = true;
         }
         // A right click opens the toolbar right where the mouse is.
         if r.secondary_clicked() {
@@ -4068,7 +4070,7 @@ fn paint_pictures(
                 (toolbar_bounds.bottom() - 76.).max(toolbar_bounds.top()),
             ),
         );
-        egui::Area::new(id.with(("picture_tools", pid)))
+        let tools = egui::Area::new(id.with(("picture_tools", pid)))
             .order(egui::Order::Foreground)
             .fixed_pos(toolbar_pos)
             .constrain_to(toolbar_bounds)
@@ -4124,6 +4126,11 @@ fn paint_pictures(
                         });
                     });
             });
+        // The text keeps the keyboard: Delete removes the picture, and
+        // nothing around the text gets that key.
+        if tools.response.contains_pointer() && ui.input(|i| i.pointer.any_released()) {
+            doc.undo_focus = true;
+        }
         if delete {
             let tab = &mut doc.tabs[doc.active];
             let key = placeholder(pid);

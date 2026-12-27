@@ -23,8 +23,29 @@ pub enum Action {
 pub struct Tray {
     #[cfg(windows)]
     icon: Option<tray_icon::TrayIcon>,
-    #[cfg(windows)]
-    ids: Vec<(tray_icon::menu::MenuId, Action)>,
+    /// There should be an icon.
+    wanted: bool,
+    /// Windows has shown the icon at least once.
+    seen: bool,
+    /// The next time to look for it, and how often it was missing (egui time).
+    look_at: f64,
+    missing: u32,
+}
+
+/// How long to go on trying to put the icon there.
+const TRIES: u32 = 40;
+const EVERY: f64 = 3.;
+
+/// What a menu item asks for. The ids stay the same when the icon is made
+/// again, because the menu's callback can be set only once.
+#[cfg(windows)]
+fn action_of(id: &tray_icon::menu::MenuId) -> Option<Action> {
+    match id.as_ref() {
+        "open" => Some(Action::Open),
+        "sticker" => Some(Action::NewSticker),
+        "quit" => Some(Action::Quit),
+        _ => None,
+    }
 }
 
 impl Tray {
@@ -36,9 +57,9 @@ impl Tray {
         #[cfg(windows)]
         {
             use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
-            let open = MenuItem::new("열기", true, None);
-            let sticker = MenuItem::new("새 스티커 메모", true, None);
-            let quit = MenuItem::new("종료", true, None);
+            let open = MenuItem::with_id("open", "열기", true, None);
+            let sticker = MenuItem::with_id("sticker", "새 스티커 메모", true, None);
+            let quit = MenuItem::with_id("quit", "종료", true, None);
             let menu = Menu::new();
             let _ = menu.append(&open);
             let _ = menu.append(&sticker);
@@ -55,27 +76,22 @@ impl Tray {
                         .build()
                         .ok()
                 });
-            let ids = vec![
-                (open.id().clone(), Action::Open),
-                (sticker.id().clone(), Action::NewSticker),
-                (quit.id().clone(), Action::Quit),
-            ];
             let ctx_for_clicks = ctx.clone();
-            let (known, ctx) = (ids.clone(), ctx.clone());
+            let ctx = ctx.clone();
             // Replaces the menu event channel; `poll` still drains the channel
             // in case a handler was already set.
             tray_icon::menu::MenuEvent::set_event_handler(Some(
                 move |e: tray_icon::menu::MenuEvent| {
-                    let Some((_, action)) = known.iter().find(|(id, _)| *id == e.id) else {
+                    let Some(action) = action_of(&e.id) else {
                         return;
                     };
-                    if *action == Action::Quit {
+                    if action == Action::Quit {
                         crate::quit::request();
                     }
                     MENU_ACTIONS
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .push(*action);
+                        .push(action);
                     ctx.request_repaint();
                 },
             ));
@@ -100,19 +116,62 @@ impl Tray {
                     }
                 },
             ));
-            Self { icon, ids }
+            Self {
+                icon,
+                wanted: true,
+                ..Self::default()
+            }
         }
         #[cfg(not(windows))]
         Self::default()
     }
 
-    /// True when the icon is in the tray, so the main window may be closed
-    /// without quitting.
+    /// The program runs with a tray icon (it may not be there yet).
     pub fn active(&self) -> bool {
         #[cfg(windows)]
-        return self.icon.is_some();
+        return self.wanted;
         #[cfg(not(windows))]
         false
+    }
+
+    /// Whether the icon really is in the tray: right after signing in the
+    /// taskbar may be too busy to take it, and nobody is told.
+    pub fn shown(&self) -> bool {
+        #[cfg(windows)]
+        return self.icon.as_ref().is_some_and(|i| i.rect().is_some());
+        #[cfg(not(windows))]
+        false
+    }
+
+    /// Looks for the icon from time to time until it was there once, and puts
+    /// it there again when it is missing. Returns false once it never came.
+    pub fn keep(&mut self, ctx: &eframe::egui::Context, now: f64) -> bool {
+        if self.seen || !self.wanted || now < self.look_at {
+            return true;
+        }
+        self.look_at = now + EVERY;
+        if self.shown() {
+            self.seen = true;
+            return true;
+        }
+        self.missing += 1;
+        if self.missing > TRIES {
+            self.seen = true;
+            return false;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(EVERY));
+        // The first look comes early: the taskbar may just be slow.
+        if self.missing > 1 {
+            let (look_at, missing) = (self.look_at, self.missing);
+            // The old one goes first, or there would be two.
+            *self = Self::default();
+            *self = Self {
+                look_at,
+                missing,
+                ..Self::new(ctx)
+            };
+        }
+        true
     }
 
     /// Something to tell when the pointer rests on the icon.
@@ -144,9 +203,7 @@ impl Tray {
                 }
             }
             while let Ok(e) = tray_icon::menu::MenuEvent::receiver().try_recv() {
-                if let Some((_, a)) = self.ids.iter().find(|(id, _)| *id == e.id) {
-                    out.push(*a);
-                }
+                out.extend(action_of(&e.id));
             }
         }
         #[cfg(windows)]

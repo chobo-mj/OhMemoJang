@@ -668,7 +668,7 @@ impl App {
     fn revamp_filter_summary(&self, nav: &super::nav::NavPrefs) -> String {
         use super::nav::*;
         let mut parts = Vec::new();
-        if nav.status != 0 {
+        if nav.status != 0 && !self.revamp_cards_shown() {
             parts.push(STATUS_FILTERS[nav.status as usize]);
         }
         if nav.period != 0 {
@@ -1500,14 +1500,12 @@ impl App {
                     });
                     out
                 };
+                // Cards list open memos only.
+                if !self.revamp_cards_shown() {
+                    let status = NavAct::Status;
+                    act = act.or(menu(ui, "상태", &STATUS_FILTERS, nav.status, status));
+                }
                 act = act
-                    .or(menu(
-                        ui,
-                        "상태",
-                        &STATUS_FILTERS,
-                        nav.status,
-                        NavAct::Status,
-                    ))
                     .or(menu(ui, "만든 날", &PERIODS, nav.period, NavAct::Period))
                     .or(menu(ui, "유형", &KINDS, nav.kind, NavAct::Kind))
                     .or(menu(ui, "일정", &SCHEDULES, nav.schedule, NavAct::Schedule))

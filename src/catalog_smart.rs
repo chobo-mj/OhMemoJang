@@ -1380,21 +1380,26 @@ fn day_fields(
     from: &mut NaiveDate,
     to: &mut NaiveDate,
 ) {
+    // Only a whole date counts: "2026-12-2" on the way to another day does not.
+    let read = |text: &str| {
+        let text = text.trim();
+        let day = NaiveDate::parse_from_str(text, "%Y-%m-%d").ok();
+        day.filter(|_| text.len() == 10)
+    };
     for (text, day) in [(&mut days.0, from), (&mut days.1, to)] {
-        if text.is_empty() {
-            *text = day.to_string();
-        }
-        let ok = NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d").is_ok();
+        let ok = read(text).is_some();
         let r = ui.add(
             egui::TextEdit::singleline(text)
                 .desired_width(92.)
                 .hint_text("YYYY-MM-DD")
                 .text_color_opt((!ok).then(|| ui.visuals().error_fg_color)),
         );
-        if r.changed() {
-            if let Ok(d) = NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d") {
-                *day = d;
-            }
+        match read(text) {
+            Some(d) if r.changed() => *day = d,
+            // What cannot be read goes back to the day in use once the user
+            // leaves the field.
+            None if !r.has_focus() => *text = day.to_string(),
+            _ => {}
         }
     }
 }

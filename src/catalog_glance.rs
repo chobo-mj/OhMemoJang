@@ -26,7 +26,7 @@ pub(super) struct Glance {
     pub wiki: usize,
     pub overdue: usize,
     /// Active dated memos, earliest first.
-    pub upcoming: Vec<usize>,
+    pub upcoming: Vec<(usize, NaiveDate)>,
 }
 
 impl App {
@@ -56,18 +56,22 @@ impl App {
     /// What `node` holds on `today`, kept while nothing it reads changed.
     pub(super) fn revamp_glance(&mut self, node: Location, today: NaiveDate) -> Rc<Glance> {
         let index = self.revamp_index();
+        let group = NodeKey::of_location(node);
+        let (title, path) = (self.revamp_key_name(group), self.revamp_path(node));
+        let hidden = self.catalog_hidden_mask();
         let key = crate::lists::key((
             node,
             self.catalog.revamp.index_epoch(),
             today,
             self.catalog.nav.revision,
+            self.data.notes.revision(),
+            (&title, &path, &hidden),
         ));
         if let Some((k, glance)) = &self.catalog.revamp.glance {
             if *k == key {
                 return glance.clone();
             }
         }
-        let hidden = self.catalog_hidden_mask();
         let mut stack = vec![node];
         let mut seen = HashSet::new();
         let mut active = Vec::new();
@@ -92,18 +96,20 @@ impl App {
             .iter()
             .filter(|&&id| nav::overdue(&notes[id], today))
             .count();
-        let mut upcoming: Vec<usize> = active
+        // The nearest ones from today on, then what is left over from before.
+        let mut upcoming: Vec<(usize, NaiveDate)> = active
             .iter()
-            .copied()
-            .filter(|&id| notes[id].date.is_some())
+            .filter_map(|&id| {
+                let n = &notes[id];
+                Some((id, n.next_on(today).or(n.date)?))
+            })
             .collect();
-        upcoming.sort_by_key(|&id| (notes[id].date, id));
+        upcoming.sort_by_key(|&(id, day)| (day < today, (day - today).num_days().abs(), id));
         upcoming.truncate(UPCOMING);
-        let group = NodeKey::of_location(node);
         let note = self.catalog.nav.group_note(group);
         let glance = Rc::new(Glance {
-            title: self.revamp_key_name(group),
-            path: self.revamp_path(node),
+            title,
+            path,
             description: note
                 .map(|n| n.text.trim().to_string())
                 .filter(|t| !t.is_empty()),
@@ -234,12 +240,8 @@ impl App {
         if !g.upcoming.is_empty() {
             ui.add_space(10.);
             ui::caption(ui, "가까운 일정");
-            for &id in &g.upcoming {
-                let date = notes[id]
-                    .date
-                    .map(|d| d.format("%m.%d").to_string())
-                    .unwrap_or_default();
-                memo(ui, id, date);
+            for &(id, day) in &g.upcoming {
+                memo(ui, id, day.format("%m.%d").to_string());
             }
         }
         ui.add_space(8.);
@@ -273,7 +275,10 @@ mod tests {
         assert_eq!((g.active, g.completed, g.wiki), (3, 1, 0), "A and below");
         assert_eq!(g.overdue, 1);
         assert_eq!(g.pinned, Some(0));
-        assert_eq!(g.upcoming.first(), Some(&1), "the earliest first");
+        // What is ahead comes first, what is overdue after it.
+        let days: Vec<NaiveDate> = g.upcoming.iter().map(|u| u.1).collect();
+        assert_eq!(days.last(), Some(&(today() - chrono::Duration::days(2))));
+        assert_eq!(g.upcoming.last().map(|u| u.0), Some(1));
         assert_eq!(g.description.as_deref(), Some("분기별 자료"));
         // Drawn while A is selected and no memo is.
         let ctx = egui::Context::default();

@@ -315,7 +315,8 @@ impl App {
             range,
             looked: candidates.len(),
             unfiled: all.len(),
-            filtered: candidates.len() != all.len(),
+            // The choice stays there after 전체 미분류 was picked.
+            filtered: self.revamp_rule_candidates(tab, true).len() != all.len(),
             rows,
             rules: self.catalog.m5.rules_revision(),
         }
@@ -428,7 +429,7 @@ impl App {
             .collect();
         let count = changes.len();
         self.catalog_apply_new(Edit::Classify(changes));
-        self.toast = format!("메모 {count}개 분류 완료 · 메모 내용은 그대로 · Ctrl+Z로 되돌리기");
+        self.revamp_retoast(format!("메모 {count}개를 분류했어요"));
         true
     }
 
@@ -997,9 +998,7 @@ impl App {
                     ))
                     .strong(),
                 );
-                if preview.filtered
-                    || preview.range == Range::All && preview.looked != preview.unfiled
-                {
+                if preview.filtered {
                     ui.horizontal(|ui| {
                         ui.radio_value(&mut range, Range::Shown, "현재 표시된 메모만");
                         ui.radio_value(
@@ -1016,7 +1015,9 @@ impl App {
                             ui::hint(ui, "규칙에 맞는 미분류 메모가 없습니다");
                         }
                         for (k, row) in preview.rows.iter_mut().enumerate() {
-                            ui.push_id(("suggestion", k), |ui| {
+                            // Thousands of rows are possible: only those in
+                            // sight are laid out.
+                            crate::lists::lazy_row(ui, ("suggestion", k), 92., false, |ui| {
                                 ui.horizontal(|ui| {
                                     let ready = row.ready();
                                     ui.add_enabled_ui(ready, |ui| {

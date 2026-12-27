@@ -1946,6 +1946,11 @@ impl App {
         }
     }
 
+    /// The list chose a memo to show by itself: that is no access.
+    pub(super) fn revamp_shown_by_itself(&mut self) {
+        self.catalog.revamp.seen_selected = self.catalog.selected;
+    }
+
     /// A scrolled list of rows; `scroll`: the row to bring into view.
     /// Memo rows from `own` on are in their own group (before it: the
     /// sections' shortcuts and smart groups).

@@ -551,6 +551,11 @@ impl eframe::App for App {
             self.wrap_up(ctx, &quit::QUIT);
             return;
         }
+        if !self.tray.keep(ctx, ctx.input(|i| i.time)) && !self.main_open {
+            // There is no icon to open the program with.
+            self.main_open = true;
+            ctx.send_viewport_cmd_to(main_viewport(), egui::ViewportCommand::Minimized(true));
+        }
         self.look().set_for_program(ctx);
         if self.saving.problem.is_some() {
             // Nothing but this until the memos are there.
@@ -824,7 +829,11 @@ impl App {
             self.request_main_memo_stack(ctx);
             let close = std::mem::take(&mut self.main_close);
             if close || ctx.input(|i| i.viewport().close_requested()) {
-                if self.tray.active() {
+                if self.tray.active() && !self.tray.shown() {
+                    // Without its icon the program could not be opened again.
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                } else if self.tray.active() {
                     // Down to the tray; the program and its stickers keep running.
                     self.main_open = false;
                     if !self.prefs.tray_hint_done {

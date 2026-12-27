@@ -407,8 +407,12 @@ impl M5Store {
         if self.read_only() {
             return;
         }
+        // The neighbour as the list shows it: favorites are on top, and stay.
+        let Some(favorite) = self.smart(id).map(|d| d.favorite) else {
+            return;
+        };
         let shown: Vec<usize> = (0..self.smart.len())
-            .filter(|&k| self.smart[k].shows_in(tab))
+            .filter(|&k| self.smart[k].shows_in(tab) && self.smart[k].favorite == favorite)
             .collect();
         let Some(at) = shown.iter().position(|&k| self.smart[k].id == id) else {
             return;
@@ -602,9 +606,9 @@ impl M5Store {
                 }
             }
             if rule.target.project == Some(source) {
+                // Its inner folders moved with the memos, so one of them stays
+                // the target.
                 rule.target.project = Some(target);
-                // A folder of the merged project is not one of the target.
-                rule.target.project_folder = None;
                 changed = true;
             }
         }

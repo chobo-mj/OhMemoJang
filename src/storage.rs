@@ -1459,6 +1459,15 @@ impl App {
             .load_view_record(s.catalog_view_v1.as_ref(), self.data.projects.len());
         self.catalog.selected = None;
         self.extra.hidden_projects = s.hidden_projects.iter().copied().collect();
+        // Older versions changed the project of a memo and left it in a folder
+        // of the project before: it was reported as damage ever after.
+        let (notes, folders) = (&self.data.notes, &self.catalog.project_folders);
+        self.catalog
+            .project_assignments
+            .retain(|&note, &mut folder| {
+                let project = notes.get(note).and_then(|n| n.project);
+                (folders.get(folder)).is_some_and(|f| Some(f.project) == project)
+            });
         self.extra.deleted_projects = s.deleted_projects.iter().copied().collect();
         self.extra.deleted_wiki_tabs = s.deleted_wiki_tabs.iter().copied().collect();
         self.extra.guide_version = s.guide_version;

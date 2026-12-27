@@ -88,7 +88,9 @@ impl App {
                 self.revamp_right_key(projection);
             }
         }
-        if ctx.input_mut(|i| i.consume_key(none, egui::Key::Delete)) {
+        // A picture picked in the preview, say, is not the memo.
+        let in_preview = self.catalog.preview_last && focused.is_none();
+        if !in_preview && ctx.input_mut(|i| i.consume_key(none, egui::Key::Delete)) {
             let ids = self.revamp_move_ids();
             if self.catalog.group_last && !self.catalog_selecting() {
                 self.revamp_delete_group_key();

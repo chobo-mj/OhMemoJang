@@ -627,6 +627,14 @@ impl App {
             Some(CardAct::Open(p)) => self.revamp_open_card(p),
             Some(CardAct::Favorite(p)) => self.revamp_toggle_favorite(NodeKey::Project(p)),
             Some(CardAct::NewMemo(p)) => {
+                // A title typed on another card is not lost.
+                if let Some(add) = self.catalog.revamp.card_add.take() {
+                    let title = add.text.trim();
+                    if !title.is_empty() {
+                        let place = ProjectLocation::root(Some(add.project));
+                        self.revamp_quick_project_memo(place, title);
+                    }
+                }
                 self.catalog.revamp.card_add = Some(CardAdd {
                     project: p,
                     text: String::new(),

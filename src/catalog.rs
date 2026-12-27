@@ -151,6 +151,9 @@ pub struct Catalog {
     pub selected: Option<usize>,
     /// A group was picked after the memo: Delete is about the group.
     group_last: bool,
+    /// The last press was in the preview: Delete is about what is in there,
+    /// never about the memo as a whole.
+    preview_last: bool,
     pub selected_day: Option<NaiveDate>,
     pub selection: crate::selection::Selection<usize>,
     selection_order: Vec<usize>,
@@ -1136,6 +1139,8 @@ impl App {
             .is_none_or(|s| !rows.iter().any(|r| r.0 == s))
         {
             self.catalog.selected = rows.first().map(|r| r.0);
+            #[cfg(feature = "catalog-revamp")]
+            self.revamp_shown_by_itself();
         }
         if !ui.ctx().wants_keyboard_input() && !rows.is_empty() {
             let direction = ui.input(|i| {
@@ -2180,6 +2185,10 @@ impl App {
         if !rect.is_positive() {
             return;
         }
+        #[cfg(feature = "catalog-revamp")]
+        if !self.takes_order_drop(ui, rect, target) {
+            return;
+        }
         self.catalog.batch_targets.push((rect, target));
         if matches!(self.catalog.dragging, Some((FolderDrag::Notes(_), _)))
             && ui.input(|i| i.pointer.hover_pos().is_some_and(|p| rect.contains(p)))
@@ -2206,6 +2215,28 @@ impl App {
                     egui::StrokeKind::Inside,
                 );
             }
+        }
+    }
+
+    /// Whether the dragged memos can take a place in this order. No line is
+    /// shown where dropping them would do nothing.
+    #[cfg(feature = "catalog-revamp")]
+    fn takes_order_drop(&self, ui: &egui::Ui, rect: egui::Rect, target: DropTarget) -> bool {
+        let Some((FolderDrag::Notes(ids), _)) = &self.catalog.dragging else {
+            return true;
+        };
+        if !ui.input(|i| i.pointer.hover_pos().is_some_and(|p| rect.contains(p))) {
+            return true;
+        }
+        match target {
+            DropTarget::Order(OrderScope::Folder(folder), ..) => {
+                let auto = folder.is_some_and(|f| {
+                    let scope = sort::SortScope::Folder(f);
+                    matches!(self.revamp_effective_sort(scope), sort::Effective::Auto(_))
+                });
+                !auto && (ids.iter()).all(|id| self.catalog.assignments.get(id).copied() == folder)
+            }
+            _ => true,
         }
     }
 
@@ -2271,6 +2302,14 @@ impl App {
     }
 
     pub(crate) fn catalog_preview(&mut self, ui: &mut egui::Ui, height: f32) {
+        let area = ui.max_rect();
+        let pressed = ui.input(|i| {
+            let at = i.pointer.any_pressed().then(|| i.pointer.interact_pos());
+            at.flatten()
+        });
+        if let Some(at) = pressed {
+            self.catalog.preview_last = area.contains(at);
+        }
         self.studio.edge.main_hovered |= ui.rect_contains_pointer(ui.available_rect_before_wrap());
         if self.catalog.results_open {
             self.catalog_results(ui, height);

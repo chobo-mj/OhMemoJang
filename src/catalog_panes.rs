@@ -813,6 +813,7 @@ impl App {
             Some(Crumb::Root) => {
                 let tab = self.revamp_tab();
                 self.catalog.revamp.smart[tab] = None;
+                self.catalog.revamp.mine[tab] = None;
                 if tab == FOLDER_TAB {
                     self.catalog.folder_selected = None;
                 } else {
@@ -836,7 +837,8 @@ impl App {
         use super::nav::{KINDS, PERIODS, SCHEDULES, STATUS_FILTERS};
         let nav = self.catalog.nav.views[self.revamp_tab()].sanitized();
         let mut out = Vec::new();
-        if nav.status != 0 {
+        // Cards list open memos only, whatever this is set to.
+        if nav.status != 0 && !self.revamp_cards_shown() {
             out.push((
                 STATUS_FILTERS[nav.status as usize].to_string(),
                 NavAct::Status(0),
