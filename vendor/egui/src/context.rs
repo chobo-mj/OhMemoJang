@@ -3533,6 +3533,19 @@ impl Context {
         self.read(|ctx| ctx.viewport_id())
     }
 
+    /// OhMemoJang: whether other viewports were shown from the current one in its last pass.
+    ///
+    /// They are gone as soon as they are not shown again, so the current one must run its
+    /// code as long as there are any.
+    pub fn has_child_viewports(&self) -> bool {
+        self.read(|ctx| {
+            let here = ctx.viewport_id();
+            ctx.viewport_parents
+                .iter()
+                .any(|(id, parent)| *parent == here && *id != here)
+        })
+    }
+
     /// Return the `ViewportId` of his parent.
     ///
     /// If this is the root viewport, this will return [`ViewportId::ROOT`].

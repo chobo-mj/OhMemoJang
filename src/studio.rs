@@ -2174,6 +2174,9 @@ impl App {
                 || v.pointer.any_down()
                 || v.viewport().close_requested()
         }) || crate::tutorial::active()
+            // A dialog or menu it shows lives only as long as it is called:
+            // left out of one frame, it would be closed and made anew.
+            || ctx.has_child_viewports()
             || ctx.memory(|m| m.focused().is_some() || m.any_popup_open())
             || crate::float::shown_in(ctx)
             // A floating area (the picture toolbar, a toast) left out of one

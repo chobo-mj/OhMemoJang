@@ -1814,7 +1814,9 @@ impl App {
     }
     /// Said once, where the user is; the main window goes on showing it.
     fn say_unsaved(&mut self, why: &str) {
-        if std::mem::replace(&mut self.saving.told, true) || self.saving.over {
+        // At the end of the program a question says it instead.
+        let ending = self.saving.until.is_some() || self.saving.over;
+        if ending || std::mem::replace(&mut self.saving.told, true) {
             return;
         }
         let what = if self.saving.replaced {
