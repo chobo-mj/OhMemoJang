@@ -127,6 +127,8 @@ impl App {
         self.project_dock.prefs.projects.contains(&project)
     }
 
+    /// The memo may be seen and written in here. The list and the open memo
+    /// both go by this.
     fn dock_note_available(&self, id: usize) -> bool {
         self.data.notes.get(id).is_some_and(|n| {
             !n.purged

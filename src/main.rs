@@ -489,20 +489,21 @@ impl App {
         let mut n = Note::new("", date, i);
         n.body.clear();
         self.data.notes.push(n);
+        // Closed while still blank, it is erased for good
+        // ([`Self::drop_blank_drafts`]).
+        self.drafts.push(i);
         self.open_note(i);
         // "+ 새 일정": the memo editing window (date and time fields outside
         // the text), not the sticker, whatever the sticker preference is.
         if let Some(w) = self.studio.windows.get_mut(&i) {
             w.edit();
+            w.write_title = true;
         }
         i
     }
-    /// '+ 새 일정': a new memo for `date`. Closed while still blank, it is
-    /// erased for good ([`Self::drop_blank_drafts`]).
+    /// '+ 새 일정': a new memo for `date`.
     fn new_schedule(&mut self, date: NaiveDate) -> usize {
-        let i = self.add_note(Some(date));
-        self.drafts.push(i);
-        i
+        self.add_note(Some(date))
     }
     fn done(&mut self, i: usize, value: bool) {
         self.done_at(i, None, value);

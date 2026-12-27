@@ -15,7 +15,7 @@ struct Page {
 
 /// Raised whenever the guide text changes; guide memos written for an older
 /// version are replaced the next time the program starts.
-pub const GUIDE_VERSION: u32 = 22;
+pub const GUIDE_VERSION: u32 = 23;
 
 const PAGES: &[Page] = &[
     Page {
@@ -101,17 +101,31 @@ const PAGES: &[Page] = &[
 · 창을 우클릭하면 한 달·1주·2주 보기를 골라요. 위쪽 동그라미로 색을 바꿔요.",
     },
     Page {
-        title: "⑧ 할 일과 전체 메모",
+        title: "⑧ 프로젝트 수첩",
+        image: Some(include_bytes!("../assets/guide/notebook.jpg")),
+        intro: "고른 프로젝트만 작은 창에 펼쳐 두고 써요.",
+        body: "· 왼쪽 메뉴의 ‘프로젝트’ 옆 분리 단추로 열어요. 프로젝트를 우클릭해 ‘수첩에 띄우기’를 눌러도 돼요.
+· 처음에는 볼 프로젝트에 체크하고 ‘펼치기’를 눌러요. 나중에는 위쪽 톱니에서 바꿔요.
+· 메모를 누르면 아래에서 바로 고쳐요. 창을 넓히면 옆에 나란히 열려요. 두 번 누르면 스티커로 나와요.
+· +를 누르면 그 프로젝트에 새 메모가 생겨요. 동그라미를 누르면 완료예요. 날짜가 가까운 메모가 위에 있어요.
+· 메모를 캘린더의 날짜로 끌어 놓으면 그날 일정이 돼요.
+· 고정 단추를 누르면 바탕화면에 붙어요. 고정한 채로도 글을 쓸 수 있고, 같은 단추로 풀어요.
+· 메모를 늘 스티커로 열려면 톱니에서 ‘여기서 바로 고치기’를 꺼요.",
+    },
+    Page {
+        title: "⑨ 할 일과 전체 메모",
         image: Some(include_bytes!("../assets/guide/allmemo.jpg")),
         intro: "할 일은 오늘 볼 것만, 전체 메모는 모든 메모를 정리해서 보여 줘요.",
         body: "· 할 일: ‘오늘’에는 오늘 일과 지난 일이, ‘다음’에는 앞으로의 일이 있어요. 메모를 누르면 오른쪽에서 바로 고쳐요.
 · 동그라미를 누르면 완료예요. 완료한 일은 모아보기 › 업무일지에 날짜별로 쌓여요.
 · 프로젝트별로 보려면 왼쪽 아래의 프로젝트를 눌러요. 다시 누르면 전체로 돌아와요.
 · 전체 메모: 프로젝트, 폴더, 목록, 관계 보드로 나눠 봐요. 메모를 끌어서 옮기고, 자주 쓰지 않는 기능은 ⋯에 있어요.
+· 메모를 고르고 M을 누르면 옮길 곳을 찾아요. 없는 이름을 쓰면 그 자리에서 새로 만들어 옮겨요.
+· 보기 단추에서 칸반을 고르면 프로젝트를 끌어서 상태를 바꿔요.
 · 목록에서는 여러 메모의 글을 한꺼번에 찾아 바꿀 수 있어요.",
     },
     Page {
-        title: "⑨ 위키와 모아보기",
+        title: "⑩ 위키와 모아보기",
         image: Some(include_bytes!("../assets/guide/wiki.jpg")),
         intro: "오래 둘 메모는 위키에, 표와 그림은 모아보기에서 한눈에 봐요.",
         body: "· 메모의 ⋯ 메뉴에서 ‘위키’를 켜면 위키로 가요. 왼쪽 아래 ‘미분류’에 모이니 폴더로 끌어 정리하세요.
@@ -121,7 +135,7 @@ const PAGES: &[Page] = &[
 · 휴지통의 메모는 되살릴 수 있어요. 정한 기간(설정 › 일반)이 지나면 완전히 지워져요.",
     },
     Page {
-        title: "⑩ 클립보드",
+        title: "⑪ 클립보드",
         image: Some(include_bytes!("../assets/guide/clipboard.jpg")),
         intro: "복사한 글, 링크, 표, 그림이 저절로 모여요. 다시 꺼내 쓰면 돼요.",
         body: "· 글을 쓰다가 Alt+V를 누르면 ‘클립보이’가 커서 옆에 떠요. 고르면 그 자리에 바로 붙어요.
@@ -131,7 +145,7 @@ const PAGES: &[Page] = &[
 · 보관 개수와 기간, 지우기, 끄기는 오른쪽 위 톱니에 있어요.",
     },
     Page {
-        title: "⑪ 잠금 · 백업 · 설정",
+        title: "⑫ 잠금 · 백업 · 설정",
         image: Some(include_bytes!("../assets/guide/settings.jpg")),
         intro: "설정은 바꾸는 즉시 적용돼요. ?에 마우스를 올리면 설명이 나와요.",
         body: "· 잠금: ⋯ 메뉴 › ‘잠금’에서 비밀번호를 정해요. 정한 시간이 지나거나 Windows를 잠그면(Win+L) 다시 잠겨요. 비밀번호를 없애거나 바꾸려면 열 때 ‘비밀번호 없애기 · 바꾸기’를 켜요. 비밀번호를 잊으면 열 수 없어요.
@@ -142,10 +156,11 @@ const PAGES: &[Page] = &[
 · 쓰지 않는 화면은 설정 › 일반 › ‘메뉴에 표시’에서 숨겨요.",
     },
     Page {
-        title: "⑫ 3.0에서 달라진 점",
+        title: "⑬ 새로워진 점",
         image: None,
-        intro: "더 안정적이고, 더 간단해졌어요. 쓰던 기능은 모두 그대로 있어요.",
-        body: "· 그래픽 드라이버를 쓰지 않아요. 투명한 스티커나 모니터가 여러 대인 PC에서 깜빡이거나 화면에 자국이 남던 문제의 원인을 없앴어요.
+        intro: "3.0부터 더 안정적이고, 더 간단해졌어요. 쓰던 기능은 모두 그대로 있어요.",
+        body: "· 프로젝트 수첩이 생겼어요. 고른 프로젝트를 작은 창이나 바탕화면에 펼쳐 둬요.
+· 그래픽 드라이버를 쓰지 않아요. 투명한 스티커나 모니터가 여러 대인 PC에서 깜빡이거나 화면에 자국이 남던 문제의 원인을 없앴어요.
 · 모든 창이 Windows 테두리 없이 깔끔해졌어요.
 · 메모 메뉴가 한 장으로 모였어요. 색, 알람, 프로젝트, 정리를 한 번에 눌러요.
 · 찾기와 바꾸기가 메모 안에서 열려요.
@@ -298,8 +313,8 @@ impl App {
     }
 }
 
-/// [`print`]s of the pages that came with 2.7.1.
-const OLD: [u64; 15] = [
+/// [`print`]s of the pages that came with 2.7.1 and with 3.0.0.
+const OLD: [u64; 27] = [
     0x4cce0abe6db5b27d,
     0xe287bf862e3d1790,
     0x5f82441ea399cc09,
@@ -315,6 +330,18 @@ const OLD: [u64; 15] = [
     0xedf21319e515f638,
     0x5cb984c767925b2b,
     0xb5908e572cf5b6d3,
+    0x147903f0ecebf1b1,
+    0x1dcc267b6aa1cf8a,
+    0x59d8f67076a13790,
+    0x7df8a0528ea2ae69,
+    0xd6951477793bd32d,
+    0x61c5fc6d8c4b3e1a,
+    0x808347e8c713899e,
+    0xe81f95ea8e194a6d,
+    0x825f13ee69453891,
+    0x3410ec1dd15ecf74,
+    0x6846df6fb3655754,
+    0x32d660ce271290d1,
 ];
 
 #[cfg(test)]
@@ -395,10 +422,16 @@ mod tests {
             .data
             .notes
             .iter()
-            .find(|n| n.title.contains("3.0에서 달라진 점"))
+            .find(|n| n.title.contains("새로워진 점"))
             .expect("it is in the guide");
         assert!(is_guide_title(&page.title), "it is replaced on refresh");
-        for word in ["깜빡이거나", "되돌릴", "실험실", "모아보기"] {
+        for word in [
+            "프로젝트 수첩",
+            "깜빡이거나",
+            "되돌릴",
+            "실험실",
+            "모아보기",
+        ] {
             assert!(page.body.contains(word), "{word}");
         }
     }

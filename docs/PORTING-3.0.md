@@ -1,6 +1,6 @@
 # 3.0으로 옮기기: 사내 버전과 프로젝트 분리창
 
-사내 버전에만 있는 수정과 **프로젝트 분리창**을 3.0에 합칠 때 보는 문서다. 이 저장소에는 프로젝트 분리창이 없으므로 직접 고칠 수 없었다. 대신 같은 문제가 생기지 않는 부품을 만들어 두었다.
+사내 버전에만 있는 수정을 3.0에 합칠 때 보는 문서다. **프로젝트 분리창은 이제 이 저장소에 있다.** 2.5용 이식 키트를 3.0 방식으로 다시 짜서 `src/project_dock/`(화면 이름은 ‘프로젝트 수첩’)에 넣었다. 키트의 창 코드는 옮기지 말고 이것을 쓴다.
 
 ## 1. 문제가 생기던 까닭
 
@@ -23,43 +23,41 @@
 - OpenGL 설정(`NativeOptions`의 하드웨어 가속·vsync·multisampling), 드라이버 골라 쓰기, `gl.log`
 - 저수준 마우스 훅(`WH_MOUSE_LL`)으로 바탕화면 클릭 받기. 바탕화면의 창도 이제 평범하게 클릭을 받는다
 
-## 3. 프로젝트 분리창 옮기기
+## 3. 프로젝트 분리창 (프로젝트 수첩)
 
-캘린더 분리창(`src/calendar_dock.rs`의 `calendar_window`)이 본보기다. 뼈대는 이렇다.
+### 사내 데이터가 그대로 열리는 것
 
-```rust
-let id = egui::ViewportId::from_hash_of(("project_window", project));
-let builder = egui::ViewportBuilder::default()
-    .with_title("OhMemoJang · 프로젝트")
-    .with_icon(crate::app_icon::window())
-    .with_inner_size([420., 560.])
-    .with_min_inner_size([280., 240.])
-    .with_decorations(false); // 테두리는 모두 없다
+설정의 `project_dock`은 키트와 이름이 같다: `open`, `inline_edit`, `pinned`, `projects`, `expanded`, `show_completed`, `place`. 사내 2.x가 저장한 값을 읽어 고른 프로젝트, 펼친 폴더, 자리, 고정 상태가 이어진다. `place`(주 모니터의 포인트)는 처음 읽을 때 `at`(바탕화면 전체의 물리 픽셀 + 포인트 크기)으로 바뀐다.
 
-// 처음 열 때만: 자리는 바탕화면 전체의 물리 픽셀, 크기는 포인트.
-if let Some((at, size)) = open_at.take() {
-    let at = crate::native_window::seen_at(at, size * ctx.zoom_factor(), false);
-    crate::native_window::put(ctx, id, at, Some(size));
-}
+### 키트와 달라진 것
 
-ctx.show_viewport_immediate(id, builder, |ctx, _| {
-    self.theme(ctx);
-    crate::win_style::shape(ctx, 1.);                       // 둥근 모서리, 투명도
-    crate::win_style::resize_edges(ctx, if standing { 0. } else { 6. });
-    crate::chrome::note_host(ctx);                          // 여기서 연 창이 이 창을 따른다
-    self.drag_input(ctx);                                   // 메모 끌어놓기를 받는다면
-    // … 내용 …
-    // 제목 자리: chrome::drag_area(ui, rect, true), 닫기: chrome::close_button(ui, center)
+| 키트 (2.5) | 3.0 |
+|---|---|
+| 창을 탐색기 창에 붙여 고정, 24H2에서는 고정 끔 | `win_style::stand_on_desktop(hwnd, true)`. 모든 Windows 11에서 같은 방식이고, 고정한 채로 한글 입력·붙여넣기가 된다 |
+| 설정 › 프로젝트 탭에서 보일 프로젝트 고르기 | 창의 톱니, 처음 여는 화면, 프로젝트 우클릭 메뉴에서 바로 고른다. 설정 탭은 없다 |
+| ‘편집 켜짐/꺼짐’ 설정 | 톱니의 ‘여기서 바로 고치기’ |
+| Windows 테두리, 위아래 고정 비율 | 테두리 없음, 경계를 끌어 비율 조절, 넓으면(600pt부터) 나란히 |
+| 잠금 해제 뒤 메모 창이 따로 열림 | 그 자리에 본문이 나온다(`desktop::Unlocked::Here`) |
 
-    if stand_pressed {
-        if let Some(hwnd) = crate::win_style::hwnd(ctx) {
-            crate::win_style::stand_on_desktop(hwnd);       // 바탕화면에 고정
-        }
-    }
-});
-// 고정 풀기: crate::win_style::leave_desktop(hwnd)
-```
+### 사내 버전에 이어 붙일 곳
 
+| 사내에 있는 것 | 연결할 곳 |
+|---|---|
+| 프로젝트 색 | `App::dock_project_color`. 지금은 `catalog::style::ProjectColors`를 거친다. 색이 없으면 기본 색 |
+| 열람·편집 권한 | `App::dock_note_available` 한 곳. 목록과 편집기가 모두 이 함수를 따른다. 새 메모를 막으려면 `App::new_memo_in` |
+| 다른 화면에서 열기 | `App::open_project_dock()`(앞에 띄우기), `App::put_in_project_dock(p, true)`(프로젝트 하나 넣기), 메뉴 한 줄은 `App::project_dock_item(ui, p)` |
+| 프로젝트 합치기 | `Dock::merged(source, target)` |
+
+프로젝트 번호는 `Workspace::projects`의 자리다. 사내 버전이 순서를 바꾸며 번호를 다시 매긴다면 `Preferences::projects`와 `expanded`도 함께 바꾼다.
+
+### 비슷한 창을 더 만든다면
+
+`src/project_dock/window.rs`가 본보기다. 지킬 것은 이렇다.
+
+- `with_decorations(false)`로 만들고, 그릴 때마다 `win_style::shape`, `win_style::resize_edges`, `chrome::note_host`, `drag_input`을 부른다.
+- 처음 여는 프레임에만 `native_window::seen_at`으로 자리를 정해 `native_window::put`에 넣는다.
+- 고정은 `win_style::stand_on_desktop(hwnd, keys)`. `keys`는 글을 쓰는 창이면 `true`, 보기만 하면 `false`. 풀 때는 `win_style::leave_desktop(hwnd)`를 **창을 그리는 클로저 밖에서** 부른다.
+- 고정한 채로 다시 시작할 때는 첫 프레임에 `with_active(false)`로 만들고 바로 고정한다. 앞에 번쩍 나타나지 않는다.
 - `stand_on_desktop`은 **여러 창**을 받는다. 캘린더와 프로젝트 분리창을 함께 고정해도 서로 밀어내지 않는다.
 - 자리를 기억할 때는 `win_style::window_rect(ctx)`(물리 픽셀)의 왼쪽 위와 `inner_rect`의 크기(포인트)를 적는다. 배율이 다른 모니터에서도 맞다.
 - 날마다·초마다 바뀌는 내용이 있으면 `ctx.request_repaint_after(…)`를 **그 시각에 한 번** 부른다. 일정한 간격으로 부르지 않는다.
@@ -68,9 +66,10 @@ ctx.show_viewport_immediate(id, builder, |ctx, _| {
 
 ## 4. 사내 PC에서 확인할 것
 
-이 버전은 Windows 11 빌드 26300, 모니터 한 대(200%)에서만 화면으로 확인했다. 23H2·24H2와 여러 모니터는 사내에서 확인해야 한다.
+이 버전은 Windows 11 빌드 26300, 모니터 한 대(200%)에서만 화면으로 확인했다. 23H2·24H2와 여러 모니터는 사내에서 확인해야 한다. 탐색기 다시 시작도 여기서는 해 보지 못했다.
 
 - [ ] **23H2, 모니터 3대, 투명 스티커 여러 장:** 옮기기, 크기 바꾸기, 접기·펴기를 하며 하루 쓴다. 블루스크린·깜빡임이 없는지
+- [ ] **프로젝트 수첩을 바탕화면에 고정:** 한글 입력, 붙여넣기, 스크롤, 메뉴를 쓰는 동안 다른 창 앞으로 나오지 않는지. 프로그램을 다시 켰을 때 그 자리에 있는지
 - [ ] **캘린더를 바탕화면에 고정:** 풀기, 프로그램 끝내기, 탐색기 다시 시작(작업 관리자), 배경 바꾸기 뒤에 잔상이 없는지
 - [ ] **Win+D 두 번:** 고정한 캘린더가 보이고, 다시 누르면 다른 창 뒤로 돌아가는지
 - [ ] **배율이 다른 모니터(100%·125%·150%):** 스티커·메뉴·대화상자가 연 곳 옆에 뜨는지, 옮길 때 글자가 흐려지지 않는지

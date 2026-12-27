@@ -1857,8 +1857,11 @@ impl App {
             _ => n.occurs(day),
         }
     }
-    pub fn note_editor(&mut self, ui: &mut egui::Ui) {
+    /// The head of the editor window. `write`: the title takes the keyboard.
+    /// Returns whether Enter was pressed in it.
+    pub fn note_editor(&mut self, ui: &mut egui::Ui, write: bool) -> bool {
         let i = self.active;
+        let mut entered = false;
         ui.horizontal(|ui| {
             self.note_options(ui, i);
             let n = &self.data.notes[i];
@@ -1876,13 +1879,17 @@ impl App {
                 self.extra.scope_owner = ui.ctx().viewport_id();
             }
             let width = (ui.available_width() - 34.).max(60.);
-            ui.add_sized(
+            let title = ui.add_sized(
                 [width, 34.],
                 egui::TextEdit::singleline(&mut self.data.notes[i].title)
                     .font(egui::FontId::proportional(20.))
                     .frame(false)
                     .hint_text("제목"),
             );
+            if write {
+                title.request_focus();
+            }
+            entered = title.lost_focus() && ui.input(|v| v.key_pressed(egui::Key::Enter));
             let starred = self.data.notes[i].starred;
             if icons::toggle_icon(
                 ui,
@@ -1901,6 +1908,7 @@ impl App {
         });
         ui.add_space(6.);
         self.date_controls(ui, i);
+        entered
     }
     pub fn journal(&mut self, ui: &mut egui::Ui) {
         self.journal_v2(ui);

@@ -278,7 +278,7 @@ impl App {
             self.project_rows_for(
                 |branch| prefs.expanded.contains(&branch),
                 |p| p.is_some_and(|p| prefs.projects.contains(&p)),
-                |n| (prefs.show_completed || !n.done) && !(n.locked && self.desktop.hide_locked),
+                |id, n| (prefs.show_completed || !n.done) && self.dock_note_available(id),
                 // What is due comes first, then the newest.
                 |id| {
                     let n = &self.data.notes[id];

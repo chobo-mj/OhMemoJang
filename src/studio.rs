@@ -91,6 +91,8 @@ pub struct Window {
     /// the same frame let its own TextEdit see the same event again and
     /// insert a stray newline (or duplicate the just-composed character).
     move_caret_to_body: bool,
+    /// A new memo in the editor window: its title takes the keyboard.
+    pub write_title: bool,
     /// When the window was last built in full, and `lists::CHANGES` then.
     drawn_at: f64,
     drawn_changes: u64,
@@ -201,6 +203,7 @@ impl Window {
             fit_place: false,
             hwnd: None,
             move_caret_to_body: false,
+            write_title: false,
             drawn_at: f64::NEG_INFINITY,
             drawn_changes: 0,
         }
@@ -1285,6 +1288,7 @@ impl App {
         for i in self.drafts.clone() {
             if i < self.data.notes.len() && self.is_blank(i) {
                 self.project_dock.let_go(i);
+                self.catalog.selected = self.catalog.selected.filter(|open| *open != i);
                 if let Some(w) = self.studio.windows.get_mut(&i) {
                     w.open = false;
                 }
@@ -1292,16 +1296,20 @@ impl App {
         }
         self.drop_blank_drafts();
     }
-    /// A memo made from a calendar day, '+ 새 일정' or a project's + in the
-    /// notebook ([`Self::drafts`]) that was closed while still blank is
-    /// erased for good (it never reaches the trash).
+    /// A new memo ([`Self::drafts`]: from a calendar day, '+ 새 일정', a
+    /// project's + or a list) that was closed while still blank is erased
+    /// for good (it never reaches the trash).
     pub fn drop_blank_drafts(&mut self) {
         let drafts = std::mem::take(&mut self.drafts);
         for i in drafts {
             if i >= self.data.notes.len() {
                 continue;
             }
-            if self.studio.windows.get(&i).is_some_and(|w| w.open) || self.project_dock.holds(i) {
+            // It may still be written in the notebook, or in a list's preview.
+            let open = self.studio.windows.get(&i).is_some_and(|w| w.open)
+                || self.project_dock.holds(i)
+                || self.catalog.selected == Some(i);
+            if open {
                 self.drafts.push(i);
             } else if self.is_blank(i) && !self.data.notes[i].purged {
                 self.studio.windows.remove(&i);
@@ -1934,7 +1942,13 @@ impl App {
                                     }
                                 });
                             } else {
-                                self.note_editor(ui);
+                                let write = std::mem::take(&mut w.write_title);
+                                let had = !self.data.notes[i].title.is_empty();
+                                w.move_caret_to_body |= self.note_editor(ui, write);
+                                let has = !self.data.notes[i].title.is_empty();
+                                if had != has {
+                                    w.title_cleared = !has;
+                                }
                             }
                         });
                     self.memo_find(ctx, i, &mut w, paper);
@@ -2083,11 +2097,16 @@ impl App {
                             }
                         });
                     self.consume_body_project(i);
-                    if mode == Mode::Sticker
+                    // The editor window shows the title's field: there it can
+                    // still be filled in while the text is written.
+                    let written = match mode {
+                        Mode::Sticker => !focused || self.data.notes[i].body.contains('\n'),
+                        _ => !focused,
+                    };
+                    if written
                         && (w.dock.is_none() || focused || w.edge_busy)
                         && !w.title_cleared
                         && self.data.notes[i].document.active == 0
-                        && (!focused || self.data.notes[i].body.contains('\n'))
                     {
                         let n = &mut self.data.notes[i];
                         crate::desktop::infer_title(&mut n.title, &n.body);
@@ -3124,6 +3143,15 @@ mod tests {
             "nothing goes to the trash"
         );
         assert!(a.drafts.is_empty());
+        // Shown in a list's preview it can still be written there.
+        let shown = a.new_schedule(today);
+        a.studio.windows.get_mut(&shown).unwrap().open = false;
+        a.catalog.selected = Some(shown);
+        a.drop_blank_drafts();
+        assert!(!a.data.notes[shown].purged);
+        a.catalog.selected = Some(0);
+        a.drop_blank_drafts();
+        assert!(a.data.notes[shown].purged);
         // Written in, then closed: it stays, and later closes keep it.
         let kept = a.new_schedule(today);
         a.data.notes[kept].title = "회의".into();

@@ -201,7 +201,7 @@ impl App {
         self.project_rows_for(
             |branch| self.catalog.project_expanded.contains(&branch),
             |_| true,
-            |n| done || !n.done,
+            |_, n| done || !n.done,
             |id| id,
         )
     }
@@ -212,7 +212,7 @@ impl App {
         &self,
         expanded: impl Fn(ProjectBranch) -> bool,
         include: impl Fn(Option<usize>) -> bool,
-        show: impl Fn(&Note) -> bool,
+        show: impl Fn(usize, &Note) -> bool,
         rank: impl Fn(usize) -> K,
     ) -> Vec<TreeRow> {
         let mut memos = HashMap::<ProjectBranch, Vec<usize>>::new();
@@ -245,7 +245,7 @@ impl App {
             let count = counts.entry(root).or_default();
             count.0 += usize::from(note.done);
             count.1 += 1;
-            if show(note) {
+            if show(id, note) {
                 memos
                     .entry(location.folder.map_or(root, ProjectBranch::Folder))
                     .or_default()

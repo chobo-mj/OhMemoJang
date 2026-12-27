@@ -26,6 +26,7 @@ OhMemoJang(이전 이름 MEMONOKING)은 Windows용 개인 메모·일정 작업 
 ├─ 스티커 메모 창 N개  studio::stickers()   메모 하나당 OS 창 하나 (스티커/편집/제목/색상상자)
 │   └─ 메뉴 창         studio::menu_window  더보기·우클릭·프로젝트·연결 메모 팝업 (+ 하위 메뉴 창)
 ├─ 캘린더 분리창       calendar_dock        또는 캘린더 상자 / 스탠딩 캘린더
+├─ 프로젝트 수첩       project_dock         고른 프로젝트의 메모. 바탕화면에 고정한 채로도 쓴다
 ├─ 대화상자 창들       ui::dialog           설정, 알람, 일정, 잠금, 찾아바꾸기, 완료 범위 …
 └─ 모니터 선택 창      studio::monitor_picker    스티커를 정렬할 모니터 고르기
 ```
@@ -36,6 +37,7 @@ OhMemoJang(이전 이름 MEMONOKING)은 Windows용 개인 메모·일정 작업 
 - **창 모양:** 모든 창은 Windows 테두리 없이 만든다. 제목 줄 역할은 `chrome.rs`(옮기기, 최소화·최대화·닫기)가, 둥근 모서리와 그림자는 DWM이 맡는다. winit 사본은 숨은 옛 제목 줄을 `DefWindowProc`이 그리지 못하게 막는다(포커스가 바뀔 때마다 깜빡이던 원인).
 - **창 자리:** 자리는 언제나 **바탕화면 전체의 물리 픽셀**, 크기는 포인트로 다룬다. `native_window::put`에 넣으면 창이 그려지기 전에 한 번에 옮겨진다. 배율이 다른 모니터 사이에서도 같은 곳에 놓인다. 이동과 크기 조절은 OS에 맡기고 앱은 결과만 본다.
 - **메뉴·팝업:** `float.rs`와 `studio/menu.rs`가 저마다 테두리 없는 작은 창으로 띄운다. 작은 스티커 밖으로도 나올 수 있다.
+- **처음 보이는 그림:** 새 창은 첫 그림이 들어갈 때까지 가려 둔다(`DWMWA_CLOAK`). 메뉴는 두 프레임의 높이가 같아질 때까지, 새 표가 있는 대화상자는 다음 프레임까지 보이지 않는다(`ui::keep_picture`). 그래서 빈 창이나 크기가 틀린 창이 보이지 않는다.
 - **다시 그리기:** 할 일이 있을 때만 깨어난다. 입력, 다른 스레드의 알림(`wake::now`), 다음 알람·잠금·저장 시각까지의 예약(`next_wake`, 길어야 30초)이 전부다.
 
 ## 3. 모듈 구성 (src/)
@@ -48,7 +50,7 @@ OhMemoJang(이전 이름 MEMONOKING)은 Windows용 개인 메모·일정 작업 
 | `storage.rs`, `storage/` | 데이터 저장·불러오기(SQLite `data.db`, 메모별 행), 그림 파일·지연 읽기·썸네일, 입력 기반 자동 저장, 열린 메모 창 복원, 백업, 비밀번호 해시, 시작(`load_or_start`). `writer.rs`는 쓰는 스레드, `place.rs`는 폴더 잠금과 저널 방식, `start.rs`는 열 수 없을 때의 화면·폴더 옮기기·구조본 |
 | `tray.rs` | 트레이 아이콘·메뉴(열기/새 스티커 메모/종료), 단일 실행(두 번째 실행은 메인 창만 다시 띄움) |
 | `lists.rs` | 긴 목록: 화면에 보이는 행만 그리기(`lazy_row`), 거르고 정렬한 목록 캐시(`Cache`), 그림 텍스처 캐시와 해제(`texture`, `release_textures`) |
-| `guide.rs` | 사용법 위키 탭(메모 12개와 화면 이미지, `assets/guide/*.jpg`를 실행 파일에 포함). 글을 고치면 `GUIDE_VERSION`을 올린다 |
+| `guide.rs` | 사용법 위키 탭(메모 13개와 화면 이미지, `assets/guide/*.jpg`를 실행 파일에 포함). 글을 고치면 `GUIDE_VERSION`을 올린다 |
 | `settings.rs` | 설정 화면(왼쪽 목록 + 묶음 상자). 메모 위에 한 쪽만 띄울 수도 있다(`settings_here`) |
 | `message.rs` | 아래쪽 짧은 알림과 ‘되돌리기’ |
 | `files.rs` | 파일 창과 오래 걸리는 일을 다른 스레드에서 하고 결과를 다음 프레임에 받기 |
@@ -65,6 +67,7 @@ OhMemoJang(이전 이름 MEMONOKING)은 Windows용 개인 메모·일정 작업 
 | `schedule.rs` | 일정 대화상자(시작·끝·반복) |
 | `views.rs` | 내 작업실·오늘/다음 할 일 목록, 할 일 행, 캘린더(월/1주/2주, 연속 일정 색띠), 메모 편집 보조 |
 | `calendar_dock.rs` | 캘린더 분리창, 캘린더 상자, 스탠딩 캘린더, 캘린더 테마 |
+| `project_dock/` | 프로젝트 수첩. `mod.rs` 저장하는 값(`Preferences`)과 고르기·열기, `window.rs` 창·자리·바탕화면 고정, `notebook.rs` 목록과 그 안의 편집기 |
 | `catalog.rs` | 전체 메모 목록·폴더, 휴지통, 찾아 바꾸기 |
 | `refinements.rs` | 기간 일정 완료 범위, 위키(탭·트리·미분류·두 영역), 프로젝트 필터 도우미 |
 | `extras.rs` | 부가 상태(`Extra`), 댓글, 일지, 날짜 선택기, 프로젝트 관리, 모아보기 |
@@ -91,7 +94,8 @@ App
 ├─ extra: Extra              위키 폴더·탭·영역, 필터, 댓글 초안 …
 ├─ catalog: Catalog          전체 메모 폴더·선택·찾아바꾸기 상태
 ├─ studio: Studio            열린 스티커 창들(Window: 모드·크기·메뉴)
-└─ cal: Dock                 캘린더 분리창·상자·스탠딩·테마
+├─ cal: Dock                 캘린더 분리창·상자·스탠딩·테마
+└─ project_dock: Dock        프로젝트 수첩(고른 프로젝트, 펼친 가지, 자리, 고정). 메모는 원본 그대로를 쓴다
 ```
 
 `Note`의 주요 필드:
@@ -114,7 +118,7 @@ App
 `eframe::App::update`가 매 프레임 아래 순서로 실행된다.
 
 1. **설정 처리:** 테마를 적용하고 전역 단축키를 처리한다. `keep_prefs()`로 바뀐 설정을 저장하고, 숨긴 메뉴가 현재 페이지면 내 작업실로 돌아간다.
-2. **창 그리기:** 메인 창(`main_window`)을 그린 다음 캘린더 분리창·상자(`calendar_dock`)를 그린다.
+2. **창 그리기:** 메인 창(`main_window`)을 그린 다음 캘린더 분리창·상자(`calendar_dock`)와 프로젝트 수첩(`project_dock_window`)을 그린다.
 3. **자동 동작:** `daily_today`(05:00 기준 오늘 메모 띄우기), `monitor_picker`, `apply_arrangement`(스티커 자동 정렬)를 차례로 실행한다.
 4. **나머지 창:** 스티커와 기타 창, 전역·설정 대화상자를 그린다.
 5. **마무리:** `check_alarms`(알람), `auto_relock`(잠금 메모 다시 잠그기), `apply_autostart`(자동 실행 설정 반영), `autosave`(입력 뒤 2초, 없으면 1분마다 바뀐 메모만 저장)를 실행하고, 다음에 깨어날 때를 정한다.
@@ -170,13 +174,13 @@ App
 
 ## 7. 플랫폼 연동 지점 (Windows)
 
-- **바탕화면에 고정한 캘린더:** 평범한 최상위 창이다. **탐색기 창(Progman, WorkerW)에는 아무것도 넣지 않는다.** 넣었던 창은 탐색기가 다시 그려지거나 멈출 때 바탕화면에 잔상을 남겼고, 24H2부터는 구조가 바뀌어 동작하지도 않았다. 지금은 `win_style::stand_on_desktop`이 창을 Progman 바로 위에 두고, 앞 창이 바뀔 때(이벤트 훅)와 Win+D 뒤에 그 자리를 지킨다. 대신 그 자리의 바탕화면 아이콘은 가려진다.
+- **바탕화면에 고정한 창(캘린더, 프로젝트 수첩):** 평범한 최상위 창이다. **탐색기 창(Progman, WorkerW)에는 아무것도 넣지 않는다.** 넣었던 창은 탐색기가 다시 그려지거나 멈출 때 바탕화면에 잔상을 남겼고, 24H2부터는 구조가 바뀌어 동작하지도 않았다. 지금은 `win_style::stand_on_desktop`이 창을 Progman 바로 위에 두고, 앞 창이 바뀔 때(이벤트 훅)와 Win+D 뒤에 그 자리를 지킨다. 대신 그 자리의 바탕화면 아이콘은 가려진다. 캘린더는 키보드를 받지 않고(`WS_EX_NOACTIVATE`), 수첩은 글을 써야 하므로 받는다(`stand_on_desktop(hwnd, keys)`). 받아도 앞으로 나오지 않도록 창에 `OhMemoJang.Level` 속성을 달고, winit 사본의 `WM_WINDOWPOSCHANGING`이 순서 바꾸기를 막는다. 지난번에 고정한 창은 시작할 때 첫 그림부터 그 자리에 있고 포커스를 가져가지 않는다.
 - **모니터 목록:** `EnumDisplayMonitors`로 얻는다.
 - **좌표 단위:** 창의 자리는 바탕화면 전체의 물리 픽셀, 창 안은 포인트다.
 
 ## 8. 테스트와 검증
 
-- **단위 테스트(`cargo test`, 670여 개):** 일정·반복·완료, 끌어놓기, 찾아 바꾸기, 저장·복원·잠금, 알람, 클립보드 저장소, 목록, 창 순서, 화면 배치를 다룬다. `cargo test --no-default-features`는 예전 목록 화면을 검사한다.
+- **단위 테스트(`cargo test`, 710여 개):** 일정·반복·완료, 끌어놓기, 찾아 바꾸기, 저장·복원·잠금, 알람, 클립보드 저장소, 목록, 창 순서, 화면 배치를 다룬다. `cargo test --no-default-features`는 예전 목록 화면을 검사한다.
 - **정적 검사:** `cargo clippy --all-targets -- -D warnings`와 `cargo fmt --all --check`. 릴리즈 작업도 같은 검사를 한다.
 - **수동 검증:** 실제 Windows PC에서 확인하고 결과를 `docs/WORKLOG-*.md`에 남긴다. `OHMEMOJANG_SANDBOX=1`과 별도 `APPDATA`·`LOCALAPPDATA`로 시작하면 사용자의 데이터·레지스트리·시작 메뉴·전역 단축키를 건드리지 않는 시험용 복사본이 뜬다.
 - **테스트 시계:** `OMNIMEMOJANG_TEST_NOW="YYYY-MM-DD HH:MM:SS"`로 매일 메모의 시계를 지정할 수 있다.
