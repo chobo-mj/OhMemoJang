@@ -1948,6 +1948,10 @@ fn content_impl(
         .show(ui, |ui| {
             // Filled in once the text is laid out; it lies below the text.
             let marks = ui.painter().add(egui::Shape::Noop);
+            // Selected text shows on a sticker of any color.
+            let soft = ui.visuals().selection.bg_fill;
+            let accent = ui.visuals().selection.stroke.color;
+            ui.visuals_mut().selection.bg_fill = accent.gamma_multiply(0.32);
             let text = &mut doc.tabs[doc.active].body;
             let output = egui::TextEdit::multiline(text)
                 .id(text_id)
@@ -1959,6 +1963,7 @@ fn content_impl(
                 .hint_text("여기에 메모하세요…")
                 .layouter(&mut layouter)
                 .show(ui);
+            ui.visuals_mut().selection.bg_fill = soft;
             if requested_focus {
                 if let Some(range) = output.cursor_range {
                     ui.scroll_to_rect(

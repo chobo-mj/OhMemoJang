@@ -18,13 +18,16 @@ use crate::utils::Lazy;
 
 use windows_sys::Win32::Devices::HumanInterfaceDevice::MOUSE_MOVE_RELATIVE;
 use windows_sys::Win32::Foundation::{
-    GetLastError, FALSE, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_FAILED, WPARAM,
+    GetLastError, BOOL, FALSE, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_FAILED, WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, GetUpdateRect, MonitorFromRect, MonitorFromWindow, RedrawWindow, ScreenToClient,
-    ValidateRect, MONITORINFO, MONITOR_DEFAULTTONULL, RDW_INTERNALPAINT, SC_SCREENSAVE,
+    ValidateRect, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONULL, RDW_INTERNALPAINT, SC_SCREENSAVE,
 };
 use windows_sys::Win32::System::Ole::RevokeDragDrop;
+use windows_sys::Win32::UI::Shell::{
+    SHAppBarMessage, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX, APPBARDATA,
+};
 use windows_sys::Win32::System::Threading::{
     CreateWaitableTimerExW, GetCurrentThreadId, SetWaitableTimer,
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, TIMER_ALL_ACCESS,
@@ -46,7 +49,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
     GetMenu, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW,
     RegisterClassExW, RegisterWindowMessageA, SetCursor, SetWindowPos, TranslateMessage,
-    GetForegroundWindow, GetWindow, IsWindowVisible, KillTimer, SetForegroundWindow, SetTimer,
+    EnumThreadWindows, GetClassLongW, GetForegroundWindow, GetWindow, IsWindowVisible, KillTimer,
+    SetForegroundWindow, SetTimer, GCW_ATOM, GWLP_HWNDPARENT,
     GWL_EXSTYLE, GW_OWNER, HTMAXBUTTON, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
     WM_NCLBUTTONUP, WM_NCMOUSEMOVE, WM_NCPAINT, WM_TIMER,
     CREATESTRUCTW, GIDC_ARRIVAL, GIDC_REMOVAL, GWL_STYLE, GWL_USERDATA, HTCAPTION, HTCLIENT,
@@ -1251,7 +1255,14 @@ unsafe fn public_window_callback_inner(
                 // See https://github.com/MicrosoftEdge/WebView2Feedback/issues/2549
                 let monitor = unsafe { MonitorFromRect(&params.rgrc[0], MONITOR_DEFAULTTONULL) };
                 if let Ok(monitor_info) = monitor::get_monitor_info(monitor) {
-                    params.rgrc[0] = monitor_info.monitorInfo.rcWork;
+                    let (work, all) =
+                        (monitor_info.monitorInfo.rcWork, monitor_info.monitorInfo.rcMonitor);
+                    params.rgrc[0] = work;
+                    if (work.left, work.top, work.right, work.bottom)
+                        == (all.left, all.top, all.right, all.bottom)
+                    {
+                        unsafe { leave_hidden_taskbars(monitor, &mut params.rgrc[0]) };
+                    }
                 }
             } else if window_flags.contains(WindowFlags::MARKER_UNDECORATED_SHADOW) {
                 // Extend the client area to cover the whole non-client area.
@@ -2672,12 +2683,17 @@ unsafe fn public_window_callback_inner(
                 // itself Windows may pick any other window of the program.
                 unsafe {
                     let owner = GetWindow(window, GW_OWNER);
+                    // One that a click does not bring to the front (it stands on the desktop) is
+                    // not brought there now either.
+                    let still = super::get_window_long(owner, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE;
                     if owner != 0
                         && GetForegroundWindow() == window
                         && IsWindowVisible(owner) != 0
+                        && still == 0
                     {
                         SetForegroundWindow(owner);
                     }
+                    release_owned(window, owner);
                 }
                 unsafe { DestroyWindow(window) };
                 result = ProcResult::Value(0);
@@ -2709,6 +2725,59 @@ unsafe fn public_window_callback_inner(
     match result {
         ProcResult::DefWindowProc(wparam) => unsafe { DefWindowProcW(window, msg, wparam, lparam) },
         ProcResult::Value(val) => val,
+    }
+}
+
+/// OhMemoJang: a window over the whole monitor is taken for a full screen program: the mouse no
+/// longer brings out a taskbar that hides itself. Two pixels are left to it, as browsers do.
+unsafe fn leave_hidden_taskbars(monitor: HMONITOR, client: &mut RECT) {
+    let whole = *client;
+    for edge in [ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM] {
+        let mut data: APPBARDATA = unsafe { mem::zeroed() };
+        data.cbSize = mem::size_of::<APPBARDATA>() as u32;
+        data.uEdge = edge;
+        data.rc = whole;
+        let bar = unsafe { SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut data) } as HWND;
+        if bar == 0 || unsafe { MonitorFromWindow(bar, MONITOR_DEFAULTTONULL) } != monitor {
+            continue;
+        }
+        match edge {
+            ABE_LEFT => client.left += 2,
+            ABE_TOP => client.top += 2,
+            ABE_RIGHT => client.right -= 2,
+            _ => client.bottom -= 2,
+        }
+    }
+}
+
+/// OhMemoJang: gives the windows that belong to `window` (a dialog that was opened from it) to
+/// `owner`, which may be none. Windows would destroy them along with it, and the program would have
+/// to make them anew somewhere else.
+unsafe fn release_owned(window: HWND, owner: HWND) {
+    struct Look {
+        window: HWND,
+        class: u32,
+        owned: Vec<HWND>,
+    }
+    unsafe extern "system" fn visit(other: HWND, look: LPARAM) -> BOOL {
+        let look = unsafe { &mut *(look as *mut Look) };
+        unsafe {
+            // Windows of the program only: those of the input method see to themselves.
+            if GetWindow(other, GW_OWNER) == look.window
+                && GetClassLongW(other, GCW_ATOM) == look.class
+            {
+                look.owned.push(other);
+            }
+        }
+        1
+    }
+    let mut look =
+        Look { window, class: unsafe { GetClassLongW(window, GCW_ATOM) }, owned: Vec::new() };
+    unsafe {
+        EnumThreadWindows(GetCurrentThreadId(), Some(visit), &mut look as *mut Look as LPARAM);
+        for other in look.owned {
+            super::set_window_long(other, GWLP_HWNDPARENT, owner);
+        }
     }
 }
 

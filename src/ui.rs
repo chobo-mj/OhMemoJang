@@ -1125,8 +1125,13 @@ pub fn dialog<R>(
     let key = Id::new(("dialog_shown", vid));
     // The size asked for is that of the content.
     let wanted = Vec2::from(size) + Vec2::new(0., DIALOG_BAR);
-    // It belongs to the window it was asked for in and opens over it.
-    let shown = ctx.data(|d| d.get_temp::<DialogShown>(key));
+    // It belongs to the window it was asked for in and opens over it. One
+    // that was not there in the last frame was closed since, by its own
+    // buttons say, and opens anew.
+    let pass = ctx.cumulative_pass_nr_for(ViewportId::ROOT);
+    let shown = ctx
+        .data(|d| d.get_temp::<DialogShown>(key))
+        .filter(|s| pass <= s.pass + 1);
     let first = shown.is_none();
     let shown = shown.unwrap_or_else(|| {
         let host = crate::chrome::host(ctx);
@@ -1142,13 +1147,13 @@ pub fn dialog<R>(
             let at = crate::native_window::fit_position(at, size * screen.scale, screen.work);
             crate::native_window::put(ctx, vid, at, Some(size));
         }
-        let shown = DialogShown {
+        DialogShown {
             size,
             owner: host.map(|h| h.hwnd),
-        };
-        ctx.data_mut(|d| d.insert_temp(key, shown));
-        shown
+            pass,
+        }
     });
+    ctx.data_mut(|d| d.insert_temp(key, DialogShown { pass, ..shown }));
     let cramped = shown.size.y + 1. < wanted.y;
     let on_top = on_top || shown.owner.is_some_and(crate::win_style::on_top);
     let builder = ViewportBuilder::default()
@@ -1283,6 +1288,8 @@ pub fn escape_pressed(ui: &Ui) -> bool {
 struct DialogShown {
     size: Vec2,
     owner: Option<isize>,
+    /// The last frame in which it was there.
+    pass: u64,
 }
 /// Height of the bar with a dialog's name and its close button.
 const DIALOG_BAR: f32 = 48.;
@@ -1645,6 +1652,33 @@ pub fn banner(ui: &mut Ui, width: f32) -> Response {
 mod tests {
     use super::*;
 
+    /// Most dialogs end with a button of their own: the caller then no longer
+    /// calls [`dialog`]. The next time it is a new one, which has to be put
+    /// over the window it is asked for in, and given to it.
+    #[test]
+    fn a_dialog_that_was_away_opens_anew() {
+        let ctx = egui::Context::default();
+        let vid = ViewportId::from_hash_of(("dialog", "asked"));
+        let opened = |shown: bool| {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                let mut open = true;
+                if shown {
+                    dialog(ctx, "asked", "?", [200., 80.], false, &mut open, |ui| {
+                        ui.label("?");
+                    });
+                }
+            });
+            // It asks to be raised once more in the frame after its first.
+            ctx.data(|d| d.get_temp::<bool>(raise_key(vid)).is_some())
+        };
+        assert!(opened(true));
+        for _ in 0..5 {
+            assert!(!opened(true), "it stays the same one");
+        }
+        opened(false);
+        assert!(opened(true), "a new one");
+        assert!(!opened(true));
+    }
     #[test]
     fn light_design_switch_updates_palette_and_accent() {
         let ctx = egui::Context::default();

@@ -20,7 +20,7 @@ use windows_sys::Win32::{
     Graphics::{
         Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK},
         Gdi::{
-            BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC,
+            BitBlt, ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC,
             MonitorFromRect, ReleaseDC, SelectObject, ValidateRect, AC_SRC_ALPHA, AC_SRC_OVER,
             BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC,
             HGDIOBJ, MONITOR_DEFAULTTONEAREST, SRCCOPY,
@@ -65,6 +65,11 @@ pub fn put(window: &Window, place: Place, zoom: f32) {
     let Some(hwnd) = handle(window) else {
         return;
     };
+    if window.is_maximized() {
+        // It would stay maximized in name, and later take back the size it
+        // had before.
+        window.set_maximized(false);
+    }
     let (x, y) = (place.at.x.round() as i32, place.at.y.round() as i32);
     let at = |w: i32, h: i32| RECT {
         left: x,
@@ -170,6 +175,16 @@ impl Bitmap {
     }
 }
 
+impl Bitmap {
+    fn pixels(&mut self) -> &mut [u32] {
+        // SAFETY: the bitmap holds `width * height` pixels and lives as long
+        // as the borrow; GDI is done with it (`GdiFlush` after every use).
+        unsafe {
+            std::slice::from_raw_parts_mut(self.bits, self.width as usize * self.height as usize)
+        }
+    }
+}
+
 impl Drop for Bitmap {
     fn drop(&mut self) {
         // SAFETY: made in `new`, not used after this.
@@ -185,7 +200,37 @@ impl Drop for Bitmap {
 #[derive(Clone, Copy, PartialEq)]
 struct Handed {
     size: [i32; 2],
+    rim: Rim,
     alpha: u8,
+}
+
+/// How far a window reaches beyond what it shows, at the left, top, right and
+/// bottom. Only a maximized one does, by the frame that it does not have.
+type Rim = [i32; 4];
+
+/// The rim of a window that shows `size` pixels.
+fn rim(hwnd: HWND, size: [i32; 2]) -> Rim {
+    let mut at = POINT { x: 0, y: 0 };
+    // SAFETY: plain calls on this thread's window.
+    let is = unsafe {
+        let mut is: RECT = std::mem::zeroed();
+        if ClientToScreen(hwnd, &mut at) == 0 || GetWindowRect(hwnd, &mut is) == 0 {
+            return [0; 4];
+        }
+        is
+    };
+    let rim = [
+        at.x - is.left,
+        at.y - is.top,
+        is.right - at.x - size[0],
+        is.bottom - at.y - size[1],
+    ];
+    // Anything else is a window on its way from one size to another.
+    if rim.iter().all(|v| (0..=100).contains(v)) {
+        rim
+    } else {
+        [0; 4]
+    }
 }
 
 /// A window's picture and the way it gets into the window.
@@ -194,6 +239,10 @@ pub struct Surface {
     layered: bool,
     bitmap: Option<Bitmap>,
     size: [i32; 2],
+    /// Windows takes the picture of a translucent window for all of it, and
+    /// makes the window as large as the picture: it has to have the rim, left
+    /// clear, or a maximized window would lose that much with every picture.
+    rim: Rim,
     /// How opaque a translucent window is as a whole.
     alpha: u8,
     handed: Option<Handed>,
@@ -212,6 +261,7 @@ impl Surface {
             layered,
             bitmap: None,
             size: [0; 2],
+            rim: [0; 4],
             alpha: 255,
             handed: None,
             complained: false,
@@ -232,6 +282,15 @@ impl Surface {
     /// before is gone.
     pub fn resize(&mut self, width: u32, height: u32) -> bool {
         let size = [width.max(1) as i32, height.max(1) as i32];
+        let rim = if self.layered {
+            rim(self.hwnd, size)
+        } else {
+            [0; 4]
+        };
+        let changed = self.size != size || self.rim != rim;
+        self.size = size;
+        self.rim = rim;
+        let size = self.whole();
         let area = |[w, h]: [i32; 2]| i64::from(w) * i64::from(h);
         let keep = self.bitmap.as_ref().is_some_and(|b| {
             let room = [b.width, b.height];
@@ -239,9 +298,12 @@ impl Surface {
                 && room[1] >= size[1]
                 && area(room) <= 4 * area(size) + 256 * 256
         });
-        let changed = self.size != size;
-        self.size = size;
         if keep {
+            if changed && rim != [0; 4] {
+                if let Some(b) = &mut self.bitmap {
+                    b.pixels().fill(0);
+                }
+            }
             return changed;
         }
         // A little more than needed: a window being resized does not need a
@@ -255,16 +317,24 @@ impl Surface {
         true
     }
 
+    /// The size of the picture with its rim.
+    fn whole(&self) -> [i32; 2] {
+        let [left, top, right, bottom] = self.rim;
+        [
+            self.size[0] + left + right,
+            self.size[1] + top + bottom,
+        ]
+    }
+
     /// The pixels to draw into (`None`: Windows gave no memory).
     pub fn canvas(&mut self) -> Option<Canvas<'_>> {
+        let [left, top, ..] = self.rim;
         let b = self.bitmap.as_mut()?;
-        // SAFETY: the bitmap holds `width * height` pixels and lives as long
-        // as the borrow; GDI is done with it (`GdiFlush` after every use).
-        let pixels =
-            unsafe { std::slice::from_raw_parts_mut(b.bits, b.width as usize * b.height as usize) };
+        let stride = b.width as usize;
+        let start = top as usize * stride + left as usize;
         Some(Canvas {
-            pixels,
-            stride: b.width as usize,
+            pixels: b.pixels().get_mut(start..)?,
+            stride,
             width: self.size[0],
             height: self.size[1],
         })
@@ -281,6 +351,7 @@ impl Surface {
             && self.handed
                 != Some(Handed {
                     size: self.size,
+                    rim: self.rim,
                     alpha: to_alpha(opacity),
                 })
     }
@@ -336,21 +407,20 @@ impl Surface {
         };
         let new = Handed {
             size: self.size,
+            rim: self.rim,
             alpha: self.alpha,
         };
         let all = parts
             .iter()
             .fold(PxRect::default(), |all, r| all.union(*r));
         let dirty = RECT {
-            left: all.x0,
-            top: all.y0,
-            right: all.x1,
-            bottom: all.y1,
+            left: all.x0 + self.rim[0],
+            top: all.y0 + self.rim[1],
+            right: all.x1 + self.rim[0],
+            bottom: all.y1 + self.rim[1],
         };
-        let size = SIZE {
-            cx: self.size[0],
-            cy: self.size[1],
-        };
+        let [cx, cy] = self.whole();
+        let size = SIZE { cx, cy };
         let origin = POINT { x: 0, y: 0 };
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,

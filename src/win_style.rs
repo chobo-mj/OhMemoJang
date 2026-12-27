@@ -215,12 +215,28 @@ pub fn set_placement(hwnd: isize, to: Placement) {
             right,
             bottom,
         };
-        p.showCmd = if to.maximized {
-            SW_SHOWMAXIMIZED
-        } else {
-            SW_SHOWNORMAL
-        } as u32;
+        // As an ordinary window first: one that is maximized already stays on
+        // its monitor. Twice, because crossing to a monitor of another scale
+        // changes the size once more (`WM_DPICHANGED`).
+        p.showCmd = SW_SHOWNORMAL as u32;
         SetWindowPlacement(hwnd as _, &p);
+        SetWindowPlacement(hwnd as _, &p);
+        if to.maximized {
+            p.showCmd = SW_SHOWMAXIMIZED as u32;
+            SetWindowPlacement(hwnd as _, &p);
+        }
+    }
+}
+
+/// Whether the window stands on the desktop (see [`stand_on_desktop`]): it is
+/// never brought to the front.
+pub fn stands_on_desktop(hwnd: isize) -> bool {
+    #[cfg(windows)]
+    return desk::stands(hwnd);
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        false
     }
 }
 #[cfg(not(windows))]
@@ -596,6 +612,10 @@ mod desk {
             LOOKS.with(|n| n.set(1));
             look_again(AGAIN[0]);
         }
+    }
+
+    pub fn stands(hwnd: isize) -> bool {
+        STANDING.with(|s| s.borrow().contains(&hwnd))
     }
 
     pub fn leave(hwnd: isize) {

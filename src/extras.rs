@@ -334,6 +334,13 @@ impl App {
             "{} 생성",
             self.data.notes[i].created.format("%Y.%m.%d %H:%M")
         );
+        // In a narrow window it goes to the next line.
+        let small = egui::TextStyle::Small.resolve(ui.style());
+        let created_width = ui
+            .fonts(|f| f.layout_no_wrap(created.clone(), small, Color32::PLACEHOLDER))
+            .size()
+            .x;
+        let mut fits = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.;
             let label = start
@@ -362,9 +369,12 @@ impl App {
             if crate::ui::pill(ui, n.wiki, "위키").clicked() {
                 n.wiki = !n.wiki;
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                crate::ui::hint(ui, &created);
-            });
+            fits = ui.available_width() > created_width + 8.;
+            if fits {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    crate::ui::hint(ui, &created);
+                });
+            }
             if schedule {
                 self.open_schedule(i);
             }
@@ -412,6 +422,9 @@ impl App {
                         p.bound_note = Some((i, self.extra.edit_occurrence));
                         self.extra.picker = Some(p);
                     }
+                }
+                if !fits && ui.available_width() > created_width {
+                    crate::ui::hint(ui, &created);
                 }
             });
         });

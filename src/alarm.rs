@@ -386,6 +386,8 @@ impl App {
         crate::native_window::keep_in_corner(ctx, id, size);
         let builder = egui::ViewportBuilder::default()
             .with_title("OhMemoJang · 알람")
+            // It comes by itself: whoever is typing goes on typing.
+            .with_active(false)
             .with_decorations(false)
             .with_resizable(false)
             .with_taskbar(false)

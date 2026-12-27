@@ -165,7 +165,9 @@ fn show(
     }
     if done || shown.escape {
         close(ctx, id);
-        if shown.focused {
+        let standing =
+            || crate::win_style::hwnd(ctx).is_some_and(crate::win_style::stands_on_desktop);
+        if shown.focused && !standing() {
             // The keyboard goes back to the window it belongs to.
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
