@@ -117,6 +117,10 @@ pub struct Extra {
     /// the same soft-delete approach `deleted_projects` already uses, so
     /// indices into `wiki_tabs` and `Folder::tab` never need reshuffling.
     pub deleted_wiki_tabs: HashSet<usize>,
+    /// The tabs in the user's order; those not named come after them.
+    pub wiki_tab_order: Vec<usize>,
+    /// Tabs the user hid from the bar; their memos are still found.
+    pub hidden_wiki_tabs: HashSet<usize>,
     /// Usage guide version the guide memos were written for.
     pub guide_version: u32,
     /// The wiki tab with the usage guide, whatever it is called now.
@@ -208,6 +212,8 @@ impl Default for Extra {
             size_applied: None,
             wiki_tab_colors: HashMap::new(),
             deleted_wiki_tabs: HashSet::new(),
+            wiki_tab_order: vec![],
+            hidden_wiki_tabs: HashSet::new(),
             guide_version: 0,
             guide_tab: None,
             tutorial: 0,

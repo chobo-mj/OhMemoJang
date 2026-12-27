@@ -17,6 +17,8 @@ pub struct ScheduleEdit {
     /// Which date the month grid edits: 0 start, 1 end.
     field: usize,
     month: NaiveDate,
+    /// The start was last moved by choosing the end, not by hand.
+    start_follows: bool,
     /// 0 none, 1 daily, 2 weekly, 3 every other week, 4 monthly.
     kind: usize,
     days: u8,
@@ -47,6 +49,7 @@ impl ScheduleEdit {
             all_day: n.untimed,
             field: 0,
             month: start.with_day(1).unwrap(),
+            start_follows: false,
             kind: 0,
             days: bit(start.weekday()),
             by_weekday: false,
@@ -71,20 +74,29 @@ impl ScheduleEdit {
         }
         s
     }
-    /// After a time was changed from `was`: on one day the end is not before
-    /// the start. Moving the start takes the end along.
+    /// After a time may have been changed from `was`. Within one day a new
+    /// start puts the end an hour after it, and an end chosen before the start
+    /// puts the start an hour before it.
     fn keep_order(&mut self, was: ((u32, u32), (u32, u32))) {
+        const HOUR: u32 = 60;
         let minutes = |(h, m): (u32, u32)| h * 60 + m;
         let time = |m: u32| (m / 60, m % 60);
         let (start, end) = (minutes(self.start_hm), minutes(self.end_hm));
-        if self.start != self.end || end >= start {
+        let (new_start, new_end) = (self.start_hm != was.0, self.end_hm != was.1);
+        // An hour is chosen first and its minutes after it: those still belong
+        // to the choice that moved the start.
+        let same_choice = self.start_follows && new_end && self.end_hm.0 == was.1 .0;
+        if new_start || new_end {
+            self.start_follows = false;
+        }
+        if self.start != self.end {
             return;
         }
-        if self.start_hm != was.0 {
-            let long = minutes(was.1).saturating_sub(minutes(was.0));
-            self.end_hm = time((start + long).min(24 * 60 - 1));
-        } else {
-            self.end_hm = self.start_hm;
+        if !new_start && new_end && (end < start || same_choice) {
+            self.start_hm = time(end.saturating_sub(HOUR));
+            self.start_follows = true;
+        } else if new_start || end < start {
+            self.end_hm = time((start + HOUR).min(24 * HOUR - 1));
         }
     }
     fn rule(&self) -> Repeat {
@@ -351,30 +363,43 @@ impl App {
 mod tests {
     use super::*;
     #[test]
-    fn a_later_start_takes_the_end_along_and_times_never_swap() {
+    fn start_and_end_of_a_day_keep_an_hour_when_one_passes_the_other() {
         let today = NaiveDate::from_ymd_opt(2026, 11, 11).unwrap();
-        let n = crate::model::Note::new("회의", Some(today), 0);
+        let mut n = crate::model::Note::new("회의", Some(today), 0);
         let mut s = ScheduleEdit::new(&n, 0, today);
+        let set = |s: &mut ScheduleEdit, start: Option<(u32, u32)>, end: Option<(u32, u32)>| {
+            let was = (s.start_hm, s.end_hm);
+            s.start_hm = start.unwrap_or(s.start_hm);
+            s.end_hm = end.unwrap_or(s.end_hm);
+            s.keep_order(was);
+            (s.start_hm, s.end_hm)
+        };
         assert_eq!((s.start_hm, s.end_hm), ((9, 0), (10, 0)));
-        let was = (s.start_hm, s.end_hm);
-        s.start_hm = (14, 0);
-        s.keep_order(was);
-        assert_eq!(s.end_hm, (15, 0));
-        let was = (s.start_hm, s.end_hm);
-        s.start_hm = (23, 30);
-        s.keep_order(was);
-        assert_eq!(s.end_hm, (23, 59));
-        // An end before the start is the start; over several days it is fine.
-        let was = (s.start_hm, s.end_hm);
-        s.end_hm = (8, 0);
-        s.keep_order(was);
-        assert_eq!(s.end_hm, (23, 30));
+        // A later end only makes it longer.
+        assert_eq!(set(&mut s, None, Some((12, 0))), ((9, 0), (12, 0)));
+        // A new start, later or earlier, has its end an hour after it.
+        assert_eq!(set(&mut s, Some((14, 0)), None), ((14, 0), (15, 0)));
+        assert_eq!(set(&mut s, Some((14, 30)), None), ((14, 30), (15, 30)));
+        assert_eq!(set(&mut s, Some((8, 0)), None), ((8, 0), (9, 0)));
+        // An end before the start takes the start to an hour before it, and
+        // the minutes chosen next go with it.
+        assert_eq!(set(&mut s, None, Some((7, 0))), ((6, 0), (7, 0)));
+        assert_eq!(set(&mut s, None, Some((7, 30))), ((6, 30), (7, 30)));
+        // Another hour is a new choice.
+        assert_eq!(set(&mut s, None, Some((11, 30))), ((6, 30), (11, 30)));
+        assert_eq!(set(&mut s, None, Some((11, 0))), ((6, 30), (11, 0)));
+        // A day has its ends.
+        assert_eq!(set(&mut s, Some((23, 30)), None), ((23, 30), (23, 59)));
+        assert_eq!(set(&mut s, None, Some((0, 20))), ((0, 0), (0, 20)));
+        // Over several days the times have nothing to do with each other.
+        set(&mut s, Some((18, 0)), None);
         s.end = today + Duration::days(1);
-        s.end_hm = (8, 0);
-        s.keep_order(was);
-        assert_eq!(s.end_hm, (8, 0));
+        assert_eq!(set(&mut s, None, Some((8, 0))), ((18, 0), (8, 0)));
+        assert_eq!(set(&mut s, Some((20, 0)), None), ((20, 0), (8, 0)));
+        // Back to one day: the start was chosen last, so it stays.
+        s.end = today;
+        assert_eq!(set(&mut s, None, None), ((20, 0), (21, 0)));
         // Near midnight without an end time.
-        let mut n = n;
         n.time = chrono::NaiveTime::from_hms_opt(23, 30, 0).unwrap();
         assert_eq!(ScheduleEdit::new(&n, 0, today).end_hm, (23, 30));
     }

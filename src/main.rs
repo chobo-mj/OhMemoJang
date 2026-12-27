@@ -51,6 +51,7 @@ mod tutorial;
 mod ui;
 mod views;
 mod wake;
+mod wiki_tabs;
 mod win_style;
 use chrono::{Datelike, Local, NaiveDate};
 use eframe::egui::{self, Color32, RichText, Vec2};

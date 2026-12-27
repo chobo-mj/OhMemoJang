@@ -102,6 +102,12 @@ impl Camera {
             if ctx.data_mut(|d| d.remove_temp::<bool>(rest)).is_none() {
                 let title = window.builder.title.unwrap_or_default();
                 film.borrow_mut().develop(ctx, &title, size, out);
+            } else {
+                // Letters seen for the first time come only once.
+                let mut film = film.borrow_mut();
+                film.textures
+                    .update(&out.textures_delta, out.pixels_per_point);
+                film.textures.free(&out.textures_delta);
             }
         });
         let input = self
@@ -126,6 +132,11 @@ impl Camera {
             vec![Event::PointerMoved(at), press(true)],
             vec![press(false)],
         ]
+    }
+
+    /// The titles of the windows there are pictures of.
+    pub fn windows(&self) -> Vec<String> {
+        self.film.borrow().pictures.keys().cloned().collect()
     }
 
     /// Saves the last picture of a window (by its title; "" is the one the

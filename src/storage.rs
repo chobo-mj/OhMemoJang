@@ -55,6 +55,9 @@ pub struct Saved {
     pub deleted_projects: Vec<usize>,
     /// Wiki tabs deleted (soft) so they stay gone after a restart.
     pub deleted_wiki_tabs: Vec<usize>,
+    /// The tabs in the user's order, and those hidden from the bar.
+    pub wiki_tab_order: Vec<usize>,
+    pub hidden_wiki_tabs: Vec<usize>,
     /// Version of the usage guide the memos in the guide tab were written for.
     pub guide_version: u32,
     /// The wiki tab with the guide, whatever it is called.
@@ -1278,6 +1281,8 @@ impl App {
             hidden_projects: sorted(self.extra.hidden_projects.iter().copied()),
             deleted_projects: sorted(self.extra.deleted_projects.iter().copied()),
             deleted_wiki_tabs: sorted(self.extra.deleted_wiki_tabs.iter().copied()),
+            wiki_tab_order: self.extra.wiki_tab_order.clone(),
+            hidden_wiki_tabs: sorted(self.extra.hidden_wiki_tabs.iter().copied()),
             guide_version: self.extra.guide_version,
             guide_tab: self.extra.guide_tab,
             wiki_tab_colors: self
@@ -1475,6 +1480,9 @@ impl App {
             });
         self.extra.deleted_projects = s.deleted_projects.iter().copied().collect();
         self.extra.deleted_wiki_tabs = s.deleted_wiki_tabs.iter().copied().collect();
+        self.extra.wiki_tab_order = s.wiki_tab_order.clone();
+        self.extra.hidden_wiki_tabs = s.hidden_wiki_tabs.iter().copied().collect();
+        self.extra.wiki_tab = self.first_wiki_tab();
         self.extra.guide_version = s.guide_version;
         // before 3.0 it was found by its name.
         let named = || {
@@ -2301,6 +2309,8 @@ impl App {
         self.extra.folders.clear();
         self.extra.folder_open.clear();
         self.extra.wiki_tabs = vec!["위키 1".into()];
+        self.extra.wiki_tab_order.clear();
+        self.extra.hidden_wiki_tabs.clear();
         self.extra.wiki_tab = 0;
         self.catalog = Default::default();
         self.desktop.deleted_at.clear();
@@ -2950,6 +2960,8 @@ mod tests {
             .push(Block::Picture(pic));
         a.data.notes[0].body.push(crate::composer::placeholder(0));
         a.extra.wiki_tabs.push("사용법".into());
+        a.extra.wiki_tab_order = vec![1, 0];
+        a.extra.hidden_wiki_tabs.insert(1);
         a.desktop.passwords.insert(3, hash_password("1234"));
         a.data.notes[3].locked = true;
         a.light_theme = 2;
@@ -2965,6 +2977,9 @@ mod tests {
         assert_eq!(b.data.notes[1].duration, 3);
         assert_eq!(b.data.notes[2].reminder, a.data.notes[2].reminder);
         assert_eq!(b.extra.wiki_tabs, a.extra.wiki_tabs);
+        assert_eq!(b.extra.wiki_tab_order, [1, 0]);
+        assert_eq!(b.extra.hidden_wiki_tabs, a.extra.hidden_wiki_tabs);
+        assert_eq!(b.extra.wiki_tab, 0, "the first tab of the bar");
         assert_eq!(b.light_theme, 2);
         assert!(b.data.notes[3].locked);
         assert!(check_password(&b.desktop.passwords[&3], "1234"));
