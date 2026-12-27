@@ -809,18 +809,6 @@ impl App {
                 self.extra.folder_selected = None;
             }
         });
-        ui.horizontal(|ui| {
-            if ui
-                .add(egui::Button::new(RichText::new("+  새 폴더").strong()))
-                .clicked()
-            {
-                self.create_wiki_folder(self.extra.folder_selected);
-            }
-            crate::ui::hint(
-                ui,
-                "미분류 메모를 위 트리로 끌어 분류 · 트리에서 우클릭: 새 노트",
-            );
-        });
     }
     /// ① The current tab's folders and filed memos.
     fn wiki_tree(&mut self, ui: &mut egui::Ui) {
@@ -863,6 +851,23 @@ impl App {
                             .unwrap_or("위키"),
                         None,
                     );
+                    // New things land in the folder that is chosen.
+                    let place = (self.extra.folder_selected).filter(|&f| {
+                        self.extra
+                            .folders
+                            .get(f)
+                            .is_some_and(|folder| folder.tab == tab)
+                    });
+                    use crate::icons::{small_icon, Icon};
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(8.);
+                        if small_icon(ui, Icon::FolderPlus, "새 폴더").clicked() {
+                            new_folder = Some(place);
+                        }
+                        if small_icon(ui, Icon::StickyPlus, "새 위키 노트").clicked() {
+                            new_note = Some(place);
+                        }
+                    });
                 });
                 crate::ui::divider(ui);
                 let roots: Vec<_> = (0..self.extra.folders.len())
@@ -936,7 +941,7 @@ impl App {
         ui.add_space(8.);
         ui.horizontal(|ui| {
             ui.add_space(8.);
-            ui.label(RichText::new("미분류 위키").size(12.).color(tone.muted));
+            ui.label(RichText::new("미분류").size(12.).color(tone.muted));
             ui.label(
                 RichText::new(ids.len().to_string())
                     .size(12.)
@@ -950,7 +955,10 @@ impl App {
             .show(ui, |ui| {
                 if ids.is_empty() {
                     ui.add_space(10.);
-                    crate::ui::hint(ui, "  메모의 ‘위키’ 표시를 켜면 여기에 모입니다");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_space(8.);
+                        crate::ui::hint(ui, "메모에서 ‘위키’를 켜면 여기에 모여요");
+                    });
                 }
                 for i in ids {
                     crate::lists::lazy_row(ui, ("wiki_row", i), 28., false, |ui| {
@@ -1058,9 +1066,6 @@ impl App {
             } else {
                 tone.muted
             }));
-            if focused {
-                crate::ui::hint(ui, "· 고른 메모가 여기에 열립니다");
-            }
             if let Some(i) = self.extra.wiki_panes[k] {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if crate::icons::small_icon(ui, crate::icons::Icon::Close, "영역 닫기")
@@ -1337,12 +1342,8 @@ impl App {
                 ));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("댓글 모두 숨기기").clicked() {
-                    self.extra.journal_all = false;
-                    self.extra.journal_open.clear();
-                }
-                if ui.button("댓글 모두 펼치기").clicked() {
-                    self.extra.journal_all = true;
+                if crate::ui::pill(ui, self.extra.journal_all, "댓글도 보기").clicked() {
+                    self.extra.journal_all = !self.extra.journal_all;
                     self.extra.journal_open.clear();
                 }
             });

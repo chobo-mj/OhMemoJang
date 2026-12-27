@@ -1869,48 +1869,6 @@ impl App {
     pub fn journal(&mut self, ui: &mut egui::Ui) {
         self.journal_v2(ui);
     }
-    pub fn collections(&mut self, ui: &mut egui::Ui) {
-        match self.page {
-            7 => {
-                ui.heading("표 모아보기");
-                egui::Grid::new("table").striped(true).show(ui, |ui| {
-                    for row in [
-                        ["작업", "상태", "일정"],
-                        ["화면 설계", "진행 중", "오늘"],
-                        ["프로토타입 검토", "할 일", "내일"],
-                    ] {
-                        for c in row {
-                            ui.label(c);
-                        }
-                        ui.end_row();
-                    }
-                });
-            }
-            8 => {
-                ui.heading("이미지 모아보기");
-                ui.horizontal_wrapped(|ui| {
-                    for (c, t) in [PALETTE[0], PALETTE[1], PALETTE[2]]
-                        .iter()
-                        .zip(["영감", "기록", "생각"])
-                    {
-                        egui::Frame::NONE.fill(*c).inner_margin(35.).show(ui, |ui| {
-                            ui.set_min_size(Vec2::new(150., 100.));
-                            ui.label(RichText::new(t).color(Color32::WHITE));
-                        });
-                    }
-                });
-            }
-            _ => {
-                ui.heading("링크 · 즐겨찾기");
-                for t in ["프로젝트 참고 자료", "사내 업무 포털", "디자인 아이디어"]
-                {
-                    if ui.button(format!("↗ {t}")).clicked() {
-                        self.toast = "링크 실행은 후속 기능입니다".into();
-                    }
-                }
-            }
-        }
-    }
 }
 impl App {
     pub fn board(&mut self, ui: &mut egui::Ui) {

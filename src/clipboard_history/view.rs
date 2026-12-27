@@ -144,7 +144,9 @@ impl ClipboardHistory {
     }
 
     fn header(&mut self, ui: &mut egui::Ui, now: f64) {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let row = Vec2::new(ui.available_width(), 32.);
+        let from_right = egui::Layout::right_to_left(egui::Align::Center);
+        ui.allocate_ui_with_layout(row, from_right, |ui| {
             let gear =
                 crate::icons::toggle_icon(ui, Icon::Settings, "설정·지우기", self.settings_open);
             if gear.clicked() {
@@ -160,6 +162,7 @@ impl ClipboardHistory {
                     "기록 검색",
                     200.,
                 );
+                ui.add_space(4.);
                 if r.changed() {
                     self.search_edited = now;
                 }
@@ -378,7 +381,13 @@ impl ClipboardHistory {
         crate::settings::group(ui, "", |ui| {
             ui.label(RichText::new(text).strong());
             ui::hint(ui, "되돌릴 수 없어요. 지금 클립보드에 있는 것은 그대로예요");
-            let (yes, no) = ui::dialog_buttons(ui, yes, "취소");
+            ui.add_space(4.);
+            let (yes, no) = ui
+                .horizontal(|ui| {
+                    let yes = ui::primary(ui, yes).clicked();
+                    (yes, ui.button("취소").clicked())
+                })
+                .inner;
             if yes {
                 match c {
                     Confirm::All => {

@@ -539,17 +539,14 @@ impl App {
         &mut self,
         ui: &mut egui::Ui,
         target: usize,
-        name: &str,
+        side: &str,
         date: Option<NaiveDate>,
     ) {
-        if ui
-            .button(format!(
-                "{} {}",
-                name,
-                date.map(|d| d.to_string()).unwrap_or("선택".into())
-            ))
-            .clicked()
-        {
+        let text = match date {
+            Some(d) => format!("{}{side}", d.format("%Y.%m.%d")),
+            None => format!("언제{side}…"),
+        };
+        if ui.button(text).clicked() {
             self.extra.picker = Some(Picker::new(
                 target,
                 date.unwrap_or(Local::now().date_naive()),
@@ -1182,9 +1179,9 @@ impl App {
             &mut self.extra.utilities_tab,
             &[
                 ("업무일지", Icon::Book),
-                ("표 모아보기", Icon::Grid),
-                ("이미지 모아보기", Icon::Palette),
-                ("링크 · 즐겨찾기", Icon::Star),
+                ("표", Icon::Grid),
+                ("그림", Icon::Palette),
+                ("즐겨찾기", Icon::Star),
                 ("휴지통", Icon::Trash),
             ],
         );

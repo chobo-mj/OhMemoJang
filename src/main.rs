@@ -140,6 +140,8 @@ struct App {
     start_notice_at: Option<f64>,
     /// The tray icon; while it is there, closing the main window hides it.
     tray: tray::Tray,
+    /// How the main window was opened, while it is open.
+    main_shown: Option<MainShown>,
     /// The main window is shown (hidden in the tray otherwise).
     main_open: bool,
     /// Its close button was pressed.
@@ -342,6 +344,7 @@ impl App {
             main_open: true,
             main_close: false,
             tray_notice: None,
+            main_shown: None,
             lists: lists::Cache::default(),
             tidied: f64::MIN,
             textures_checked: 0.,
@@ -811,16 +814,53 @@ impl App {
     fn main_window(&mut self, root: &egui::Context) {
         if !self.main_open {
             self.studio.main_focused = false;
+            self.main_shown = None;
             return;
         }
+        // Decided once: what changes here later is carried out on the window.
+        let shown = *self.main_shown.get_or_insert_with(|| {
+            let screen = native_window::work_screen(root);
+            // Not larger than the screen it opens on.
+            let room = screen.as_ref().map(|s| s.work.size() / s.scale);
+            let fit = |w: f32, h: f32| room.map_or(egui::vec2(w, h), |r| r.min(egui::vec2(w, h)));
+            // The first time it fills the screen, and is a little smaller in
+            // the middle of it once it no longer does.
+            let first = screen.map(|s| {
+                let size = (egui::vec2(1440., 900.) * s.scale).min(s.work.size() * 0.86);
+                let r = egui::Rect::from_center_size(s.work.center(), size);
+                win_style::Placement {
+                    normal: [r.min.x, r.min.y, r.max.x, r.max.y].map(|v| v.round() as i32),
+                    maximized: true,
+                }
+            });
+            MainShown {
+                size: fit(1440., 900.),
+                min: fit(980., 640.),
+                place: self.prefs.main_place.or(first),
+                placed: false,
+            }
+        });
         let builder = egui::ViewportBuilder::default()
             .with_title("OhMemoJang")
-            .with_inner_size([1440., 900.])
-            .with_min_inner_size([980., 640.])
+            .with_inner_size(shown.size)
+            .with_min_inner_size(shown.min)
             .with_decorations(false)
-            .with_maximized(true)
+            .with_maximized(shown.place.is_none_or(|p| p.maximized))
             .with_icon(app_icon::window());
         root.show_viewport_immediate(main_viewport(), builder, |ctx, _| {
+            if let Some(hwnd) = crate::win_style::hwnd(ctx) {
+                if !shown.placed {
+                    if let Some(place) = shown.place {
+                        crate::win_style::set_placement(hwnd, place);
+                    }
+                    if let Some(s) = &mut self.main_shown {
+                        s.placed = true;
+                    }
+                } else if !system::left_button_down() {
+                    let now = crate::win_style::placement(hwnd);
+                    self.prefs.main_place = now.or(self.prefs.main_place);
+                }
+            }
             crate::win_style::shape(ctx, 1.);
             crate::win_style::resize_edges(ctx, 6.);
             chrome::note_host(ctx);
@@ -1112,7 +1152,7 @@ impl App {
                                 1 => self.wiki(ui),
                                 0 | 2 | 3 => self.agenda(ui, self.page),
                                 6 => self.utilities(ui),
-                                _ => self.collections(ui),
+                                _ => {}
                             }
                         });
                 }
@@ -1657,6 +1697,16 @@ impl App {
         }
     }
 }
+/// The main window as it was opened.
+#[derive(Clone, Copy)]
+struct MainShown {
+    size: Vec2,
+    min: Vec2,
+    /// Where it was the last time, and whether it was put there again.
+    place: Option<win_style::Placement>,
+    placed: bool,
+}
+
 /// Navigation pages: (page index, label, icon) in display order. Page 3 is
 /// the other half of 할 일: what is due after today.
 pub const PAGES: [(usize, &str, icons::Icon); 7] = [
@@ -1819,9 +1869,9 @@ mod workspace_layout_tests {
                 false,
                 &["목록", "관계 보드", "프로젝트 구조", "미리보기"],
             ),
-            (1, false, &["+  새 폴더", "영역 1", "영역 2"]),
+            (1, false, &["영역 1", "영역 2"]),
             (5, false, &["오늘", "작성일", "화", "+ 이 날짜에 스티커"]),
-            (6, false, &["업무일지", "표 모아보기", "휴지통", "날짜별"]),
+            (6, false, &["업무일지", "즐겨찾기", "휴지통", "날짜별"]),
             (0, true, &["일반", "백업", "Windows 시작 시 자동 실행"]),
         ];
         for width in [980., 1440.] {

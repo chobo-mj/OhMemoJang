@@ -974,12 +974,12 @@ mod standing_tests {
         // Not standing: everything works.
         assert!(all.iter().all(|&f| app.stand_feature_on(f)));
         app.cal.standing = Some(Standing { hwnd: 0 });
-        // Off by default: nothing.
-        assert!(!app.prefs.stand_input);
-        assert!(all.iter().all(|&f| !app.stand_feature_on(f)));
-        // Turned on: each option is enabled by default and can be left out.
-        app.prefs.stand_input = true;
+        // On by default, and each option can be left out.
         assert!(all.iter().all(|&f| app.stand_feature_on(f)));
+        // Turned off: only something to look at.
+        app.prefs.stand_input = false;
+        assert!(all.iter().all(|&f| !app.stand_feature_on(f)));
+        app.prefs.stand_input = true;
         app.prefs.stand_drop = false;
         assert!(!app.stand_feature_on(StandFeature::Drop));
         assert!(app.stand_feature_on(StandFeature::Band));

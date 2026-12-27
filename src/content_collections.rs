@@ -65,13 +65,11 @@ fn content_action_buttons(ui: &mut egui::Ui, image: bool, count: usize) -> Optio
 struct GallerySources {
     tables: Vec<Source>,
     images: Vec<Source>,
-    image_bytes: usize,
 }
 
 struct GalleryListing {
     revision: u64,
     total: usize,
-    image_bytes: usize,
     sources: Vec<Source>,
     keys: Vec<ContentKey>,
 }
@@ -98,13 +96,8 @@ impl App {
                     }
                     match item {
                         Block::Table(_) => sources.tables.push((i, t, b)),
-                        Block::Picture(picture) => {
+                        Block::Picture(_) => {
                             sources.images.push((i, t, b));
-                            let bytes = picture
-                                .width
-                                .saturating_mul(picture.height)
-                                .saturating_mul(4);
-                            sources.image_bytes = sources.image_bytes.saturating_add(bytes);
                         }
                     }
                 }
@@ -180,7 +173,6 @@ impl App {
         let listing = Arc::new(GalleryListing {
             revision: listing_revision,
             total: rows.len(),
-            image_bytes: sources.image_bytes,
             sources: filtered,
             keys,
         });
@@ -497,34 +489,28 @@ impl App {
             );
             return;
         }
-        ui.label(format!(
-            "{}개 · 편집 이미지 {:.2} MB · 메모리 기준",
-            listing.total,
-            listing.image_bytes as f64 / 1024. / 1024.
-        ));
         let mut batch = false;
         ui.horizontal_wrapped(|ui| {
-            self.date_filter_button(ui, 6, "시작 날짜", self.extra.media_from);
-            self.date_filter_button(ui, 7, "끝 날짜", self.extra.media_to);
-            if ui.button("필터 해제").clicked() {
+            // By the day the memo was written.
+            self.date_filter_button(ui, 6, "부터", self.extra.media_from);
+            self.date_filter_button(ui, 7, "까지", self.extra.media_to);
+            if (self.extra.media_from.is_some() || self.extra.media_to.is_some())
+                && ui.button("기간 풀기").clicked()
+            {
                 self.extra.media_from = None;
                 self.extra.media_to = None;
             }
-            batch =
-                !self.content_selection.active && ui.button("표시한 이미지 일괄 저장").clicked();
+            batch = !self.content_selection.active
+                && ui
+                    .button("모두 저장…")
+                    .on_hover_text("보이는 그림을 고른 폴더에 PNG로 저장해요")
+                    .clicked();
         });
         let listing = self.content_listing(ui.ctx(), true);
         let sources = &listing.sources;
         let keys = &listing.keys;
         let mut action = self.content_controls(ui, &listing, true);
-        ui.label(
-            RichText::new(format!(
-                "{}개 표시 · 날짜 기준은 원본 메모 생성일입니다",
-                keys.len()
-            ))
-            .small()
-            .color(MUTED),
-        );
+        crate::ui::hint(ui, format!("{}개", keys.len()));
         ui.add_space(10.);
         let columns = ((ui.available_width() + 12.) / 245.).floor().clamp(1., 4.) as usize;
         let card_width =

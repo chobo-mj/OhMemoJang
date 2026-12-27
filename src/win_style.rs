@@ -146,6 +146,86 @@ pub fn rect_of(_: isize) -> Option<egui::Rect> {
     None
 }
 
+/// Where a window is when it is neither maximized nor minimized, and whether
+/// it is maximized: what Windows wants kept for the next start.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    pub normal: [i32; 4],
+    pub maximized: bool,
+}
+impl Placement {
+    pub fn to_text(self) -> String {
+        let [l, t, r, b] = self.normal;
+        format!("{l},{t},{r},{b},{}", u8::from(self.maximized))
+    }
+    pub fn from_text(text: &str) -> Option<Self> {
+        let n: Vec<i32> = text
+            .split(',')
+            .map_while(|v| v.trim().parse().ok())
+            .collect();
+        let [l, t, r, b, max] = n[..] else {
+            return None;
+        };
+        (r - l > 100 && b - t > 100).then_some(Self {
+            normal: [l, t, r, b],
+            maximized: max != 0,
+        })
+    }
+}
+#[cfg(windows)]
+pub fn placement(hwnd: isize) -> Option<Placement> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowPlacement, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, WINDOWPLACEMENT,
+        WPF_RESTORETOMAXIMIZED,
+    };
+    // SAFETY: a plain structure for Windows to fill in.
+    let p = unsafe {
+        let mut p: WINDOWPLACEMENT = std::mem::zeroed();
+        p.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+        (GetWindowPlacement(hwnd as _, &mut p) != 0).then_some(p)?
+    };
+    let show = p.showCmd as i32;
+    let r = p.rcNormalPosition;
+    Some(Placement {
+        normal: [r.left, r.top, r.right, r.bottom],
+        maximized: show == SW_SHOWMAXIMIZED
+            || show == SW_SHOWMINIMIZED && p.flags & WPF_RESTORETOMAXIMIZED != 0,
+    })
+}
+#[cfg(not(windows))]
+pub fn placement(_: isize) -> Option<Placement> {
+    None
+}
+/// Puts a window where it was. Windows moves it to a monitor that is there
+/// when its own is gone.
+#[cfg(windows)]
+pub fn set_placement(hwnd: isize, to: Placement) {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPlacement, SW_SHOWMAXIMIZED, SW_SHOWNORMAL, WINDOWPLACEMENT,
+    };
+    let [left, top, right, bottom] = to.normal;
+    // SAFETY: the structure is filled in completely.
+    unsafe {
+        let mut p: WINDOWPLACEMENT = std::mem::zeroed();
+        p.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+        p.rcNormalPosition = RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        p.showCmd = if to.maximized {
+            SW_SHOWMAXIMIZED
+        } else {
+            SW_SHOWNORMAL
+        } as u32;
+        SetWindowPlacement(hwnd as _, &p);
+    }
+}
+#[cfg(not(windows))]
+pub fn set_placement(_: isize, _: Placement) {}
+
 /// The native foreground window can change before egui sees both focus events.
 pub fn is_foreground(ctx: &egui::Context) -> Option<bool> {
     #[cfg(windows)]
