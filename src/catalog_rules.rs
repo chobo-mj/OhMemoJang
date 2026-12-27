@@ -100,11 +100,11 @@ impl RuleProblem {
     pub(super) fn message(&self) -> String {
         match self {
             Self::Query(p) => p.message().to_string(),
-            Self::Field(_) => "규칙에는 쓸 수 없는 조건입니다".into(),
+            Self::Field(_) => "규칙에는 쓸 수 없는 조건이에요".into(),
             Self::NoTarget => "분류할 곳(일반 폴더나 프로젝트)을 하나 이상 고르세요".into(),
-            Self::Folder => "대상 일반 폴더가 없거나 숨겨졌습니다 — 규칙을 고쳐야 합니다".into(),
+            Self::Folder => "대상 일반 폴더가 없거나 숨겨졌어요 — 규칙을 고쳐야 해요".into(),
             Self::Project => {
-                "대상 프로젝트(또는 그 폴더)가 없거나 숨겨졌습니다 — 규칙을 고쳐야 합니다".into()
+                "대상 프로젝트(또는 그 폴더)가 없거나 숨겨졌어요 — 규칙을 고쳐야 해요".into()
             }
         }
     }
@@ -416,7 +416,7 @@ impl App {
                     })
             });
         if stale {
-            self.toast = "메모나 규칙이 바뀌어 추천을 다시 계산했습니다. 다시 확인하세요".into();
+            self.toast = "메모나 규칙이 바뀌어 추천을 다시 계산했어요. 다시 확인하세요".into();
             return false;
         }
         let changes: Vec<Classify> = chosen
@@ -582,7 +582,7 @@ impl App {
         let tab = self.revamp_tab();
         if !self.catalog.m5.rules.iter().any(|r| r.enabled) {
             self.catalog.revamp.rules.manager = true;
-            self.toast = "분류 규칙이 아직 없습니다. 규칙을 만든 뒤 추천을 받을 수 있습니다".into();
+            self.toast = "분류 규칙이 아직 없어요. 규칙을 만든 뒤 추천을 받을 수 있어요".into();
             return;
         }
         // Only a filter or a search narrows it, not the group that is open.
@@ -600,7 +600,7 @@ impl App {
     fn revamp_save_rule(&mut self, editor: &RuleEditor) -> bool {
         let rule = editor.rule();
         if rule.name.is_empty() || !self.revamp_rule_problems(&rule).is_empty() {
-            self.toast = "규칙을 저장하지 못했습니다: 조건과 분류할 곳을 확인하세요".into();
+            self.toast = "규칙을 저장하지 못했어요: 조건과 분류할 곳을 확인하세요".into();
             return false;
         }
         let saved = match editor.id {
@@ -608,10 +608,10 @@ impl App {
             None => self.catalog.m5.add_rule(rule).is_some(),
         };
         if saved {
-            self.toast = "규칙을 저장했습니다 · 추천 아이콘을 눌러야 분류가 제안됩니다".into();
+            self.toast = "규칙을 저장했어요 · 추천 아이콘을 눌러야 분류가 제안돼요".into();
             self.saving.request();
         } else {
-            self.toast = format!("분류 규칙은 {RULE_LIMIT}개까지 만들 수 있습니다");
+            self.toast = format!("분류 규칙은 {RULE_LIMIT}개까지 만들 수 있어요");
         }
         saved
     }
@@ -697,14 +697,14 @@ impl App {
                 }
                 ui::hint(
                 ui,
-                "규칙은 만들어 두기만 합니다. 미분류 메모의 추천 아이콘을 눌러야 제안되고, 확인한 것만 분류됩니다",
+                "규칙은 만들어 두기만 해요. 미분류 메모의 추천 아이콘을 눌러야 제안되고, 확인한 것만 분류돼요",
             );
                 ui.add_space(4.);
                 egui::ScrollArea::vertical()
                     .max_height(280.)
                     .show(ui, |ui| {
                         if lines.is_empty() {
-                            ui::hint(ui, "아직 규칙이 없습니다");
+                            ui::hint(ui, "아직 규칙이 없어요");
                         }
                         for (k, (_, name, enabled, line, ok)) in lines.iter().enumerate() {
                             ui.push_id(("rule", k), |ui| {
@@ -712,7 +712,7 @@ impl App {
                                     let mut on = *enabled;
                                     if ui
                                         .add_enabled(!read_only, egui::Checkbox::new(&mut on, ""))
-                                        .on_hover_text("켜진 규칙만 추천에 씁니다")
+                                        .on_hover_text("켜진 규칙만 추천에 써요")
                                         .changed()
                                     {
                                         act = Some((k, 0));
@@ -777,7 +777,7 @@ impl App {
                 3 | 4 => store.move_rule(id, code == 3),
                 _ => {
                     store.remove_rule(id);
-                    self.toast = "규칙을 지웠습니다 · 메모는 그대로입니다".into();
+                    self.toast = "규칙을 지웠어요 · 메모는 그대로예요".into();
                 }
             }
             self.saving.request();
@@ -847,7 +847,7 @@ impl App {
                     }
                 });
                 ui.separator();
-                ui.label(RichText::new("분류할 곳 — 비어 있는 쪽만 채웁니다").strong());
+                ui.label(RichText::new("분류할 곳 — 비어 있는 쪽만 채워요").strong());
                 ui.horizontal(|ui| {
                     ui.label("일반 폴더");
                     let text = editor
@@ -1012,7 +1012,7 @@ impl App {
                     .max_height(320.)
                     .show(ui, |ui| {
                         if preview.rows.is_empty() {
-                            ui::hint(ui, "규칙에 맞는 미분류 메모가 없습니다");
+                            ui::hint(ui, "규칙에 맞는 미분류 메모가 없어요");
                         }
                         for (k, row) in preview.rows.iter_mut().enumerate() {
                             // Thousands of rows are possible: only those in
@@ -1118,7 +1118,7 @@ impl App {
                                 icons::icon_button(
                                     ui,
                                     Icon::Check,
-                                    "적용 — 고른 메모만 분류합니다 (한 번에 되돌릴 수 있음)",
+                                    "적용 — 고른 메모만 분류해요 (한 번에 되돌릴 수 있음)",
                                 )
                             })
                             .inner
@@ -1126,7 +1126,7 @@ impl App {
                         {
                             done = Some(true);
                         }
-                        if icons::icon_button(ui, Icon::Close, "취소 — 아무것도 바꾸지 않습니다")
+                        if icons::icon_button(ui, Icon::Close, "취소 — 아무것도 바꾸지 않아요")
                             .clicked()
                         {
                             done = Some(false);
@@ -1199,7 +1199,7 @@ impl App {
         icons::small_icon(
             &mut child,
             Icon::CircleCheck,
-            "분류 추천 — 규칙에 맞는 미분류 메모의 분류를 제안합니다 (적용 전에는 바뀌지 않음)",
+            "분류 추천 — 규칙에 맞는 미분류 메모의 분류를 제안해요 (적용 전에는 바뀌지 않음)",
         )
         .clicked()
     }

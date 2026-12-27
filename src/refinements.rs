@@ -211,13 +211,13 @@ impl App {
                         });
                     });
                     ui.add_space(14.);
-                    let one = format!("{} 하루만 {verb}합니다", d.format("%-m월 %-d일"));
+                    let one = format!("{} 하루만 {verb}해요", d.format("%-m월 %-d일"));
                     if scope_card(ui, crate::icons::Icon::Today, "이 날짜만", &one, false).clicked()
                     {
                         choice = Some(false);
                     }
                     ui.add_space(8.);
-                    let all = format!("{span} 모두 {verb}합니다");
+                    let all = format!("{span} 모두 {verb}해요");
                     if scope_card(ui, crate::icons::Icon::Calendar, "전체 일정", &all, true)
                         .clicked()
                     {
@@ -415,7 +415,7 @@ impl App {
             }
             other => other,
         };
-        self.toast = "폴더를 삭제했습니다 · 안의 메모는 상위로 옮겼습니다".into();
+        self.toast = "폴더를 삭제했어요 · 안의 메모는 상위로 옮겼어요".into();
     }
     /// Delete a wiki folder with its subfolders and every memo in them; the
     /// memos go to the recycle bin.
@@ -449,7 +449,7 @@ impl App {
             self.delete_wiki_folder(g);
         }
         self.say_undoable(
-            format!("‘{name}’ 폴더를 지우고 메모 {count}개를 휴지통으로 옮겼습니다"),
+            format!("‘{name}’ 폴더를 지우고 메모 {count}개를 휴지통으로 옮겼어요"),
             crate::message::Undo::Folders(Box::new(was)),
         );
     }
@@ -464,7 +464,7 @@ impl App {
                 *pane = None;
             }
         }
-        self.toast = "위키에서 해제했습니다".into();
+        self.toast = "위키에서 해제했어요".into();
     }
     /// My wiki: tabs on top; on the left the tab's folder tree (①) over the
     /// unfiled wiki memos (②); on the right two areas that show memos side
@@ -638,7 +638,7 @@ impl App {
                 ui.add_space(4.);
                 ui::hint(
                     ui,
-                    "탭 안의 메모는 모두 휴지통으로 이동합니다. 휴지통에서 ‘탭이름/’ 으로 복구할 수 있습니다.",
+                    "탭 안의 메모는 모두 휴지통으로 이동해요. 휴지통에서 ‘탭이름/’ 으로 복구할 수 있어요.",
                 );
                 (confirmed, cancel) = ui::dialog_buttons(ui, "삭제", "취소");
             },
@@ -777,7 +777,7 @@ impl App {
                     ui.add_enabled_ui(remaining > 1, |ui| {
                         if ui
                             .button(RichText::new("삭제").color(crate::ui::accent(ui)))
-                            .on_disabled_hover_text("마지막 위키 탭은 삭제할 수 없습니다")
+                            .on_disabled_hover_text("마지막 위키 탭은 삭제할 수 없어요")
                             .clicked()
                         {
                             self.extra.delete_wiki_tab = Some(t);
@@ -1181,7 +1181,7 @@ impl App {
                                 ui,
                                 crate::icons::Icon::Book,
                                 "메모를 고르세요",
-                                "왼쪽 트리나 미분류 목록에서 메모를 누르면 여기에 열립니다",
+                                "왼쪽 트리나 미분류 목록에서 메모를 누르면 여기에 열려요",
                             );
                         }
                     });
@@ -1392,8 +1392,8 @@ impl App {
                 crate::ui::empty_state(
                     ui,
                     crate::icons::Icon::Today,
-                    "이 기간에 완료한 메모가 없습니다",
-                    "메모를 완료하면 완료 시각과 함께 여기에 기록됩니다",
+                    "이 기간에 완료한 메모가 없어요",
+                    "메모를 완료하면 완료 시각과 함께 여기에 기록돼요",
                 );
             });
         }

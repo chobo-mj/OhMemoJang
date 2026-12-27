@@ -288,7 +288,7 @@ impl App {
             ui.vertical_centered(|ui| {
                 ui.add_space(36.);
                 ui.heading("잠긴 메모");
-                ui.label("제목만 표시합니다.");
+                ui.label("제목만 표시해요.");
                 if ui.button("잠금 해제").clicked() {
                     self.ask_unlock(i, false);
                 }
@@ -424,14 +424,14 @@ impl App {
         self.assign_project(i, Some(p));
         let remove = 1 + end + rest[end..].chars().next().unwrap().len_utf8();
         self.data.notes[i].body.replace_range(..remove, "");
-        self.toast = format!("#{name} 프로젝트에 추가했습니다");
+        self.toast = format!("#{name} 프로젝트에 추가했어요");
     }
     /// Ask, then move the pictures nothing uses out of the images folder.
     pub fn shelve_unused_images(&mut self, dir: &std::path::Path) {
         self.autosave(0., true);
         if !self.saving.error.is_empty() || self.saving_dir().as_deref() != Some(dir) {
             self.desktop.last_action =
-                "저장 상태를 확인할 수 없어 이미지를 정리하지 않았습니다".into();
+                "저장 상태를 확인할 수 없어 이미지를 정리하지 않았어요".into();
             return;
         }
         // Every backup is searched: that may take a while.
@@ -511,24 +511,24 @@ impl App {
     /// is told apart from success (M4.5 R11).
     pub fn restore_backup_file(&mut self, dir: &std::path::Path, file: &std::path::Path) -> String {
         let Some(from) = file.parent() else {
-            return "복원하지 못했습니다: 백업 파일의 위치를 알 수 없습니다".into();
+            return "복원하지 못했어요: 백업 파일의 위치를 알 수 없어요".into();
         };
         let saved = match crate::storage::read_file(file) {
             Ok(saved) => saved,
-            Err(e) => return format!("복원하지 못했습니다: {e}"),
+            Err(e) => return format!("복원하지 못했어요: {e}"),
         };
         self.autosave(0., true);
         if !self.saving.error.is_empty() {
             return format!(
-                "지금 데이터를 저장하지 못해 복원하지 않았습니다: {}",
+                "지금 데이터를 저장하지 못해 복원하지 않았어요: {}",
                 self.saving.error
             );
         }
         if self.saving_dir().as_deref() != Some(dir) {
-            return "현재 데이터 위치와 백업할 위치가 달라 복원하지 않았습니다".into();
+            return "현재 데이터 위치와 백업할 위치가 달라 복원하지 않았어요".into();
         }
         if let Err(e) = crate::storage::backup(dir) {
-            return format!("지금 데이터를 백업하지 못해 복원하지 않았습니다: {e}");
+            return format!("지금 데이터를 백업하지 못해 복원하지 않았어요: {e}");
         }
         // Backups from older versions carry their own pictures.
         let copied = crate::storage::copy_images(
@@ -543,12 +543,12 @@ impl App {
         self.autosave(0., true);
         if self.saving.error.is_empty() {
             match copied {
-                Ok(()) => format!("복원했습니다: {}", file.display()),
-                Err(e) => format!("복원했습니다. 그림 일부는 가져오지 못했습니다: {e}"),
+                Ok(()) => format!("복원했어요: {}", file.display()),
+                Err(e) => format!("복원했어요. 그림 일부는 가져오지 못했어요: {e}"),
             }
         } else {
             format!(
-                "복원했지만 저장하지 못했습니다: {} — 앱을 닫기 전에 데이터 위치를 확인하세요",
+                "복원했지만 저장하지 못했어요: {} — 앱을 닫기 전에 데이터 위치를 확인하세요",
                 self.saving.error
             )
         }
@@ -684,7 +684,7 @@ impl App {
             open = std::mem::replace(&mut w.open, false);
         }
         self.say_undoable(
-            "휴지통으로 옮겼습니다".into(),
+            "휴지통으로 옮겼어요".into(),
             crate::message::Undo::Trash(vec![(i, open)]),
         );
     }
@@ -1164,9 +1164,9 @@ impl App {
                     crate::ui::hint(
                         ui,
                         if request.kind == PurgeKind::Empty {
-                            "접힌 그룹과 삭제된 본문 탭까지 모두 삭제됩니다. 삭제한 항목은 복원할 수 없습니다."
+                            "접힌 그룹과 삭제된 본문 탭까지 모두 삭제돼요. 삭제한 항목은 복원할 수 없어요."
                         } else {
-                            "선택한 항목의 본문과 첨부가 삭제됩니다. 삭제한 항목은 복원할 수 없습니다."
+                            "선택한 항목의 본문과 첨부가 삭제돼요. 삭제한 항목은 복원할 수 없어요."
                         },
                     );
                     let (ok, cancel) = crate::ui::dialog_buttons(ui, "영구삭제", "취소");
@@ -1236,7 +1236,7 @@ impl App {
             let pending = self.data_path_pending();
             if ui
                 .add_enabled(pending, egui::Button::new("적용"))
-                .on_hover_text("입력한 폴더를 데이터 위치로 씁니다 (Enter)")
+                .on_hover_text("입력한 폴더를 데이터 위치로 써요 (Enter)")
                 .clicked()
             {
                 apply = true;
@@ -1590,11 +1590,11 @@ mod tests {
     #[test]
     fn first_real_line_becomes_title_without_consuming_project_directive() {
         let mut title = String::new();
-        let body = "#프로젝트 \n\n첫 제목\n본문입니다".to_owned();
+        let body = "#프로젝트 \n\n첫 제목\n본문이에요".to_owned();
         infer_title(&mut title, &body);
         assert_eq!(title, "첫 제목");
         assert_eq!(
-            body, "#프로젝트 \n\n첫 제목\n본문입니다",
+            body, "#프로젝트 \n\n첫 제목\n본문이에요",
             "the line stays in the body"
         );
         infer_title(&mut title, &body);

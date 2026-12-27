@@ -163,7 +163,7 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
         // SAFETY: plain registry calls on a key this function opens and closes.
         unsafe {
             if RegOpenKeyExW(HKEY_CURRENT_USER, key.as_ptr(), 0, KEY_SET_VALUE, &mut h) != 0 {
-                return Err("시작 프로그램 설정을 열지 못했습니다".into());
+                return Err("시작 프로그램 설정을 열지 못했어요".into());
             }
             // The entry the program had under its old name must not start it twice.
             RegDeleteValueW(h, old_name.as_ptr());
@@ -189,7 +189,7 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
             };
             RegCloseKey(h);
             if result != 0 {
-                return Err(format!("시작 프로그램 설정을 바꾸지 못했습니다 ({result})"));
+                return Err(format!("시작 프로그램 설정을 바꾸지 못했어요 ({result})"));
             }
         }
         Ok(())

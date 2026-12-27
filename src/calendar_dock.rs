@@ -239,7 +239,7 @@ impl Dock {
     }
     /// The calendar comes back the way it was at the last quit.
     pub fn read_place(&mut self, s: &crate::storage::SettingsRec) {
-        // Before 2.8 places were saved in points of the monitor they were on;
+        // before 3.0 places were saved in points of the monitor they were on;
         // taken for the main monitor's.
         let main = crate::studio::edge::main_scale();
         let old = |v: f32| v * main;

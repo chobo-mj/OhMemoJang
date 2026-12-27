@@ -1581,7 +1581,7 @@ fn content_impl(
     {
         doc.status = doc
             .redo()
-            .unwrap_or_else(|| "다시 실행할 내용이 없습니다".into());
+            .unwrap_or_else(|| "다시 실행할 내용이 없어요".into());
     }
     if !doc.ime
         && !cell_editing
@@ -1590,7 +1590,7 @@ fn content_impl(
     {
         doc.status = doc
             .undo()
-            .unwrap_or_else(|| "되돌릴 내용이 없습니다".to_owned());
+            .unwrap_or_else(|| "되돌릴 내용이 없어요".to_owned());
     }
     let text_id = id.with(("text", doc.active));
     if std::mem::take(&mut doc.undo_focus) {
@@ -2108,7 +2108,7 @@ fn content_impl(
             }
             if ui.button("링크 주소 복사").clicked() {
                 ui.ctx().copy_text(url);
-                doc.status = "링크 주소를 복사했습니다".into();
+                doc.status = "링크 주소를 복사했어요".into();
                 ui.close_menu();
             }
             ui.separator();
@@ -3618,7 +3618,7 @@ fn show_links(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
             if r.clicked() {
                 if ui.input(|i| i.modifiers.ctrl) {
                     ui.ctx().copy_text(url.clone());
-                    doc.status = "링크 주소를 복사했습니다".into();
+                    doc.status = "링크 주소를 복사했어요".into();
                 } else {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(url.clone()));
                 }
@@ -4121,14 +4121,14 @@ fn paint_pictures(
                                     });
                                 // Said either way: nothing else shows it.
                                 doc.status = match copied {
-                                    Ok(()) => "이미지를 복사했습니다".into(),
-                                    Err(e) => format!("이미지를 복사하지 못했습니다: {e}"),
+                                    Ok(()) => "이미지를 복사했어요".into(),
+                                    Err(e) => format!("이미지를 복사하지 못했어요: {e}"),
                                 };
                                 close = true;
                             }
                             if ui
                                 .button("삭제")
-                                .on_hover_text("Ctrl+Z로 되돌릴 수 있습니다")
+                                .on_hover_text("Ctrl+Z로 되돌릴 수 있어요")
                                 .clicked()
                             {
                                 delete = true;
@@ -4722,7 +4722,7 @@ fn copy_range(t: &Table, rng: crate::table_edit::Rng, status: &mut String) {
     {
         *status = format!("복사 실패: {e}");
     } else {
-        *status = "표 셀을 복사했습니다 (Excel 형식)".into();
+        *status = "표 셀을 복사했어요 (Excel 형식)".into();
     }
 }
 /// What a paste puts into a table: the clipboard's `<table>` markup when
@@ -5393,7 +5393,7 @@ fn table_widget(
                             );
                             s.anchor = (area.0, area.1);
                             s.head = te::owner_of(t, area.2, area.3);
-                            *cx.status = "표에 붙여넣었습니다".into();
+                            *cx.status = "표에 붙여넣었어요".into();
                         } else if text.starts_with('"') {
                             // A single Excel cell arrives quoted.
                             let g = te::parse_tsv(&text);
@@ -5604,7 +5604,7 @@ fn table_widget(
                     changed = true;
                     label = "표에 붙여넣기";
                 } else {
-                    *cx.status = "붙여넣을 표 데이터가 없습니다".into();
+                    *cx.status = "붙여넣을 표 데이터가 없어요".into();
                 }
             }
             TAct::RowAbove => {
@@ -5650,7 +5650,7 @@ fn table_widget(
                     changed = true;
                     label = "행 삭제";
                 } else {
-                    *cx.status = "마지막 행은 삭제할 수 없습니다 (표 삭제를 사용하세요)".into();
+                    *cx.status = "마지막 행은 삭제할 수 없어요 (표 삭제를 사용하세요)".into();
                 }
             }
             TAct::DelCols => {
@@ -5660,7 +5660,7 @@ fn table_widget(
                     changed = true;
                     label = "열 삭제";
                 } else {
-                    *cx.status = "마지막 열은 삭제할 수 없습니다 (표 삭제를 사용하세요)".into();
+                    *cx.status = "마지막 열은 삭제할 수 없어요 (표 삭제를 사용하세요)".into();
                 }
             }
             TAct::Merge => {
@@ -5743,7 +5743,7 @@ fn picture_from_file(path: &Path, scale: f32, fit: bool) -> Result<Picture, Stri
     reader.limits(limits);
     let img = reader
         .decode()
-        .map_err(|_| "PNG/JPEG 이미지를 읽을 수 없습니다")?
+        .map_err(|_| "PNG/JPEG 이미지를 읽을 수 없어요")?
         .to_rgba8();
     Ok(Picture {
         instance: new_block_instance(),
@@ -5767,7 +5767,7 @@ fn picture_from_clipboard(scale: f32, fit: bool) -> Result<Picture, String> {
     let mut clipboard = crate::clipboard_copy::Clipboard::new().map_err(|e| e.to_string())?;
     let image = clipboard
         .get_image()
-        .map_err(|_| "클립보드에 이미지가 없습니다".to_string())?;
+        .map_err(|_| "클립보드에 이미지가 없어요".to_string())?;
     if image.width > 8192 || image.height > 8192 || image.bytes.len() > 256 * 1024 * 1024 {
         return Err("8192×8192 이하 이미지를 사용하세요".into());
     }
@@ -6323,9 +6323,9 @@ mod tests {
     #[test]
     fn the_font_preview_shows_the_selected_line_or_a_sample() {
         let mut d = Document::default();
-        d.tabs[0].body = "첫 줄입니다\n둘째 줄".into();
+        d.tabs[0].body = "첫 줄여요\n둘째 줄".into();
         d.selection = 2..9;
-        assert_eq!(d.font_choice().sample(&d), "줄입니다");
+        assert_eq!(d.font_choice().sample(&d), "줄여요");
         d.selection = 1..1;
         assert_eq!(d.font_choice().sample(&d), "가나다라 AaBbCc 123");
     }
@@ -6585,7 +6585,7 @@ mod tests {
     }
     #[test]
     fn non_table_html_falls_back_to_none() {
-        assert!(Table::from_html("<p>표가 아닙니다</p>").is_none());
+        assert!(Table::from_html("<p>표가 아니에요</p>").is_none());
     }
     #[test]
     fn enter_continues_the_level_and_an_empty_item_goes_up_a_level() {
@@ -6933,17 +6933,14 @@ mod tests {
                 });
             });
         };
-        doc.status = "되돌릴 내용이 없습니다".into();
+        doc.status = "되돌릴 내용이 없어요".into();
         frame(&mut doc, 1.);
         frame(&mut doc, 1. + STATUS_SECS - 0.5);
-        assert_eq!(
-            doc.status, "되돌릴 내용이 없습니다",
-            "still within its time"
-        );
+        assert_eq!(doc.status, "되돌릴 내용이 없어요", "still within its time");
         // A new message starts its own time.
-        doc.status = "이미지를 복사했습니다".into();
+        doc.status = "이미지를 복사했어요".into();
         frame(&mut doc, 1. + STATUS_SECS + 0.5);
-        assert_eq!(doc.status, "이미지를 복사했습니다");
+        assert_eq!(doc.status, "이미지를 복사했어요");
         frame(&mut doc, 2. + 2. * STATUS_SECS);
         assert!(doc.status.is_empty(), "gone after its time");
     }
@@ -7182,7 +7179,7 @@ mod tests {
             });
             let mut doc = Document {
                 toolbar_visible: active,
-                status: "이미지 처리 안내가 긴 한 줄로 표시됩니다".into(),
+                status: "이미지 처리 안내가 긴 한 줄로 표시돼요".into(),
                 ..Default::default()
             };
             let mut legacy = "원본 본문\n".repeat(30);
@@ -8925,7 +8922,7 @@ mod layout_tests {
     }
     fn long_memo(spans: usize) -> (String, Vec<Span>) {
         let text =
-            "긴 메모의 한 줄입니다. plain text and 한글 https://example.com/page\n".repeat(400);
+            "긴 메모의 한 줄여요. plain text and 한글 https://example.com/page\n".repeat(400);
         let chars = text.chars().count();
         let mut rng = Rng(11);
         let spans = (0..spans)

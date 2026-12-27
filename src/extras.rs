@@ -558,7 +558,7 @@ impl App {
 impl App {
     pub fn comments(&mut self, ui: &mut egui::Ui, i: usize, channel: usize) {
         if self.data.notes[i].locked {
-            ui.label("잠긴 메모의 댓글은 표시하지 않습니다.");
+            ui.label("잠긴 메모의 댓글은 표시하지 않아요.");
             return;
         }
         let scope = if channel == 1 {
@@ -777,7 +777,7 @@ impl App {
         }
         self.drag = None;
         self.extra.scene_initialized = false;
-        self.toast = "메모 카드를 격자로 정렬했습니다 · 관계는 유지됩니다".into();
+        self.toast = "메모 카드를 격자로 정렬했어요 · 관계는 유지돼요".into();
     }
 
     pub fn board_project_matches(&self, id: usize) -> bool {
@@ -799,10 +799,7 @@ impl App {
             &mut open,
             |ui| {
                 ui.label(RichText::new("프로젝트").strong().size(15.));
-                crate::ui::hint(
-                    ui,
-                    "메모 본문 첫 줄에 #이름 + 스페이스로도 만들 수 있습니다",
-                );
+                crate::ui::hint(ui, "메모 본문 첫 줄에 #이름 + 스페이스로도 만들 수 있어요");
                 ui.add_space(8.);
                 ui.horizontal(|ui| {
                     let r = ui.add(
@@ -871,7 +868,7 @@ impl App {
                                         } else {
                                             "숨기기"
                                         })
-                                        .on_hover_text("숨기면 관련 메모도 함께 숨겨집니다")
+                                        .on_hover_text("숨기면 관련 메모도 함께 숨겨져요")
                                         .clicked()
                                     {
                                         if hidden {
@@ -916,7 +913,7 @@ impl App {
                     let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     let merge = self.project_with_name(p, name.trim()).is_some();
                     if merge {
-                        crate::ui::hint(ui, "기존 프로젝트에 연결된 메모를 합칩니다");
+                        crate::ui::hint(ui, "기존 프로젝트에 연결된 메모를 합쳐요");
                     }
                     let (ok, cancel) = crate::ui::dialog_buttons(
                         ui,
@@ -945,7 +942,7 @@ impl App {
                 &mut open,
                 |ui| {
                     ui.label(
-                        RichText::new(format!("‘{}’ 프로젝트를 삭제합니다", self.data.projects[p]))
+                        RichText::new(format!("‘{}’ 프로젝트를 삭제해요", self.data.projects[p]))
                             .strong()
                             .size(15.),
                     );
@@ -1015,10 +1012,10 @@ impl App {
             if self.board_project_filter == Some(source) {
                 self.board_project_filter = filter;
             }
-            self.toast = format!("‘{name}’ 프로젝트에 메모를 합쳤습니다");
+            self.toast = format!("‘{name}’ 프로젝트에 메모를 합쳤어요");
         } else {
             self.data.projects[source] = name.to_owned();
-            self.toast = format!("프로젝트 이름을 ‘{name}’(으)로 바꿨습니다");
+            self.toast = format!("프로젝트 이름을 ‘{name}’(으)로 바꿨어요");
         }
     }
 
@@ -1049,7 +1046,7 @@ impl App {
             self.editor = false;
             self.sticky = false;
         }
-        self.toast = "프로젝트 삭제 범위를 반영했습니다".into();
+        self.toast = "프로젝트 삭제 범위를 반영했어요".into();
     }
     fn search_window(&mut self, ctx: &egui::Context) {
         let mut open = self.extra.search_options;
@@ -1064,7 +1061,7 @@ impl App {
                 ui.label(RichText::new("상세 검색").strong().size(15.));
                 crate::ui::hint(
                     ui,
-                    "제목과 본문을 함께 검색합니다 · 선택한 조건을 모두 만족해야 합니다",
+                    "제목과 본문을 함께 검색해요 · 선택한 조건을 모두 만족해야 해요",
                 );
                 ui.add_space(8.);
                 ui.add(
@@ -1144,7 +1141,7 @@ impl App {
                             .zip(self.extra.scheduled_to)
                             .is_some_and(|(a, b)| a > b));
                 if invalid {
-                    ui.colored_label(crate::ui::accent(ui), "시작 날짜가 끝 날짜보다 늦습니다");
+                    ui.colored_label(crate::ui::accent(ui), "시작 날짜가 끝 날짜보다 늦어요");
                 }
                 ui.add_space(8.);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

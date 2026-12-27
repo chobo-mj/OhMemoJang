@@ -14,7 +14,7 @@ use crate::icons::{self, Icon};
 pub(crate) const SETTINGS_TAB: usize = crate::settings::LISTS;
 
 const READ_ONLY: &str =
-    "이 버전이 읽을 수 없는 보기 설정이 저장되어 있어 색과 글꼴을 바꿀 수 없습니다. 저장된 설정은 그대로 보존됩니다.";
+    "이 버전이 읽을 수 없는 보기 설정이 저장되어 있어 색과 글꼴을 바꿀 수 없어요. 저장된 설정은 그대로 보존돼요.";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ColorChoice {
@@ -115,9 +115,9 @@ impl StyleDialog {
         ui::hint(
             ui,
             if self.project {
-                "프로젝트 목록 표시에 쓰이고, 보기 설정에 따라 이 프로젝트에서 새로 만드는 메모의 기본 색이 됩니다. 기존 메모 색은 바뀌지 않습니다."
+                "프로젝트 목록 표시에 쓰이고, 보기 설정에 따라 이 프로젝트에서 새로 만드는 메모의 기본 색이 돼요. 기존 메모 색은 바뀌지 않아요."
             } else {
-                "폴더 목록 표시에만 쓰입니다. 메모 색·프로젝트 색·위키 색은 바뀌지 않습니다."
+                "폴더 목록 표시에만 쓰여요. 메모 색·프로젝트 색·위키 색은 바뀌지 않아요."
             },
         );
         ui.add_space(8.);
@@ -145,8 +145,8 @@ impl StyleDialog {
             ui::hint(
                 ui,
                 match view.inherited {
-                    Some(c) => format!("상위 폴더 색 {}을 따릅니다", style::hex(c)),
-                    None => "색이 지정된 상위 폴더가 없어 테마 기본으로 표시합니다".into(),
+                    Some(c) => format!("상위 폴더 색 {}을 따라요", style::hex(c)),
+                    None => "색이 지정된 상위 폴더가 없어 테마 기본으로 표시해요".into(),
                 },
             );
         }
@@ -169,7 +169,7 @@ impl StyleDialog {
             if !self.hex_ok() {
                 ui.colored_label(
                     ui.visuals().error_fg_color,
-                    "#RRGGBB 형식의 6자리만 저장됩니다",
+                    "#RRGGBB 형식의 6자리만 저장돼요",
                 );
             }
         });
@@ -199,7 +199,7 @@ impl StyleDialog {
             ui::hint(
                 ui,
                 format!(
-                    "행 높이 {}pt에서는 {max}pt까지 잘리지 않습니다 · 더 크게 하려면 보기 설정에서 행 높이를 높이세요",
+                    "행 높이 {}pt에서는 {max}pt까지 잘리지 않아요 · 더 크게 하려면 보기 설정에서 행 높이를 높이세요",
                     view.look.row
                 ),
             );
@@ -249,7 +249,7 @@ impl StyleDialog {
             if icons::icon_button(
                 ui,
                 Icon::Restore2,
-                "기본값 복원 — 이 그룹의 개별 색과 글꼴 설정을 지웁니다 (적용해야 저장)",
+                "기본값 복원 — 이 그룹의 개별 색과 글꼴 설정을 지워요 (적용해야 저장)",
             )
             .clicked()
             {
@@ -264,14 +264,14 @@ impl StyleDialog {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let apply = ui
                     .add_enabled_ui(hex_ok, |ui| {
-                        icons::icon_button(ui, Icon::Check, "적용 — 이 색과 글꼴 설정을 저장합니다")
+                        icons::icon_button(ui, Icon::Check, "적용 — 이 색과 글꼴 설정을 저장해요")
                     })
                     .inner
                     .on_disabled_hover_text("적용 — HEX 값을 #RRGGBB 형식으로 고치세요");
                 if apply.clicked() {
                     command = Some(StyleCommand::Apply);
                 }
-                if icons::icon_button(ui, Icon::Close, "취소 — 바꾸지 않고 닫습니다").clicked()
+                if icons::icon_button(ui, Icon::Close, "취소 — 바꾸지 않고 닫아요").clicked()
                 {
                     command = Some(StyleCommand::Cancel);
                 }
@@ -407,7 +407,7 @@ impl App {
         }
         if dialog.project {
             if !self.catalog_valid_project(Some(dialog.id)) {
-                self.toast = "프로젝트가 바뀌어 색상 및 스타일을 적용하지 않았습니다".into();
+                self.toast = "프로젝트가 바뀌어 색상 및 스타일을 적용하지 않았어요".into();
                 return false;
             }
             let mut own = dialog.draft.clone();
@@ -424,7 +424,7 @@ impl App {
                 .get(dialog.id)
                 .is_some_and(|f| !f.deleted)
             {
-                self.toast = "폴더가 삭제되어 색상 및 스타일을 적용하지 않았습니다".into();
+                self.toast = "폴더가 삭제되어 색상 및 스타일을 적용하지 않았어요".into();
                 return false;
             }
             self.catalog
@@ -569,7 +569,7 @@ impl App {
         self.catalog.revamp.settings_view = tab;
         ui::hint(
             ui,
-            "목록의 그룹·메모 행에만 쓰입니다. 메모 본문, 스티커와 다른 화면의 글꼴은 바뀌지 않습니다.",
+            "목록의 그룹·메모 행에만 쓰여요. 메모 본문, 스티커와 다른 화면의 글꼴은 바뀌지 않아요.",
         );
         let read_only = self.catalog.view_read_only();
         if read_only {
@@ -584,7 +584,7 @@ impl App {
             if icons::icon_button(
                 ui,
                 Icon::Restore2,
-                "기본값 복원 — 이 보기의 글꼴·밀도·색 표시를 처음 값으로 되돌립니다",
+                "기본값 복원 — 이 보기의 글꼴·밀도·색 표시를 처음 값으로 되돌려요",
             )
             .clicked()
             {
@@ -612,14 +612,14 @@ fn color_apply_ui(ui: &mut egui::Ui, selected: usize, plan: &ColorPlan) -> Optio
     let changing = plan.changes.len();
     ui.label(
         RichText::new(format!(
-            "선택한 메모 {selected}개 중 {changing}개의 메모 색을 각 프로젝트 색으로 바꿉니다."
+            "선택한 메모 {selected}개 중 {changing}개의 메모 색을 각 프로젝트 색으로 바꿔요."
         ))
         .strong(),
     );
     ui::hint(
         ui,
         format!(
-            "이미 같은 색 {}개와, 색이 없는 프로젝트·미분류 메모 {}개는 그대로 둡니다. 실행 취소(Ctrl+Z)로 되돌릴 수 있습니다.",
+            "이미 같은 색 {}개와, 색이 없는 프로젝트·미분류 메모 {}개는 그대로 둬요. 실행 취소(Ctrl+Z)로 되돌릴 수 있어요.",
             plan.same, plan.without
         ),
     );
@@ -631,15 +631,15 @@ fn color_apply_ui(ui: &mut egui::Ui, selected: usize, plan: &ColorPlan) -> Optio
                 icons::icon_button(
                     ui,
                     Icon::Check,
-                    &format!("적용 — 메모 {changing}개의 색을 바꿉니다"),
+                    &format!("적용 — 메모 {changing}개의 색을 바꿔요"),
                 )
             })
             .inner
-            .on_disabled_hover_text("적용 — 바꿀 메모가 없습니다");
+            .on_disabled_hover_text("적용 — 바꿀 메모가 없어요");
         if apply.clicked() {
             command = Some(StyleCommand::Apply);
         }
-        if icons::icon_button(ui, Icon::Close, "취소 — 메모 색을 바꾸지 않고 닫습니다").clicked()
+        if icons::icon_button(ui, Icon::Close, "취소 — 메모 색을 바꾸지 않고 닫아요").clicked()
         {
             command = Some(StyleCommand::Cancel);
         }
@@ -759,7 +759,7 @@ fn view_editor(
             {
                 ui::hint(
                     ui,
-                    format!("‘{name}’ 글꼴이 설치되어 있지 않아 기본 글꼴로 표시합니다"),
+                    format!("‘{name}’ 글꼴이 설치되어 있지 않아 기본 글꼴로 표시해요"),
                 );
             }
         }
@@ -814,37 +814,32 @@ fn view_editor(
         text_color_row(ui, "메모 글자", "view_memo_text", &mut view.memo_text);
         ui::hint(
             ui,
-            "글자 색은 배경과의 대비가 부족하면 읽을 수 있게 보정해 표시합니다.",
+            "글자 색은 배경과의 대비가 부족하면 읽을 수 있게 보정해 표시해요.",
         );
     });
     ui.add_space(8.);
     crate::settings::group(ui, "표시 항목", |ui| {
-        ui::toggle_row(
-            ui,
-            &mut view.counts,
-            "개수",
-            "그룹 옆에 메모 수를 표시합니다",
-        );
+        ui::toggle_row(ui, &mut view.counts, "개수", "그룹 옆에 메모 수를 표시해요");
         if project {
             ui::toggle_row(
                 ui,
                 &mut view.progress,
                 "진행률",
-                "프로젝트 옆에 완료/전체를 표시합니다",
+                "프로젝트 옆에 완료/전체를 표시해요",
             );
         }
         ui::toggle_row(
             ui,
             &mut view.dividers,
             "구분선",
-            "최상위 그룹 사이에 선을 긋습니다",
+            "최상위 그룹 사이에 선을 그어요",
         );
         if project {
             ui::toggle_row(
                 ui,
                 &mut view.project_color_new_memos,
                 "새 메모에 프로젝트 색",
-                "색이 지정된 프로젝트에서 ‘새 메모’로 만든 메모가 그 색을 가집니다. 기존 메모는 바뀌지 않습니다",
+                "색이 지정된 프로젝트에서 ‘새 메모’로 만든 메모가 그 색을 가져요. 기존 메모는 바뀌지 않아요",
             );
         }
     });
@@ -885,7 +880,7 @@ fn preview(ui: &mut egui::Ui, look: &Look, project: bool) {
             (0, "업무", Some(PALETTE[7]), "4"),
             (
                 1,
-                "아주 긴 폴더 이름은 개수 앞에서 줄임표로 끝납니다",
+                "아주 긴 폴더 이름은 개수 앞에서 줄임표로 끝나요",
                 None,
                 "12",
             ),
@@ -915,7 +910,7 @@ fn preview(ui: &mut egui::Ui, look: &Look, project: bool) {
     }
     for (k, title) in [
         "회의 메모",
-        "긴 메모 제목도 행을 넘지 않고 끝을 줄여 표시합니다",
+        "긴 메모 제목도 행을 넘지 않고 끝을 줄여 표시해요",
     ]
     .into_iter()
     .enumerate()
@@ -1286,7 +1281,7 @@ pub(super) mod tests {
 
     #[test]
     fn v05_long_titles_scales_and_missing_fonts_stay_inside_their_rows() {
-        let korean = "아주 긴 한국어 폴더 이름은 행 끝을 넘기지 않고 개수 앞에서 줄임표로 끝나야 합니다 정말로 깁니다";
+        let korean = "아주 긴 한국어 폴더 이름은 행 끝을 넘기지 않고 개수 앞에서 줄임표로 끝나야 해요 정말로 길어요";
         let english =
             "A remarkably long English folder title that must end in an ellipsis before the count";
         for ppp in [1.0, 1.25, 1.5, 2.0] {

@@ -283,7 +283,7 @@ impl App {
                         Rect::from_min_size(egui::pos2(x, rect.center().y - 14.), Vec2::splat(28.));
                     edit = ui
                         .put(r, |ui: &mut egui::Ui| {
-                            icons::icon_button(ui, icons::Icon::Edit, "편집창 열기")
+                            icons::icon_button(ui, icons::Icon::Edit, "크게 열기")
                         })
                         .clicked();
                     x -= 30.;
@@ -322,7 +322,7 @@ impl App {
                 }
             }
             crate::float::context_menu(&row, 180., |ui| {
-                if ui.button("편집창 열기").clicked() {
+                if ui.button("크게 열기").clicked() {
                     self.open_editor_on(i, occurrence);
                     ui.close_menu();
                 }
@@ -511,7 +511,7 @@ impl App {
             ui::empty_state(
                 ui,
                 icons::Icon::Notes,
-                "표시할 메모가 없습니다",
+                "표시할 메모가 없어요",
                 "필터를 바꾸거나 새 메모를 추가해 보세요",
             );
         }
@@ -1186,7 +1186,7 @@ impl App {
         let ids = (*ids).clone();
         if ids.is_empty() {
             ui.add_space(10.);
-            ui::hint(ui, "이 날짜에 표시할 메모가 없습니다");
+            ui::hint(ui, "이 날짜에 표시할 메모가 없어요");
         }
         // Under 작성일 and 알람 the day is not one of the memo's schedule.
         let day = (self.desktop.calendar_basis == 1).then_some(self.day);
@@ -1720,7 +1720,7 @@ impl App {
         }
         self.band_menu(&response, i, occurrence);
     }
-    /// '일정 제외': the memo stays (with its content and alarm), only its
+    /// "일정에서 빼기": the memo stays (with its content and alarm), only its
     /// schedule goes, so it leaves the calendar's schedule view.
     pub(crate) fn unschedule(&mut self, i: usize) {
         let was = crate::message::Schedule::of(&self.data.notes[i]);
@@ -1730,7 +1730,7 @@ impl App {
             w.occurrence = None;
         }
         self.say_undoable(
-            "메모는 두고 일정만 뺐습니다".into(),
+            "메모는 두고 일정만 뺐어요".into(),
             crate::message::Undo::Schedule(i, Box::new(was)),
         );
     }
@@ -1741,13 +1741,13 @@ impl App {
                 self.open_sticker(i, occurrence);
                 ui.close_menu();
             }
-            if ui.button("편집창 열기").clicked() {
+            if ui.button("크게 열기").clicked() {
                 self.open_editor_on(i, occurrence);
                 ui.close_menu();
             }
             // Only a memo with a schedule (not one shown by its creation
             // or alarm date) has one to take out.
-            if self.data.notes[i].date.is_some() && ui.button("일정 제외").clicked() {
+            if self.data.notes[i].date.is_some() && ui.button("일정에서 빼기").clicked() {
                 self.unschedule(i);
                 ui.close_menu();
             }
@@ -2052,14 +2052,14 @@ impl App {
                             self.picked.len() >= 2,
                             egui::Button::new("선택한 상위 아래로 연결"),
                         )
-                        .on_hover_text("처음 선택한 메모 아래로 나머지를 묶습니다")
+                        .on_hover_text("처음 선택한 메모 아래로 나머지를 묶어요")
                         .clicked()
                         && self.picked.len() >= 2
                     {
                         let p = self.picked[0];
                         for c in self.picked[1..].iter().copied() {
                             if !self.data.reparent(c, p) {
-                                self.toast = "자기 자신 또는 순환 관계는 만들 수 없습니다".into();
+                                self.toast = "자기 자신 또는 순환 관계는 만들 수 없어요".into();
                             }
                         }
                     }
@@ -2122,9 +2122,17 @@ impl App {
                     let tone = ui::t(ui);
                     paper.rect_filled(canvas, 4., Color32::WHITE);
                     for line in 1..=(canvas.height() / 32.) as usize {
-                        paper.hline(canvas.x_range(), canvas.top() + (line * 32) as f32, Stroke::new(1_f32, tone.field));
+                        paper.hline(
+                            canvas.x_range(),
+                            canvas.top() + (line * 32) as f32,
+                            Stroke::new(1_f32, tone.field),
+                        );
                     }
-                    paper.vline(canvas.left() + 28., canvas.y_range(), Stroke::new(1_f32, tone.pressed));
+                    paper.vline(
+                        canvas.left() + 28.,
+                        canvas.y_range(),
+                        Stroke::new(1_f32, tone.pressed),
+                    );
                 }
                 let ids: Vec<_> = (0..self.data.notes.len())
                     .filter(|&i| {
@@ -2147,7 +2155,9 @@ impl App {
                     shown[i] = true;
                 }
                 for &(a, b) in &self.data.links {
-                    if shown.get(a).copied().unwrap_or(false) && shown.get(b).copied().unwrap_or(false) {
+                    if shown.get(a).copied().unwrap_or(false)
+                        && shown.get(b).copied().unwrap_or(false)
+                    {
                         edge(
                             ui.painter(),
                             rects[a],
@@ -2161,8 +2171,14 @@ impl App {
                 for &i in &ids {
                     for &p in &self.data.notes[i].parents {
                         if shown.get(p).copied().unwrap_or(false) {
-                            edge(ui.painter(), rects[p], rects[i],
-                                Color32::from_rgb(133, 121, 177), true, self.extra.zoom);
+                            edge(
+                                ui.painter(),
+                                rects[p],
+                                rects[i],
+                                Color32::from_rgb(133, 121, 177),
+                                true,
+                                self.extra.zoom,
+                            );
                         }
                     }
                 }
@@ -2185,7 +2201,11 @@ impl App {
                         fill,
                         Stroke::new(
                             if selected { 2.0_f32 } else { 1.0_f32 },
-                            if selected { ui::accent(ui) } else { tone.line_strong },
+                            if selected {
+                                ui::accent(ui)
+                            } else {
+                                tone.line_strong
+                            },
                         ),
                         egui::StrokeKind::Inside,
                     );
@@ -2223,7 +2243,7 @@ impl App {
                                 tone.faint,
                             );
                             let drag = drag
-                                .on_hover_text("다른 카드로 끌면 자식 메모가 됩니다")
+                                .on_hover_text("다른 카드로 끌면 자식 메모가 돼요")
                                 .on_hover_cursor(egui::CursorIcon::Grab);
                             drag.dnd_set_drag_payload(NoteDrag);
                             self.drag_source(ui, &drag, i, false);
@@ -2315,25 +2335,38 @@ impl App {
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     let linking = self.link_source == Some(i);
-                                    let label = if linking { "선택 취소" }
-                                        else if self.link_source.is_some() {
-                                            if self.board_relation_kind == 1 { "하위로 연결" } else { "이 메모와 연결" }
-                                        } else if self.board_relation_kind == 1 { "상위로 지정" }
-                                        else { "연결 시작" };
+                                    let label = if linking {
+                                        "선택 취소"
+                                    } else if self.link_source.is_some() {
+                                        if self.board_relation_kind == 1 {
+                                            "하위로 연결"
+                                        } else {
+                                            "이 메모와 연결"
+                                        }
+                                    } else if self.board_relation_kind == 1 {
+                                        "상위로 지정"
+                                    } else {
+                                        "연결 시작"
+                                    };
                                     if ui::pill(ui, linking, label).clicked() {
-                                        if linking { self.link_source = None; }
-                                        else if let Some(source) = self.link_source {
+                                        if linking {
+                                            self.link_source = None;
+                                        } else if let Some(source) = self.link_source {
                                             if self.board_relation_kind == 0 {
                                                 self.data.connect(source, i);
                                                 self.link_source = None;
-                                                self.toast = "관련 메모를 연결했습니다".into();
+                                                self.toast = "관련 메모를 연결했어요".into();
                                             } else if self.data.reparent(i, source) {
                                                 self.link_source = None;
-                                                self.toast = "상위 → 하위 관계를 연결했습니다".into();
+                                                self.toast = "상위 → 하위 관계를 연결했어요".into();
                                             } else {
-                                                self.toast = "순환 관계가 됩니다. 다른 하위 메모를 선택하세요".into();
+                                                self.toast =
+                                                    "순환 관계가 돼요. 다른 하위 메모를 선택하세요"
+                                                        .into();
                                             }
-                                        } else { self.link_source = Some(i); }
+                                        } else {
+                                            self.link_source = Some(i);
+                                        }
                                     }
                                     if ui::pill(ui, false, "열기").clicked() {
                                         self.open_note(i);

@@ -109,15 +109,15 @@ pub fn ask_to_retry(error: &str, kept: Option<&Path>) -> bool {
         return false;
     }
     let kept = match kept {
-        Some(_) => "‘취소’를 누르면 지금 메모를 이 PC에 따로 보관하고 종료합니다. 다음에 켤 때 되살릴 수 있습니다.",
-        None => "‘취소’를 누르면 저장하지 않고 종료합니다.",
+        Some(_) => "‘취소’를 누르면 지금 메모를 이 PC에 따로 보관하고 종료해요. 다음에 켤 때 되살릴 수 있어요.",
+        None => "‘취소’를 누르면 저장하지 않고 종료해요.",
     };
     let text = format!(
         "{error}\n\n네트워크나 USB 연결, 디스크 공간을 확인하고 ‘다시 시도’를 눌러 주세요.\n{kept}"
     );
     // The program is not taken for stuck while the user reads this.
     crate::quit::QUIT.hold(true);
-    let again = crate::system::retry_box("OhMemoJang · 메모를 저장하지 못했습니다", &text);
+    let again = crate::system::retry_box("OhMemoJang · 메모를 저장하지 못했어요", &text);
     crate::quit::QUIT.hold(false);
     again
 }
@@ -199,9 +199,7 @@ impl App {
             }),
             Choice::Backup => {
                 let db = p.backup.take().flatten().map(|b| b.0);
-                match db.map_or(Err("백업이 없습니다".into()), |db| {
-                    put_back(&dir, &db)
-                }) {
+                match db.map_or(Err("백업이 없어요".into()), |db| put_back(&dir, &db)) {
                     Ok(()) => self.load(&dir, false),
                     Err(e) => Err(Trouble::Unreadable(e)),
                 }
@@ -266,7 +264,7 @@ impl App {
         let (title, text, choices): (String, String, Vec<(Choice, String)>) = match &p.what {
             Trouble::InUse(who) => (
                 format!("{who}에서 메모를 쓰고 있어요"),
-                "그쪽 OhMemoJang을 종료하면 여기서 바로 열려요.\n두 곳에서 함께 쓰면 메모가 서로 덮어써집니다.".into(),
+                "그쪽 OhMemoJang을 종료하면 여기서 바로 열려요.\n두 곳에서 함께 쓰면 메모가 서로 덮어써져요.".into(),
                 vec![
                     (Choice::Again, "다시 시도".into()),
                     (Choice::Folder, "다른 폴더 열기".into()),
@@ -300,7 +298,7 @@ impl App {
                 } else {
                     (
                         "메모 파일을 열 수 없어요".into(),
-                        "원래 파일은 그대로 두었어요. 백업을 열면 원래 파일은 damaged 폴더에 보관합니다.".into(),
+                        "원래 파일은 그대로 두었어요. 백업을 열면 원래 파일은 damaged 폴더에 보관해요.".into(),
                         choices,
                     )
                 }
@@ -428,14 +426,14 @@ impl App {
         let told = if back {
             self.restore_backup_file(&dir, &r.dir.join(DB))
         } else {
-            "지금 메모를 그대로 씁니다".into()
+            "지금 메모를 그대로 써요".into()
         };
-        if back && !told.starts_with("복원했습니다") {
+        if back && !told.starts_with("복원했어요") {
             self.toast = told;
             return;
         }
         self.toast = if back {
-            "저장하지 못했던 메모를 되살렸습니다".into()
+            "저장하지 못했던 메모를 되살렸어요".into()
         } else {
             told
         };
@@ -483,7 +481,7 @@ impl App {
                 }
                 None if dir.join(DB).exists() && !holds_nothing(&dir.join(DB)) => {
                     self.desktop.last_action =
-                        "그 폴더의 메모 파일을 열 수 없어서 바꾸지 않았습니다".into();
+                        "그 폴더의 메모 파일을 열 수 없어서 바꾸지 않았어요".into();
                 }
                 None => self.copy_over(text, dir),
             },
@@ -531,7 +529,7 @@ impl App {
                 }
             }
             Err(e) => {
-                self.desktop.last_action = format!("데이터 위치를 바꾸지 않았습니다: {e}");
+                self.desktop.last_action = format!("데이터 위치를 바꾸지 않았어요: {e}");
             }
         }
     }
@@ -540,7 +538,7 @@ impl App {
         self.autosave(0., true);
         if !self.saving.error.is_empty() {
             self.desktop.last_action = format!(
-                "지금 메모를 저장하지 못해서 바꾸지 않았습니다: {}",
+                "지금 메모를 저장하지 못해서 바꾸지 않았어요: {}",
                 self.saving.error
             );
             return;
@@ -551,18 +549,18 @@ impl App {
                 self.prefs.save();
                 self.settings = true;
                 self.apply_shortcuts();
-                self.desktop.last_action = format!("메모를 열었습니다: {}", dir.display());
+                self.desktop.last_action = format!("메모를 열었어요: {}", dir.display());
             }
             Err(e) => {
                 self.prefs.data_path = before;
                 let why = match e {
                     Trouble::InUse(who) | Trouble::Elsewhere(who) => {
-                        format!("{who}에서 쓰고 있습니다")
+                        format!("{who}에서 쓰고 있어요")
                     }
-                    Trouble::Missing => "메모가 없습니다".into(),
+                    Trouble::Missing => "메모가 없어요".into(),
                     Trouble::Unreadable(e) => e,
                 };
-                self.desktop.last_action = format!("그 폴더를 열지 못했습니다: {why}");
+                self.desktop.last_action = format!("그 폴더를 열지 못했어요: {why}");
             }
         }
     }
@@ -751,7 +749,7 @@ mod tests {
         assert_eq!(app.data.notes[0].title, "처음");
         let r = app.saving.rescue.as_ref().expect("offered");
         let told = app.restore_backup_file(&dir, &r.dir.join(DB));
-        assert!(told.starts_with("복원했습니다"), "{told}");
+        assert!(told.starts_with("복원했어요"), "{told}");
         assert_eq!(app.data.notes[0].title, "저장 못 한 제목");
         drop(app);
         let _ = std::fs::remove_dir_all(rescue_root());

@@ -352,9 +352,9 @@ impl App {
     pub(super) fn revamp_new_mine(&mut self) {
         if !self.catalog.m5.can_add() {
             self.toast = if self.catalog.m5.read_only() {
-                "저장된 보기 설정을 이 버전이 읽을 수 없어 바꿀 수 없습니다".into()
+                "저장된 보기 설정을 이 버전이 읽을 수 없어 바꿀 수 없어요".into()
             } else {
-                format!("스마트 폴더는 {}개까지 만들 수 있습니다", m5::SMART_LIMIT)
+                format!("스마트 폴더는 {}개까지 만들 수 있어요", m5::SMART_LIMIT)
             };
             return;
         }
@@ -391,11 +391,11 @@ impl App {
             MineAct::Sort => self.revamp_open_sort(super::sort::SortScope::Smart(id)),
             MineAct::Duplicate => match store.duplicate_smart(id) {
                 Some(_) => {
-                    self.toast = "스마트 폴더를 복제했습니다".into();
+                    self.toast = "스마트 폴더를 복제했어요".into();
                     self.saving.request();
                 }
                 None => {
-                    self.toast = format!("스마트 폴더는 {}개까지 만들 수 있습니다", m5::SMART_LIMIT)
+                    self.toast = format!("스마트 폴더는 {}개까지 만들 수 있어요", m5::SMART_LIMIT)
                 }
             },
             MineAct::Favorite => {
@@ -420,7 +420,7 @@ impl App {
                 }
             }
             self.toast = format!(
-                "‘{}’ 스마트 폴더를 삭제했습니다 · 메모는 그대로입니다",
+                "‘{}’ 스마트 폴더를 삭제했어요 · 메모는 그대로예요",
                 def.name
             );
             self.saving.request();
@@ -446,19 +446,19 @@ impl App {
                             choice = Some(false);
                         }
                         ui.label(
-                            RichText::new(format!("‘{name}’ 스마트 폴더를 삭제합니다")).strong(),
+                            RichText::new(format!("‘{name}’ 스마트 폴더를 삭제해요")).strong(),
                         );
                         ui.add_space(4.);
-                        ui.label("조건만 지워집니다. 메모와 폴더, 프로젝트는 바뀌지 않습니다.");
+                        ui.label("조건만 지워져요. 메모와 폴더, 프로젝트는 바뀌지 않아요.");
                         ui.add_space(10.);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if icons::icon_button(ui, Icon::Trash, "삭제 — 스마트 폴더를 지웁니다")
+                            if icons::icon_button(ui, Icon::Trash, "삭제 — 스마트 폴더를 지워요")
                                 .clicked()
                             {
                                 choice = Some(true);
                             }
                             let cancel =
-                                icons::icon_button(ui, Icon::Close, "취소 — 지우지 않고 닫습니다");
+                                icons::icon_button(ui, Icon::Close, "취소 — 지우지 않고 닫아요");
                             if cancel.clicked() {
                                 choice = Some(false);
                             }
@@ -555,7 +555,7 @@ impl App {
         def.name = m5::shorten_name(&def.name);
         let activity = self.revamp_activity_recorded();
         if def.name.is_empty() || def.views == 0 || !def.query.problems(self, activity).is_empty() {
-            self.toast = "스마트 폴더를 저장하지 못했습니다: 조건을 확인하세요".into();
+            self.toast = "스마트 폴더를 저장하지 못했어요: 조건을 확인하세요".into();
             self.catalog.revamp.mine_editor = Some(Editor {
                 draft: def,
                 ..editor
@@ -582,14 +582,14 @@ impl App {
                     self.revamp_select_mine(id);
                 }
                 self.toast = if editor.id.is_some() {
-                    "스마트 폴더를 고쳤습니다".into()
+                    "스마트 폴더를 고쳤어요".into()
                 } else {
-                    "스마트 폴더를 만들었습니다".into()
+                    "스마트 폴더를 만들었어요".into()
                 };
                 self.saving.request();
             }
             None => {
-                self.toast = "스마트 폴더를 저장하지 못했습니다".into();
+                self.toast = "스마트 폴더를 저장하지 못했어요".into();
             }
         }
     }
@@ -1017,7 +1017,7 @@ impl Editor {
                     }
                 }
                 None => {
-                    ui::hint(ui, "조건을 고쳐야 결과를 볼 수 있습니다");
+                    ui::hint(ui, "조건을 고쳐야 결과를 볼 수 있어요");
                 }
             },
             _ => {
@@ -1090,7 +1090,7 @@ impl Editor {
                     }
                 })
                 .response
-                .on_disabled_hover_text("조건은 8개까지입니다");
+                .on_disabled_hover_text("조건은 8개까지예요");
             });
             if self.examples {
                 ui.menu_button("예시에서 가져오기", |ui| {
@@ -1307,7 +1307,7 @@ impl Editor {
                         }
                     })
                     .response
-                    .on_hover_text("잠긴 메모는 첨부 여부를 보지 않아 결과에 들지 않습니다");
+                    .on_hover_text("잠긴 메모는 첨부 여부를 보지 않아 결과에 들지 않아요");
             }
         }
         self.draft.query.conditions[n] != before

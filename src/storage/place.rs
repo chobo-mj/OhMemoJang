@@ -95,7 +95,7 @@ fn lock(dir: &Path, anyway: bool) -> Result<Option<std::fs::File>, Refused> {
             let now = chrono::Local::now().format("%Y-%m-%d %H:%M");
             let _ = write!(
                 file,
-                "{here}\r\n{now}\r\nOhMemoJang이 이 폴더를 쓰는 동안 있는 파일입니다.\r\n"
+                "{here}\r\n{now}\r\nOhMemoJang이 이 폴더를 쓰는 동안 있는 파일이에요.\r\n"
             );
             let _ = file.flush();
             Ok(Some(file))

@@ -1384,7 +1384,7 @@ impl App {
                 ui.set_min_width(self.catalog.table_width.max(TABLE_WIDTH));
                 if rows.is_empty() {
                     ui.add_space(24.);
-                    ui.label(RichText::new("표시할 메모가 없습니다").color(MUTED));
+                    ui.label(RichText::new("표시할 메모가 없어요").color(MUTED));
                 }
                 let mut previous = Some(NaiveDate::MIN);
                 for (at, &row) in rows.iter().enumerate() {
@@ -1702,7 +1702,7 @@ impl App {
                         .sense(Sense::click_and_drag()),
                 );
                 let r = if locked {
-                    r.on_hover_text("잠금 해제 후 내용을 확인할 수 있습니다")
+                    r.on_hover_text("잠금 해제 후 내용을 확인할 수 있어요")
                 } else {
                     r.on_hover_text(&body)
                 };
@@ -2346,8 +2346,8 @@ impl App {
                     ui::empty_state(
                         ui,
                         crate::icons::Icon::Notes,
-                        "선택한 메모가 없습니다",
-                        "목록에서 메모를 고르면 여기에서 바로 읽고 고칠 수 있습니다",
+                        "선택한 메모가 없어요",
+                        "목록에서 메모를 고르면 여기에서 바로 읽고 고칠 수 있어요",
                     );
                 });
             return;
@@ -2365,12 +2365,12 @@ impl App {
                     ui.set_min_height((height - 40.).max(120.));
                     ui.heading(&self.data.notes[i].title);
                     ui.add_space(24.);
-                    ui.label(RichText::new("잠긴 메모입니다").color(MUTED));
+                    ui.label(RichText::new("잠긴 메모예요").color(MUTED));
                     let unlock = if self.catalog_icon_actions() {
                         icons::icon_button(
                             ui,
                             icons::Icon::Lock,
-                            "잠금 해제하기 — 독립 편집창에서 암호를 입력합니다",
+                            "잠금 해제하기 — 독립 편집창에서 암호를 입력해요",
                         )
                     } else {
                         ui.button("잠금 해제하기")
@@ -2391,9 +2391,9 @@ impl App {
             });
             ui.label(&note.body);
             let detach = if self.catalog_icon_actions() {
-                icons::icon_button(ui, icons::Icon::Detach, "독립 편집창 열기")
+                icons::icon_button(ui, icons::Icon::Detach, "크게 열기")
             } else {
-                ui.button("독립 편집창 열기")
+                ui.button("크게 열기")
             };
             if detach.clicked() {
                 self.open_note(i);
@@ -2454,10 +2454,10 @@ impl App {
                     .and_then(|f| self.catalog.folders.get(f))
                 {
                     Some(f) => format!(
-                        "새 폴더는 ‘{}’ 아래에 만들어집니다 · 이름은 더블클릭으로 수정",
+                        "새 폴더는 ‘{}’ 아래에 만들어져요 · 이름은 더블클릭으로 수정",
                         f.title
                     ),
-                    None => "폴더를 선택한 뒤 추가하면 하위 폴더가 됩니다".into(),
+                    None => "폴더를 선택한 뒤 추가하면 하위 폴더가 돼요".into(),
                 },
             );
         });
@@ -2545,7 +2545,7 @@ impl App {
                                     ui::empty_state(
                                         ui,
                                         crate::icons::Icon::Folder,
-                                        "아직 폴더가 없습니다",
+                                        "아직 폴더가 없어요",
                                         "‘+ 새 폴더’로 만든 뒤 메모를 끌어 놓으세요",
                                     );
                                 }
@@ -2555,7 +2555,7 @@ impl App {
                                 let r = ui.add_sized(
                                     [ui.available_width(), 26.],
                                     egui::Label::new(
-                                        RichText::new("여기로 끌면 최상위 폴더가 됩니다")
+                                        RichText::new("여기로 끌면 최상위 폴더가 돼요")
                                             .size(11.)
                                             .color(ui::t(ui).faint),
                                     )
@@ -2584,7 +2584,7 @@ impl App {
                                 ui::empty_state(
                                     ui,
                                     crate::icons::Icon::Notes,
-                                    "모든 메모를 분류했습니다",
+                                    "모든 메모를 분류했어요",
                                     "",
                                 );
                                 self.catalog_unfiled_drop(ui);
@@ -2612,7 +2612,7 @@ impl App {
                     cols[0].add_space(4.);
                     ui::hint(
                         &mut cols[0],
-                        "Ctrl+클릭으로 여러 메모를 고른 뒤 폴더로 끌어 분류합니다",
+                        "Ctrl+클릭으로 여러 메모를 고른 뒤 폴더로 끌어 분류해요",
                     );
                     self.catalog_preview(&mut cols[1], height);
                 });
@@ -2730,7 +2730,7 @@ impl App {
                         menu_cmd(ui, icons::Icon::EyeOff, "폴더 숨기기")
                     })
                     .inner
-                    .on_hover_text("폴더와 하위 폴더를 이 보기에서만 숨깁니다. 삭제되지 않습니다")
+                    .on_hover_text("폴더와 하위 폴더를 이 보기에서만 숨겨요. 삭제되지 않아요")
                     .clicked()
                 {
                     hide = true;
@@ -2940,7 +2940,7 @@ impl App {
         let response = ui.add_sized(
             [ui.available_width(), self.catalog_folder_row_height()],
             egui::Label::new(
-                RichText::new("여기로 끌면 폴더 분류가 해제됩니다")
+                RichText::new("여기로 끌면 폴더 분류가 해제돼요")
                     .size(11.)
                     .color(ui::t(ui).faint),
             )
@@ -3057,7 +3057,7 @@ impl App {
             #[cfg(feature = "catalog-revamp")]
             let mut pin = None;
             r.context_menu(|ui| {
-                if menu_cmd(ui, icons::Icon::Detach, "독립 편집창 열기").clicked() {
+                if menu_cmd(ui, icons::Icon::Detach, "크게 열기").clicked() {
                     self.open_note(i);
                     ui.close_menu();
                 }
@@ -3262,7 +3262,7 @@ impl App {
                             FolderDrag::Folder(f) => {
                                 if !self.catalog.move_folder(f, folder) {
                                     self.toast =
-                                        "자기 자신이나 하위 폴더로 이동할 수 없습니다".into();
+                                        "자기 자신이나 하위 폴더로 이동할 수 없어요".into();
                                 }
                             }
                         }
@@ -3344,7 +3344,7 @@ impl App {
     fn catalog_trash_ui(&mut self, ui: &mut egui::Ui, blocked: bool) {
         ui::hint(
             ui,
-            "삭제한 메모와 본문 탭을 복원하거나 영구 삭제합니다 · 삭제한 메모는 설정의 보관 기간이 지나면 자동으로 지워집니다",
+            "삭제한 메모와 본문 탭을 복원하거나 영구 삭제해요 · 삭제한 메모는 설정의 보관 기간이 지나면 자동으로 지워져요",
         );
         ui.add_space(10.);
         let listing = self.trash_listing();
@@ -3375,7 +3375,7 @@ impl App {
                 let selected = !self.desktop.trash_selection.items.is_empty();
                 if ui
                     .add_enabled(selected, egui::Button::new("선택 복원"))
-                    .on_hover_text("삭제된 본문 탭을 복원하면 원본 메모도 복원될 수 있습니다")
+                    .on_hover_text("삭제된 본문 탭을 복원하면 원본 메모도 복원될 수 있어요")
                     .clicked()
                 {
                     restore = true;
@@ -3395,13 +3395,10 @@ impl App {
             }
         });
         if self.desktop.trash_selection.active {
-            ui::hint(
-                ui,
-                "묶음을 직접 선택하면 해당 묶음에 있는 메모가 포함됩니다",
-            );
+            ui::hint(ui, "묶음을 직접 선택하면 해당 묶음에 있는 메모가 포함돼요");
         }
         if self.desktop.purge_save.is_some() {
-            ui::hint(ui, "영구삭제 결과를 저장하고 있습니다");
+            ui::hint(ui, "영구삭제 결과를 저장하고 있어요");
         }
         if listing.rows.is_empty() {
             ui.add_space(8.);
@@ -3410,8 +3407,8 @@ impl App {
                 ui::empty_state(
                     ui,
                     crate::icons::Icon::Trash,
-                    "휴지통이 비어 있습니다",
-                    "삭제한 메모와 본문 탭이 여기에 모입니다",
+                    "휴지통이 비어 있어요",
+                    "삭제한 메모와 본문 탭이 여기에 모여요",
                 );
             });
         } else {
@@ -3447,7 +3444,7 @@ impl App {
         let title = tab.title.clone();
         let restored = self.restore_trash_tabs(i, &BTreeSet::from([id]));
         if restored {
-            self.toast = format!("{title} 탭을 원래 메모에 복원했습니다");
+            self.toast = format!("{title} 탭을 원래 메모에 복원했어요");
         }
         restored
     }
@@ -3585,7 +3582,7 @@ impl App {
                 self.catalog_apply_replacement(&target);
                 self.catalog.replace_cursor = None;
                 self.catalog.replace_message =
-                    format!("{}개 메모에서 {count}곳을 바꿨습니다", target.len());
+                    format!("{}개 메모에서 {count}곳을 바꿨어요", target.len());
                 if self.catalog.results_open {
                     let target = self.catalog_replace_targets();
                     self.replace_find_all(&target);
@@ -3630,7 +3627,7 @@ impl App {
     fn replace_find_next(&mut self, targets: &[usize]) {
         let hits = self.replace_matches(targets);
         if hits.is_empty() {
-            self.catalog.replace_message = "찾는 내용이 없습니다".into();
+            self.catalog.replace_message = "찾는 내용이 없어요".into();
             self.catalog.replace_cursor = None;
             return;
         }
@@ -3684,7 +3681,7 @@ impl App {
         self.catalog.replace_cursor = at.checked_sub(1);
         if self.replace_matches(targets).is_empty() {
             self.catalog.replace_cursor = None;
-            self.catalog.replace_message = "모두 바꿨습니다".into();
+            self.catalog.replace_message = "모두 바꿨어요".into();
         } else {
             if at == 0 {
                 self.catalog.replace_cursor = None;
@@ -3717,7 +3714,7 @@ impl App {
                     let hit = l.find(find.as_str()).map(|b| b..b + find.len());
                     (l, hit)
                 }
-                None => ("제목에서 찾았습니다".into(), None),
+                None => ("제목에서 찾았어요".into(), None),
             };
             results.push(FindResult {
                 note: i,
@@ -3730,7 +3727,7 @@ impl App {
         self.catalog
             .results_selected
             .retain(|n| results.iter().any(|r| r.note == *n));
-        self.catalog.replace_message = format!("{}개 메모에서 찾았습니다", results.len());
+        self.catalog.replace_message = format!("{}개 메모에서 찾았어요", results.len());
         self.catalog.results = results;
         self.catalog.results_open = true;
     }
@@ -3759,7 +3756,7 @@ impl App {
                     !self.catalog.results_selected.is_empty(),
                     egui::Button::new("바꾸기"),
                 )
-                .on_hover_text("선택한 결과의 메모에서 바꿉니다")
+                .on_hover_text("선택한 결과의 메모에서 바꿔요")
                 .clicked()
             {
                 action = Some(0);
@@ -3784,7 +3781,7 @@ impl App {
                     ui::empty_state(
                         ui,
                         crate::icons::Icon::Search,
-                        "찾은 내용이 없습니다",
+                        "찾은 내용이 없어요",
                         "‘다른 찾기’로 검색어를 바꿔 보세요",
                     );
                 }
@@ -5015,7 +5012,7 @@ mod tests {
         let mut a = App::sample(Local::now().date_naive());
         let n = &mut a.data.notes[0];
         n.document.tabs[0].title = "참고 자료".into();
-        n.document.tabs[0].body = "이 내용을 복원합니다".into();
+        n.document.tabs[0].body = "이 내용을 복원해요".into();
         n.document.tabs[0].hidden = true;
         n.document.tabs[0]
             .blocks
@@ -5031,7 +5028,7 @@ mod tests {
         let tab = &n.document.tabs[n.document.active];
         assert!(!n.deleted);
         assert_eq!(tab.title, "참고 자료");
-        assert_eq!(tab.body, "이 내용을 복원합니다");
+        assert_eq!(tab.body, "이 내용을 복원해요");
         assert!(!tab.hidden);
         assert_eq!(tab.blocks.len(), 1);
         assert!(n.document.trash.is_empty());

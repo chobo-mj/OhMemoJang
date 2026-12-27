@@ -405,17 +405,17 @@ impl App {
         let n = ids.len();
         if moved {
             let text = match entry.dest {
-                Dest::Folder(None) => format!("메모 {n}개의 폴더 분류를 풀었습니다"),
+                Dest::Folder(None) => format!("메모 {n}개의 폴더 분류를 풀었어요"),
                 Dest::Place(ProjectLocation { project: None, .. }) => {
-                    format!("메모 {n}개를 프로젝트 미분류로 옮겼습니다")
+                    format!("메모 {n}개를 프로젝트 미분류로 옮겼어요")
                 }
-                Dest::Suggest(_) => format!("메모 {n}개에 추천 분류를 적용했습니다"),
-                _ => format!("메모 {n}개를 ‘{}’(으)로 옮겼습니다", entry.label),
+                Dest::Suggest(_) => format!("메모 {n}개에 추천 분류를 적용했어요"),
+                _ => format!("메모 {n}개를 ‘{}’(으)로 옮겼어요", entry.label),
             };
             // The toast's own 되돌리기 takes it back (as Ctrl+Z does).
             self.revamp_retoast(text);
         } else if entry.here {
-            self.toast = "이미 그곳에 있습니다".into();
+            self.toast = "이미 그곳에 있어요".into();
         }
         moved
     }
@@ -479,7 +479,7 @@ impl App {
                         let field = ui.add(
                             egui::TextEdit::singleline(&mut picker.query)
                                 .id(field_id())
-                                .hint_text("폴더·프로젝트 이름 — 초성도 됩니다 (ㄱㄱ)")
+                                .hint_text("폴더·프로젝트 이름 — 초성도 돼요 (ㄱㄱ)")
                                 .desired_width(f32::INFINITY),
                         );
                         // ↑↓ and Tab choose a row: egui must not move the
@@ -515,7 +515,7 @@ impl App {
                         }
                         ui.add_space(4.);
                         if rows.is_empty() {
-                            ui.label(RichText::new("맞는 곳이 없습니다").color(ui::t(ui).muted));
+                            ui.label(RichText::new("맞는 곳이 없어요").color(ui::t(ui).muted));
                         } else if let Some(k) = self.revamp_picker_rows(ui, &mut picker, &rows) {
                             // Enter is the highlighted row's, never a row's
                             // own (keyboard) click.

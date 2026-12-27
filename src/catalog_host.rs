@@ -229,7 +229,7 @@ impl App {
         let mut command = None;
         ui.push_id(host.salt(), |ui| {
             if grid.cards() == 0 {
-                ui::hint(ui, "보이는 프로젝트가 없습니다");
+                ui::hint(ui, "보이는 프로젝트가 없어요");
                 return;
             }
             let settings = host.settings.sanitized();
@@ -379,7 +379,7 @@ impl App {
                 icons::small_icon(ui, Icon::Plus, "이 프로젝트에 새 메모")
             })
             .inner
-            .on_disabled_hover_text("읽기 전용 창 — 메모를 만들 수 없습니다");
+            .on_disabled_hover_text("읽기 전용 창 — 메모를 만들 수 없어요");
         if add.clicked() {
             command = Some(CardCommand::NewMemo { project: p });
         }

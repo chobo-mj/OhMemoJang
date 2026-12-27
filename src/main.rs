@@ -777,36 +777,32 @@ impl App {
             .with_taskbar(false)
             .with_window_level(egui::WindowLevel::AlwaysOnTop);
         let mut close = false;
-        ctx.show_viewport_immediate(
-            id,
-            builder,
-            |ctx, _| {
-                self.theme(ctx);
-                win_style::shape(ctx, 1.);
-                let tone = self.app_tone();
-                egui::CentralPanel::default()
-                    .frame(
-                        egui::Frame::NONE
-                            .fill(tone.bg)
-                            .stroke(egui::Stroke::new(1.0_f32, tone.line))
-                            .inner_margin(egui::Margin::symmetric(14, 10)),
-                    )
-                    .show(ctx, |ui| {
-                        ui.label(
-                            egui::RichText::new("OhMemoJang은 트레이에서 계속 실행됩니다")
-                                .strong()
-                                .size(14.),
-                        );
-                        ui::hint(
-                            ui,
-                            "스티커 메모는 바탕화면에 남습니다 · 트레이 아이콘 클릭: 열기 · 우클릭: 종료",
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                            close = ui.button("확인").clicked();
-                        });
+        ctx.show_viewport_immediate(id, builder, |ctx, _| {
+            self.theme(ctx);
+            win_style::shape(ctx, 1.);
+            let tone = self.app_tone();
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::NONE
+                        .fill(tone.bg)
+                        .stroke(egui::Stroke::new(1.0_f32, tone.line))
+                        .inner_margin(egui::Margin::symmetric(14, 10)),
+                )
+                .show(ctx, |ui| {
+                    ui.label(
+                        egui::RichText::new("OhMemoJang은 트레이에서 계속 실행돼요")
+                            .strong()
+                            .size(14.),
+                    );
+                    ui::hint(
+                        ui,
+                        "스티커 메모는 바탕화면에 남아요 · 트레이 아이콘 클릭: 열기 · 우클릭: 종료",
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        close = ui.button("확인").clicked();
                     });
-            },
-        );
+                });
+        });
         if close {
             self.tray_notice = None;
         }
@@ -1220,7 +1216,7 @@ impl App {
         ui.add_space(8.);
         let mut chip = |text: &str| {
             ui::pill(ui, true, &format!("{text}  ✕"))
-                .on_hover_text("누르면 이 조건을 뺍니다")
+                .on_hover_text("누르면 이 조건을 빼요")
                 .clicked()
         };
         let x = &mut self.extra;
@@ -1587,11 +1583,11 @@ impl App {
                 ui.label(RichText::new("OhMemoJang 사용법").size(16.).strong());
                 ui.add_space(8.);
                 for line in [
-                    "메모 제목을 누르면 편집창이 열립니다.",
-                    "메모를 달력 날짜로 끌면 일정이 지정됩니다.",
-                    "스티커를 우클릭하면 바탕화면 정렬 메뉴가 나옵니다.",
+                    "메모 제목을 누르면 편집창이 열려요.",
+                    "메모를 달력 날짜로 끌면 일정이 지정돼요.",
+                    "스티커를 우클릭하면 바탕화면 정렬 메뉴가 나와요.",
                     "접기: 스티커 → 제목 한 줄 → 색상 상자 · 상자를 누르면 복원",
-                    "이미지와 표는 클립보드에서 본문에 붙여 넣습니다.",
+                    "이미지와 표는 클립보드에서 본문에 붙여 넣어요.",
                 ] {
                     ui.label(format!("·  {line}"));
                 }

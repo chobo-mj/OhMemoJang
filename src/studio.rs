@@ -275,7 +275,7 @@ impl Window {
             w.swatch_size = s;
         }
         w.focus = false;
-        // Places saved before 2.8 are in points of the monitor they were on,
+        // Places saved before 3.0 are in points of the monitor they were on,
         // which is not known any more: taken for the main monitor's.
         let old = r.pos.map(|p| p.map(|v| v * edge::main_scale()));
         if let Some(p) = r.px.or(old) {
@@ -568,13 +568,15 @@ impl App {
                     )
                     .show(ctx, |ui| {
                         ui.label(
-                            RichText::new("창의 가장자리를 끌어 원하는 크기로 바꾼 뒤, 창을 닫으세요.")
-                                .color(INK),
+                            RichText::new(
+                                "창의 가장자리를 끌어 원하는 크기로 바꾼 뒤, 창을 닫으세요.",
+                            )
+                            .color(INK),
                         );
                         ui.add_space(6.);
                         ui.label(
                             RichText::new(
-                                "닫으면 이 크기가 새 스티커 메모의 크기가 됩니다 (Esc로도 닫힙니다).",
+                                "닫으면 이 크기가 새 스티커 메모의 크기가 돼요 (Esc로도 닫혀요).",
                             )
                             .color(MUTED),
                         );
@@ -605,7 +607,7 @@ impl App {
                     s.y.round().clamp(220., 900.),
                 );
                 self.desktop.sticker_size = size;
-                self.toast = format!("새 스티커 메모 크기를 {} × {}로 정했습니다", size.x, size.y);
+                self.toast = format!("새 스티커 메모 크기를 {} × {}로 정했어요", size.x, size.y);
             }
         }
     }
@@ -668,7 +670,7 @@ impl App {
             if let Some(width) = self.desktop.title_probe_last.take() {
                 self.desktop.title_width = width.round().clamp(TITLE_MIN, TITLE_MAX);
                 self.toast = format!(
-                    "1단 접기 제목줄 너비를 {} px로 정했습니다",
+                    "1단 접기 제목줄 너비를 {} px로 정했어요",
                     self.desktop.title_width
                 );
             }
@@ -699,7 +701,7 @@ impl App {
                 ui.label("상자의 오른쪽 아래 모서리를 끌어 크기를 바꾼 뒤 창을 닫으세요.");
                 crate::ui::caption(
                     ui,
-                    "닫으면 이 크기가 2단 접기(색상 상자)의 크기가 됩니다 (Esc로도 닫힙니다).",
+                    "닫으면 이 크기가 2단 접기(색상 상자)의 크기가 돼요 (Esc로도 닫혀요).",
                 );
                 ui.horizontal(|ui| {
                     for (label, v) in [("너비", &mut size.x), ("높이", &mut size.y)] {
@@ -747,7 +749,7 @@ impl App {
             self.desktop.swatch_probe = false;
             if let Some(s) = self.desktop.swatch_probe_last.take() {
                 self.desktop.swatch_size = s;
-                self.toast = format!("색상 상자 크기를 {} × {} px로 정했습니다", s.x, s.y);
+                self.toast = format!("색상 상자 크기를 {} × {} px로 정했어요", s.x, s.y);
             }
         }
     }
@@ -850,7 +852,7 @@ impl App {
                 a.left_out
             )
         } else {
-            format!("스티커 {}개를 정렬했습니다", ids.len())
+            format!("스티커 {}개를 정렬했어요", ids.len())
         };
     }
     /// Where stickers are arranged: the monitor chosen in the settings, or
@@ -986,7 +988,7 @@ impl App {
         if let Some(k) = picked {
             self.desktop.arrange_monitor = Some(k);
             self.desktop.monitor_pick = false;
-            self.toast = format!("스티커 정렬 모니터를 {}번으로 정했습니다", k + 1);
+            self.toast = format!("스티커 정렬 모니터를 {}번으로 정했어요", k + 1);
         } else if cancel {
             self.desktop.monitor_pick = false;
         }
@@ -2113,11 +2115,11 @@ impl App {
                     &mut help,
                     |ui| {
                         for line in [
-                            "윗부분을 끌어 이동하고 가장자리로 크기를 조절합니다.",
+                            "윗부분을 끌어 이동하고 가장자리로 크기를 조절해요.",
                             "접기: 제목 한 줄 → 색상 상자 · 상자를 누르면 복원",
-                            "빈 곳을 우클릭하면 스티커 정렬 메뉴가 열립니다.",
-                            "이미지와 표는 Ctrl+V로 본문에 붙여 넣습니다.",
-                            "Esc를 두 번 누르면 창을 닫습니다. 메모는 유지됩니다.",
+                            "빈 곳을 우클릭하면 스티커 정렬 메뉴가 열려요.",
+                            "이미지와 표는 Ctrl+V로 본문에 붙여 넣어요.",
+                            "Esc를 두 번 누르면 창을 닫아요. 메모는 유지돼요.",
                         ] {
                             ui.label(format!("·  {line}"));
                         }
@@ -2395,7 +2397,7 @@ impl App {
                     None => "일정 설정".into(),
                 };
                 let r = crate::icons::icon_button_drag(ui, Icon::Calendar, &tip).on_hover_text(
-                    "클릭: 일정 설정 · 끌어서 캘린더의 날짜에 놓으면 그 날짜의 일정이 됩니다",
+                    "클릭: 일정 설정 · 끌어서 캘린더의 날짜에 놓으면 그 날짜의 일정이 돼요",
                 );
                 self.drag_source(ui, &r, i, false);
                 if r.clicked() {

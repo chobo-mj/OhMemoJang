@@ -203,7 +203,7 @@ fn read_bookmark_html(path: &Path) -> Result<String, String> {
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     if bytes.len() as u64 > BOOKMARK_FILE_LIMIT {
-        return Err("10 MB를 넘는 HTML 파일은 가져오지 않습니다".into());
+        return Err("10 MB를 넘는 HTML 파일은 가져오지 않아요".into());
     }
     String::from_utf8(bytes).map_err(|_| "UTF-8 즐겨찾기 HTML 파일을 선택하세요".into())
 }
@@ -503,7 +503,7 @@ impl App {
             .clone();
         if rows.is_empty() {
             if searching {
-                ui.label("검색 결과가 없습니다");
+                ui.label("검색 결과가 없어요");
             } else {
                 ui.label("브라우저에서 내보낸 즐겨찾기 HTML을 가져오세요");
             }
@@ -612,7 +612,7 @@ impl App {
     pub(crate) fn import_bookmarks(&mut self, path: PathBuf, html: &str) -> String {
         let entries = parse_bookmarks(html);
         if entries.is_empty() {
-            return "가져올 수 있는 즐겨찾기나 폴더가 없습니다".into();
+            return "가져올 수 있는 즐겨찾기나 폴더가 없어요".into();
         }
         let sources = &mut self.extra.bookmark_sources;
         let source = match sources.iter().position(|source| source.path == path) {

@@ -333,7 +333,7 @@ impl App {
             Some(Location::Project(ProjectBranch::Folder(f))) => self.rename_project_folder(f),
             Some(Location::Project(ProjectBranch::Project(_))) => {
                 self.extra.project_manager = true;
-                self.toast = "프로젝트 이름은 프로젝트 관리에서 바꿉니다".into();
+                self.toast = "프로젝트 이름은 프로젝트 관리에서 바꿔요".into();
             }
             _ => self.toast = "이름을 바꿀 그룹을 먼저 고르세요".into(),
         }

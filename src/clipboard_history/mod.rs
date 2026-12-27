@@ -661,14 +661,12 @@ impl ClipboardHistory {
                             format!("일부 형식만 복사됨 ({})", done.join(", "))
                         }
                         RestoreOutcome::NotTouched(why) => {
-                            format!("복사 실패: {why} (기존 클립보드는 그대로입니다)")
+                            format!("복사 실패: {why} (기존 클립보드는 그대로예요)")
                         }
                         RestoreOutcome::Cleared => {
                             "복사 실패: 기존 클립보드 내용이 지워졌을 수 있음".to_owned()
                         }
-                        RestoreOutcome::Cancelled => {
-                            "삭제된 항목이라 복사하지 않았습니다".to_owned()
-                        }
+                        RestoreOutcome::Cancelled => "삭제된 항목이라 복사하지 않았어요".to_owned(),
                     };
                     self.status = Some((msg, ctx.input(|i| i.time)));
                 }

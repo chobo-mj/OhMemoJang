@@ -247,7 +247,7 @@ impl Prefs {
                 "cal_side_page" => p.cal_side_page = value == "true",
                 "paste_table_text" => p.paste_table_text = value == "true",
                 "main_place" => p.main_place = crate::win_style::Placement::from_text(value),
-                // Before 2.8 `stand_input` (off unless chosen) meant that the
+                // before 3.0 `stand_input` (off unless chosen) meant that the
                 // calendar was lifted above the icons, which it always is now.
                 "stand_edit" => p.stand_input = value == "true",
                 "stand_new_memo" => p.stand_new_memo = value == "true",

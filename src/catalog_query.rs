@@ -376,12 +376,12 @@ impl Problem {
 
     pub(super) fn message(&self) -> &'static str {
         match self {
-            Self::Empty => "조건을 하나 이상 넣어야 합니다 (조건이 없으면 모든 메모가 나옵니다)",
-            Self::TooMany => "조건은 8개까지 넣을 수 있습니다",
-            Self::Missing(_) => "대상 없음 — 조건을 고쳐야 합니다",
-            Self::Text(_) => "제목 문구는 1~80자입니다",
-            Self::Range(_) => "기간이 잘못되었습니다 (시작 ≤ 끝, 일정은 366일까지)",
-            Self::Unavailable(_) => "이 시각은 아직 기록되지 않습니다",
+            Self::Empty => "조건을 하나 이상 넣어야 해요 (조건이 없으면 모든 메모가 나와요)",
+            Self::TooMany => "조건은 8개까지 넣을 수 있어요",
+            Self::Missing(_) => "대상 없음 — 조건을 고쳐야 해요",
+            Self::Text(_) => "제목 문구는 1~80자예요",
+            Self::Range(_) => "기간이 잘못되었어요 (시작 ≤ 끝, 일정은 366일까지)",
+            Self::Unavailable(_) => "이 시각은 아직 기록되지 않아요",
         }
     }
 }
@@ -472,7 +472,7 @@ impl QueryDef {
                 Condition::State { state } => states.push(state),
                 Condition::Wiki { wiki: w } => {
                     if wiki.is_some_and(|x| x != w) {
-                        return Some("위키 여부 조건이 서로 반대라 결과가 없습니다");
+                        return Some("위키 여부 조건이 서로 반대라 결과가 없어요");
                     }
                     wiki = Some(w);
                 }
@@ -483,7 +483,7 @@ impl QueryDef {
             .into_iter()
             .filter(|&b| states.iter().all(|s| s.holds(b)))
             .any(|b| wiki.is_none_or(|w| w == (b == Bucket::Wiki)));
-        (!possible).then_some("메모 상태와 위키 여부 조건이 서로 맞지 않아 결과가 없습니다")
+        (!possible).then_some("메모 상태와 위키 여부 조건이 서로 맞지 않아 결과가 없어요")
     }
 
     /// What the result depends on besides the index (classification,

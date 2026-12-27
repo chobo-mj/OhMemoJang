@@ -522,7 +522,7 @@ impl App {
         }
         let now = self.revamp_hand_now(scope);
         if !ids.iter().all(|id| now.contains(id)) {
-            self.toast = "다른 그룹의 메모는 이 순서에 넣을 수 없습니다".into();
+            self.toast = "다른 그룹의 메모는 이 순서에 넣을 수 없어요".into();
             return;
         }
         let Some(new) = moved(&now, ids, anchor, after) else {
@@ -534,7 +534,7 @@ impl App {
         }
         if new.len() > MANUAL_LIMIT {
             self.toast =
-                format!("수동 순서는 그룹마다 메모 {MANUAL_LIMIT}개까지입니다. 자동 정렬을 쓰세요");
+                format!("수동 순서는 그룹마다 메모 {MANUAL_LIMIT}개까지예요. 자동 정렬을 쓰세요");
             return;
         }
         self.catalog_apply_new(Edit::Arrange(scope, old, new));
@@ -694,7 +694,7 @@ impl App {
     /// what the group shows now; a later one comes back as it was left.
     pub(super) fn revamp_set_sort(&mut self, scope: SortScope, policy: SortPolicy, below: bool) {
         if self.catalog.m5.read_only() {
-            self.toast = "저장된 보기 설정을 이 버전이 읽을 수 없어 바꿀 수 없습니다".into();
+            self.toast = "저장된 보기 설정을 이 버전이 읽을 수 없어 바꿀 수 없어요".into();
             return;
         }
         if policy == SortPolicy::Manual && self.revamp_hand_order(scope).is_none() {
@@ -709,7 +709,7 @@ impl App {
                 other => {
                     if !self.catalog.m5.set_order(other, seed) {
                         self.toast = format!(
-                            "수동 순서는 그룹마다 메모 {MANUAL_LIMIT}개까지입니다. 자동 정렬을 쓰세요"
+                            "수동 순서는 그룹마다 메모 {MANUAL_LIMIT}개까지예요. 자동 정렬을 쓰세요"
                         );
                         return;
                     }
@@ -717,7 +717,7 @@ impl App {
             }
         }
         if !self.catalog.m5.set_policy(scope, policy) {
-            self.toast = "정렬 설정을 저장하지 못했습니다".into();
+            self.toast = "정렬 설정을 저장하지 못했어요".into();
             return;
         }
         if below {
@@ -842,9 +842,7 @@ impl SortDialog {
             }
             if ui
                 .radio(self.mode == SortPolicy::Manual, "수동")
-                .on_hover_text(
-                    "끌어서 놓은 순서를 지킵니다. 처음에는 지금 보이는 순서에서 시작합니다",
-                )
+                .on_hover_text("끌어서 놓은 순서를 지켜요. 처음에는 지금 보이는 순서에서 시작해요")
                 .clicked()
             {
                 self.mode = SortPolicy::Manual;
@@ -858,7 +856,7 @@ impl SortDialog {
             }
             if ui
                 .radio(self.mode == SortPolicy::View, "보기 기본값")
-                .on_hover_text("툴바 정렬 메뉴의 메모 정렬을 따릅니다")
+                .on_hover_text("툴바 정렬 메뉴의 메모 정렬을 따라요")
                 .clicked()
             {
                 self.mode = SortPolicy::View;
@@ -948,7 +946,7 @@ impl SortDialog {
             }
             crate::ui::hint(ui, "같은 값이면 다음 기준, 끝까지 같으면 메모 번호 순. 날짜가 없는 메모는 방향과 상관없이 맨 뒤");
         } else if self.mode == SortPolicy::Manual {
-            crate::ui::hint(ui, "메모를 끌어 그룹 안의 위아래로 놓으면 순서가 바뀝니다. 자동으로 돌아가도 이 순서는 기억합니다");
+            crate::ui::hint(ui, "메모를 끌어 그룹 안의 위아래로 놓으면 순서가 바뀌어요. 자동으로 돌아가도 이 순서는 기억해요");
         }
         if below > 0 {
             ui.checkbox(
@@ -964,7 +962,7 @@ impl SortDialog {
                     crate::icons::icon_button(
                         ui,
                         crate::icons::Icon::Check,
-                        "적용 — 이 그룹의 정렬을 저장합니다",
+                        "적용 — 이 그룹의 정렬을 저장해요",
                     )
                 })
                 .inner
@@ -972,12 +970,8 @@ impl SortDialog {
             if apply.clicked() {
                 done = Some(true);
             }
-            if crate::icons::icon_button(
-                ui,
-                crate::icons::Icon::Close,
-                "취소 — 바꾸지 않고 닫습니다",
-            )
-            .clicked()
+            if crate::icons::icon_button(ui, crate::icons::Icon::Close, "취소 — 바꾸지 않고 닫아요")
+                .clicked()
             {
                 done = Some(false);
             }

@@ -294,7 +294,7 @@ mod tests {
         assert_eq!(a.message_button(), None);
         // Another message has no such button.
         a.unschedule(0);
-        a.toast = "저장했습니다".into();
+        a.toast = "저장했어요".into();
         assert_eq!(a.message_button(), None);
     }
 

@@ -463,7 +463,7 @@ impl App {
     /// Open or close a group and every group below it.
     pub(super) fn revamp_expand_below(&mut self, node: Location, open: bool) {
         if self.revamp_searching() {
-            self.toast = "검색 중에는 결과 경로가 자동으로 펼쳐집니다".into();
+            self.toast = "검색 중에는 결과 경로가 자동으로 펼쳐져요".into();
             return;
         }
         match node {
@@ -563,7 +563,7 @@ impl App {
             self.catalog.rename = None;
             let name = typed.as_deref().map(str::trim).unwrap_or_default();
             if keep && name.is_empty() {
-                self.toast = "폴더 이름은 비울 수 없습니다 · 이름을 그대로 둡니다".into();
+                self.toast = "폴더 이름은 비울 수 없어요 · 이름을 그대로 둬요".into();
             } else if keep && name != self.catalog.folders[f].title {
                 self.catalog.folders[f].title = name.to_string();
                 self.saving.request();
@@ -716,10 +716,7 @@ impl App {
             if icons::toggle_icon(
                 &mut tools,
                 Icon::Sort,
-                &format!(
-                    "이 그룹의 메모 정렬: {} — 누르면 바꿉니다",
-                    policy.summary()
-                ),
+                &format!("이 그룹의 메모 정렬: {} — 누르면 바꿔요", policy.summary()),
                 true,
             )
             .clicked()
@@ -1054,7 +1051,7 @@ impl App {
         if folder_view && projection.shown_folders == 0 && projection.hidden_count > 0 {
             ui::hint(
                 &mut pane,
-                "모든 폴더가 숨겨져 있습니다 · 눈 아이콘에서 다시 표시할 수 있습니다",
+                "모든 폴더가 숨겨져 있어요 · 눈 아이콘에서 다시 표시할 수 있어요",
             );
         }
         let find = |rows: &[Row], offset: usize| -> Option<usize> {
@@ -1225,7 +1222,7 @@ impl App {
     pub(super) fn revamp_pin_mark(&self, ui: &mut egui::Ui) {
         let (rect, r) = ui.allocate_exact_size(Vec2::splat(16.), Sense::hover());
         icons::paint_icon(ui.painter(), rect.shrink(1.), Icon::Pin, ui::accent(ui));
-        r.on_hover_text("대표 메모 — 그룹의 맨 위에 고정됩니다");
+        r.on_hover_text("대표 메모 — 그룹의 맨 위에 고정돼요");
     }
 
     pub(super) fn revamp_section_row(&mut self, ui: &mut egui::Ui, section: Section, count: usize) {
@@ -1276,7 +1273,7 @@ impl App {
             }
             if section == Section::Smart
                 && icons::menu_item(ui, Icon::EyeOff, "스마트 그룹 감추기", None)
-                    .on_hover_text("보기 메뉴에서 다시 보이게 할 수 있습니다")
+                    .on_hover_text("보기 메뉴에서 다시 보이게 할 수 있어요")
                     .clicked()
             {
                 hide_smart = true;
@@ -1347,7 +1344,7 @@ impl App {
             let r = r.on_hover_ui(|ui| {
                 let summary = self.revamp_query_summary(&def.query);
                 ui.label(match count.base {
-                    None => format!("대상 없음 — 조건을 고쳐야 합니다\n{summary}"),
+                    None => format!("대상 없음 — 조건을 고쳐야 해요\n{summary}"),
                     Some(n) if count.shown != n => format!(
                         "{summary}\n조건에 맞는 메모 {n}개 · 현재 표시 {}개 (추가 필터·검색)",
                         count.shown
@@ -1418,7 +1415,7 @@ impl App {
                 None,
                 &look.group_for(color, None),
             );
-            let r = r.on_hover_text(format!("{path} — 누르면 이 그룹으로 이동합니다"));
+            let r = r.on_hover_text(format!("{path} — 누르면 이 그룹으로 이동해요"));
             if r.clicked() {
                 self.revamp_select(node, true);
             }
@@ -1589,7 +1586,7 @@ impl App {
         if matches!(node, Location::Folder(Some(_)))
             && icons::menu_item(ui, Icon::FolderPlus, "폴더 구조 복제", None)
                 .on_hover_text(
-                    "하위 폴더 구조와 이름, 색만 새 폴더로 복제합니다. 메모는 복제하지 않습니다",
+                    "하위 폴더 구조와 이름, 색만 새 폴더로 복제해요. 메모는 복제하지 않아요",
                 )
                 .clicked()
         {
@@ -1625,7 +1622,7 @@ impl App {
             GroupAct::CopyPath => {
                 let path = self.revamp_path(node);
                 ctx.copy_text(path.clone());
-                self.toast = format!("경로를 복사했습니다 · {path}");
+                self.toast = format!("경로를 복사했어요 · {path}");
             }
             GroupAct::Duplicate => {
                 if let Location::Folder(Some(f)) = node {
@@ -1637,7 +1634,7 @@ impl App {
                             .fresh_folders
                             .extend(before..self.catalog.folders.len());
                         self.revamp_select(Location::Folder(Some(copy)), true);
-                        self.toast = "폴더 구조를 복제했습니다 · 메모는 복제하지 않았습니다".into();
+                        self.toast = "폴더 구조를 복제했어요 · 메모는 복제하지 않았어요".into();
                         self.saving.request();
                     }
                 }
@@ -1648,15 +1645,15 @@ impl App {
 
     pub(super) fn revamp_toggle_favorite(&mut self, key: NodeKey) {
         if self.catalog.view_read_only() {
-            self.toast = "저장된 보기 설정을 이 버전이 읽을 수 없어 바꿀 수 없습니다".into();
+            self.toast = "저장된 보기 설정을 이 버전이 읽을 수 없어 바꿀 수 없어요".into();
             return;
         }
         let tab = self.revamp_tab();
         let name = self.revamp_key_name(key);
         self.toast = if self.catalog.nav.toggle_favorite(tab, key) {
-            format!("‘{name}’을(를) 즐겨찾기에 추가했습니다")
+            format!("‘{name}’을(를) 즐겨찾기에 추가했어요")
         } else {
-            format!("‘{name}’을(를) 즐겨찾기에서 뺐습니다")
+            format!("‘{name}’을(를) 즐겨찾기에서 뺐어요")
         };
         self.saving.request();
     }
@@ -1679,7 +1676,7 @@ impl App {
     /// memos are never changed.
     pub(super) fn revamp_set_status(&mut self, project: usize, status: ProjectStatus) {
         if self.catalog.view_read_only() {
-            self.toast = "저장된 보기 설정을 이 버전이 읽을 수 없어 바꿀 수 없습니다".into();
+            self.toast = "저장된 보기 설정을 이 버전이 읽을 수 없어 바꿀 수 없어요".into();
             return;
         }
         if status == ProjectStatus::Done && self.catalog.nav.status(project) != status {
@@ -1697,7 +1694,7 @@ impl App {
 
     fn revamp_apply_status(&mut self, project: usize, status: ProjectStatus) {
         if !self.catalog_valid_project(Some(project)) {
-            self.toast = "프로젝트가 바뀌어 상태를 바꾸지 않았습니다".into();
+            self.toast = "프로젝트가 바뀌어 상태를 바꾸지 않았어요".into();
             return;
         }
         let old = self.catalog.nav.set_status(project, status);
@@ -1717,7 +1714,7 @@ impl App {
 
     fn revamp_open_note(&mut self, key: NodeKey) {
         if self.catalog.view_read_only() {
-            self.toast = "저장된 보기 설정을 이 버전이 읽을 수 없어 바꿀 수 없습니다".into();
+            self.toast = "저장된 보기 설정을 이 버전이 읽을 수 없어 바꿀 수 없어요".into();
             return;
         }
         let tab = self.revamp_tab();
@@ -1771,9 +1768,9 @@ impl App {
             Some(id)
         };
         self.toast = if note.pinned.is_some() {
-            "대표 메모로 정했습니다 · 그룹의 맨 위에 보입니다".into()
+            "대표 메모로 정했어요 · 그룹의 맨 위에 보여요".into()
         } else {
-            "대표 메모를 해제했습니다".into()
+            "대표 메모를 해제했어요".into()
         };
         self.catalog.nav.set_group_note(key, note);
         self.saving.request();
@@ -1828,10 +1825,10 @@ impl App {
                 true,
                 &mut open,
                 |ui| {
-                    ui.label(RichText::new(format!("‘{name}’을(를) 완료로 바꿉니다")).strong());
+                    ui.label(RichText::new(format!("‘{name}’을(를) 완료로 바꿔요")).strong());
                     ui.add_space(6.);
                     ui.label(format!(
-                        "아직 완료하지 않은 메모 {}개가 있습니다. 프로젝트 상태만 ‘완료’로 바꾸고 메모는 그대로 둡니다.",
+                        "아직 완료하지 않은 메모 {}개가 있어요. 프로젝트 상태만 ‘완료’로 바꾸고 메모는 그대로 둬요.",
                         dialog.open_memos
                     ));
                     ui.add_space(10.);
@@ -1839,13 +1836,13 @@ impl App {
                         if icons::icon_button(
                             ui,
                             Icon::Check,
-                            "적용 — 프로젝트 상태를 완료로 바꿉니다 (메모는 바꾸지 않음)",
+                            "적용 — 프로젝트 상태를 완료로 바꿔요 (메모는 바꾸지 않음)",
                         )
                         .clicked()
                         {
                             choice = Some(true);
                         }
-                        if icons::icon_button(ui, Icon::Close, "취소 — 바꾸지 않고 닫습니다")
+                        if icons::icon_button(ui, Icon::Close, "취소 — 바꾸지 않고 닫아요")
                             .clicked()
                         {
                             choice = Some(false);
@@ -1880,7 +1877,7 @@ impl App {
                             .char_limit(300)
                             .desired_rows(3)
                             .desired_width(f32::INFINITY)
-                            .hint_text("짧은 설명 (경로 줄에서 마우스를 올리면 보입니다)"),
+                            .hint_text("짧은 설명 (경로 줄에서 마우스를 올리면 보여요)"),
                     );
                     ui.add_space(8.);
                     ui.label("대표 메모 — 그룹의 맨 위에 고정");
@@ -1903,16 +1900,12 @@ impl App {
                         });
                     ui.add_space(12.);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icons::icon_button(
-                            ui,
-                            Icon::Check,
-                            "적용 — 설명과 대표 메모를 저장합니다",
-                        )
-                        .clicked()
+                        if icons::icon_button(ui, Icon::Check, "적용 — 설명과 대표 메모를 저장해요")
+                            .clicked()
                         {
                             done = Some(true);
                         }
-                        if icons::icon_button(ui, Icon::Close, "취소 — 바꾸지 않고 닫습니다")
+                        if icons::icon_button(ui, Icon::Close, "취소 — 바꾸지 않고 닫아요")
                             .clicked()
                         {
                             done = Some(false);
@@ -1920,7 +1913,7 @@ impl App {
                         if icons::icon_button(
                             ui,
                             Icon::Restore2,
-                            "지우기 — 설명과 대표 메모를 비웁니다 (적용해야 저장)",
+                            "지우기 — 설명과 대표 메모를 비워요 (적용해야 저장)",
                         )
                         .clicked()
                         {
@@ -1942,10 +1935,10 @@ impl App {
                     note.pinned = dialog.pinned;
                     if self.catalog.view_read_only() {
                         self.toast =
-                            "저장된 보기 설정을 이 버전이 읽을 수 없어 바꿀 수 없습니다".into();
+                            "저장된 보기 설정을 이 버전이 읽을 수 없어 바꿀 수 없어요".into();
                     } else {
                         self.catalog.nav.set_group_note(dialog.key, note);
-                        self.toast = "설명과 대표 메모를 저장했습니다".into();
+                        self.toast = "설명과 대표 메모를 저장했어요".into();
                         self.saving.request();
                     }
                 }
@@ -2016,46 +2009,45 @@ impl App {
                 if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
                     choice = Some(false);
                 }
-                ui.label(RichText::new(format!("‘{name}’ 폴더를 삭제합니다")).strong());
+                ui.label(RichText::new(format!("‘{name}’ 폴더를 삭제해요")).strong());
                 ui.add_space(6.);
                 if with_notes {
                     ui.label(format!(
-                        "하위 폴더 {below}개도 함께 삭제되고, 메모 {all}개는 휴지통으로 옮겨집니다. 휴지통에서 메모를 복원하면 폴더도 돌아옵니다."
+                        "하위 폴더 {below}개도 함께 삭제되고, 메모 {all}개는 휴지통으로 옮겨져요. 휴지통에서 메모를 복원하면 폴더도 돌아와요."
                     ));
                     if hidden_below > 0 {
                         ui::hint(
                             ui,
-                            format!("숨긴 하위 폴더 {hidden_below}개와 그 메모도 포함됩니다"),
+                            format!("숨긴 하위 폴더 {hidden_below}개와 그 메모도 포함돼요"),
                         );
                     }
                 } else {
                     ui.label(format!(
-                        "메모 {direct}개는 지우지 않고 폴더 분류만 해제되어 미분류로 남습니다. 하위 폴더 {below}개는 한 단계 위로 올라갑니다."
+                        "메모 {direct}개는 지우지 않고 폴더 분류만 해제되어 미분류로 남아요. 하위 폴더 {below}개는 한 단계 위로 올라가요."
                     ));
                     if hidden_below > 0 {
                         ui::hint(
                             ui,
-                            format!("숨긴 하위 폴더 {hidden_below}개는 계속 숨겨집니다"),
+                            format!("숨긴 하위 폴더 {hidden_below}개는 계속 숨겨져요"),
                         );
                     }
                 }
-                ui::hint(ui, "삭제한 뒤 Ctrl+Z(실행 취소)로 되돌릴 수 있습니다");
+                ui::hint(ui, "삭제한 뒤 Ctrl+Z(실행 취소)로 되돌릴 수 있어요");
                 ui.add_space(10.);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let delete = icons::icon_button(
                         ui,
                         Icon::Trash,
                         if with_notes {
-                            "삭제 — 폴더와 메모를 휴지통으로 옮깁니다"
+                            "삭제 — 폴더와 메모를 휴지통으로 옮겨요"
                         } else {
-                            "삭제 — 폴더만 지우고 메모는 미분류로 남깁니다"
+                            "삭제 — 폴더만 지우고 메모는 미분류로 남겨요"
                         },
                     );
                     if delete.clicked() {
                         choice = Some(true);
                     }
-                    let cancel =
-                        icons::icon_button(ui, Icon::Close, "취소 — 삭제하지 않고 닫습니다");
+                    let cancel = icons::icon_button(ui, Icon::Close, "취소 — 삭제하지 않고 닫아요");
                     if !std::mem::replace(&mut dialog.focused, true) {
                         cancel.request_focus();
                     }
@@ -2628,7 +2620,7 @@ pub(super) mod tests {
         assert!(texts(&out)
             .iter()
             .any(|(t, _)| t.contains("완료하지 않은 메모 2개")));
-        let cancel = button(&out, "취소 — 바꾸지 않고 닫습니다").center();
+        let cancel = button(&out, "취소 — 바꾸지 않고 닫아요").center();
         click(&mut app, &ctx, 1200., cancel);
         assert!(app.catalog.revamp.status_dialog.is_none());
         assert_eq!(
@@ -3102,7 +3094,7 @@ pub(super) mod tests {
         run(&mut app, &ctx, 1200., vec![]);
         let out = run(&mut app, &ctx, 1200., vec![]);
         let shown = texts(&out);
-        assert!(shown.iter().any(|(t, _)| t == "잠긴 메모입니다"));
+        assert!(shown.iter().any(|(t, _)| t == "잠긴 메모예요"));
         assert!(!shown.iter().any(|(t, _)| t.contains("비밀")));
     }
 
@@ -3403,7 +3395,7 @@ pub(super) mod tests {
             let out = run(&mut app, &ctx, 1200., vec![]);
             assert!(texts(&out)
                 .iter()
-                .any(|(t, _)| t.contains("‘B’ 폴더를 삭제합니다")));
+                .any(|(t, _)| t.contains("‘B’ 폴더를 삭제해요")));
             run(&mut app, &ctx, 1200., key(cancel));
             run(&mut app, &ctx, 1200., vec![]);
             assert!(
@@ -3534,7 +3526,7 @@ pub(super) mod tests {
         run(&mut app, &ctx, 1200., key(egui::Key::Enter));
         assert_eq!(app.catalog.rename, None);
         assert_eq!(app.catalog.folders[0].title, "A");
-        assert!(app.toast.contains("비울 수 없습니다"), "{}", app.toast);
+        assert!(app.toast.contains("비울 수 없어요"), "{}", app.toast);
         // A name, trimmed.
         rename(&mut app);
         run(

@@ -194,7 +194,7 @@ mod imp {
         let listener = make();
         let owner = make();
         if listener.is_null() || owner.is_null() {
-            let _ = tx_ev.send(Event::Notice("클립보드 감시 창을 만들 수 없습니다".into()));
+            let _ = tx_ev.send(Event::Notice("클립보드 감시 창을 만들 수 없어요".into()));
             return;
         }
         let reg = |n: &str| RegisterClipboardFormatW(wide(n).as_ptr());
@@ -209,7 +209,7 @@ mod imp {
         };
         if AddClipboardFormatListener(listener) == 0 {
             let _ = tx_ev.send(Event::Notice(
-                "클립보드 변경 알림을 등록할 수 없습니다".into(),
+                "클립보드 변경 알림을 등록할 수 없어요".into(),
             ));
         }
         STATE.with(|s| {
@@ -558,7 +558,7 @@ mod imp {
                     Some(h) => prepared.push((name, *cf, h)),
                     None => {
                         free_all(&prepared);
-                        return RestoreOutcome::NotTouched("메모리를 준비하지 못했습니다".into());
+                        return RestoreOutcome::NotTouched("메모리를 준비하지 못했어요".into());
                     }
                 }
             }
@@ -572,7 +572,7 @@ mod imp {
             }
             if prepared.is_empty() {
                 free_all(&extras);
-                return RestoreOutcome::NotTouched("복원할 형식이 없습니다".into());
+                return RestoreOutcome::NotTouched("복원할 형식이 없어요".into());
             }
             let mut opened = false;
             for _ in 0..40 {
@@ -586,7 +586,7 @@ mod imp {
                 free_all(&prepared);
                 free_all(&extras);
                 return RestoreOutcome::NotTouched(
-                    "다른 프로그램이 클립보드를 사용 중입니다".into(),
+                    "다른 프로그램이 클립보드를 사용 중이에요".into(),
                 );
             }
             // Deleted while waiting: publish nothing.

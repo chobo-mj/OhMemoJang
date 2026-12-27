@@ -39,15 +39,15 @@ pub enum Spot {
     Projects,
     /// The memo list of 내 작업실.
     List,
-    /// The "편의기능" button in the left menu.
+    /// The "모아보기" button in the left menu.
     NavUtilities,
-    /// The 편의기능 page.
+    /// The 모아보기 page.
     Utilities,
     /// The calendar window's grid (and its schedule list).
     DockGrid,
-    /// The "클립보드 히스토리" button in the left menu.
+    /// The "클립보드" button in the left menu.
     NavClipboard,
-    /// The 클립보드 히스토리 page.
+    /// The 클립보드 page.
     Clipboard,
     /// The 클립보이 window.
     Clipboy,
@@ -217,7 +217,7 @@ const STEPS: &[Step] = &[
         key: K::Arrange,
         title: "스티커 한 번에 정리하기",
         text: "스티커가 많아지면 화면 오른쪽에 제목만 한 줄씩 가지런히 세울 수 있어요. 제목 줄을 누르면 다시 펼쳐져요.",
-        todo: "스티커 위쪽 빈 곳을 우클릭 → 화면 오른쪽에 정렬 → 모두 제목만 보이게",
+        todo: "스티커 위쪽의 ⋯을 누르고, 메뉴 아래쪽에서 줄 세 개 모양의 ‘모두 제목만’을 눌러 보세요.",
     },
     Step {
         key: K::Filter,
@@ -234,19 +234,19 @@ const STEPS: &[Step] = &[
     Step {
         key: K::Journal,
         title: "업무일지에서 확인하기",
-        text: "편의기능 › 업무일지에는 완료한 일이 날짜별로 모여요. 하루나 한 달을 돌아볼 때 좋아요. 항목마다 댓글도 남길 수 있어요.",
-        todo: "왼쪽 메뉴의 ‘편의기능’을 눌러 방금 완료한 일을 찾아보세요.",
+        text: "모아보기 › 업무일지에는 완료한 일이 날짜별로 모여요. 하루나 한 달을 돌아볼 때 좋아요. 항목마다 댓글도 남길 수 있어요.",
+        todo: "왼쪽 메뉴의 ‘모아보기’를 눌러 방금 완료한 일을 찾아보세요.",
     },
     Step {
         key: K::Clipboard,
-        title: "클립보드 히스토리",
-        text: "Ctrl+C로 복사한 글·링크·표·이미지가 ‘클립보드 히스토리’에 저절로 모여요. 항목을 한 번 누르면 다시 복사되니 Ctrl+V로 붙여 넣으면 돼요. 위쪽 검색과 필터로 찾고, 압정을 누르면 맨 위에 고정돼요. 비밀번호처럼 민감한 걸 복사할 땐 ‘일시 중지’를 눌러요.",
-        todo: "왼쪽 메뉴의 ‘클립보드 히스토리’를 눌러 보세요.",
+        title: "복사한 것 다시 꺼내기",
+        text: "Ctrl+C로 복사한 글·링크·표·그림이 ‘클립보드’에 저절로 모여요. 두 번 누르면 다시 복사되니 Ctrl+V로 붙여 넣으면 돼요. 압정을 누르면 맨 위에 고정돼요. 비밀번호를 복사할 땐 ‘기록 중’을 눌러 잠시 멈춰요.",
+        todo: "왼쪽 메뉴의 ‘클립보드’를 눌러 보세요.",
     },
     Step {
         key: K::Clipboy,
         title: "클립보이로 바로 붙여 넣기",
-        text: "Alt+V를 누르면 최근에 복사한 100개를 담은 ‘클립보이’가 커서 옆에 떠요. 항목을 누르면 지금 커서 자리에 바로 붙여 넣어지고, ‘복사’는 클립보드에만 담아요. 위쪽 압정을 꽂으면 다른 곳을 눌러도 닫히지 않고, ‘전체비우기’는 압정·코멘트 항목만 남겨요.",
+        text: "글을 쓰다가 Alt+V를 누르면 최근에 복사한 것이 커서 옆에 떠요. 고르면 그 자리에 바로 붙어요. 위쪽 압정을 꽂으면 다른 곳을 눌러도 닫히지 않아요.",
         todo: "연습 스티커 본문 끝을 누르고 Alt+V → ‘클립보이 연습 · 붙여넣기 성공!’을 눌러 보세요.",
     },
     Step {
@@ -275,14 +275,14 @@ const STEPS: &[Step] = &[
     },
     Step {
         key: K::Stand,
-        title: "스탠딩 캘린더",
-        text: "스탠딩 버튼을 누르면 캘린더가 지금 크기 그대로 바탕화면에 세워져요. 바탕화면 아이콘이 그 위에 올라가고, 같은 자리를 다시 누르면 풀려요.\n⚠ Windows 11 24H2에서는 스탠딩 캘린더가 동작하지 않아요. 그럴 땐 분리창으로 쓰세요.",
-        todo: "분리창의 받침대 모양 스탠딩 버튼을 눌러 보세요.",
+        title: "캘린더를 바탕화면에 고정하기",
+        text: "고정 단추를 누르면 캘린더가 지금 크기 그대로 바탕화면에 붙어요. 다른 창은 늘 그 앞에 오고, 바탕화면을 보면 캘린더가 있어요. 같은 단추를 다시 누르면 풀려요. 그 자리의 바탕화면 아이콘은 가려지니 빈 곳에 두세요.",
+        todo: "캘린더 창 위쪽의 받침대 모양 단추를 눌러 보세요.",
     },
     Step {
         key: K::End,
         title: "다 됐어요! 🎉",
-        text: "핵심 기능은 모두 해 봤어요. 일정·알람·잠금, 휴지통, 나만의 위키는 ‘나만의 위키 › 사용법’에 정리돼 있어요. 나머지는 왼쪽 아래 ‘설정’에서 천천히 읽어 보세요.",
+        text: "중요한 기능은 모두 해 봤어요. 나머지는 ‘위키 › 사용법’에 짧게 정리해 두었어요. 언제든 설정 › 정보에서 다시 볼 수 있어요.",
         todo: "",
     },
 ];
@@ -2063,23 +2063,38 @@ fn arrange_demo(p: &egui::Painter, rect: egui::Rect, t: f64) {
         let menu =
             egui::Rect::from_min_size(screen.min + Vec2::new(150., 16.), Vec2::new(120., 52.));
         p.rect_filled(menu, 4., Color32::WHITE);
-        for (k, s) in [
-            "스티커 정렬 ›",
-            "화면 오른쪽에 정렬 ›",
-            "모두 제목만 보이게",
-        ]
-        .iter()
-        .enumerate()
-        {
-            p.text(
-                menu.min + Vec2::new(5., 3. + k as f32 * 16.),
-                egui::Align2::LEFT_TOP,
-                *s,
-                font(9.),
-                INK,
-            );
+        // The lower part of the memo's panel: small pictures of the result.
+        for k in 0..6 {
+            let c = menu.min + Vec2::new(12. + k as f32 * 19., 14.);
+            let ink = INK.gamma_multiply(if k == 4 { 1. } else { 0.35 });
+            if k == 4 {
+                let lit = egui::Rect::from_center_size(c, Vec2::splat(18.));
+                p.rect_filled(lit, 4., crate::ui::ACCENT.gamma_multiply(0.3));
+                for y in [-4., 0., 4.] {
+                    p.hline(
+                        c.x - 5.0..=c.x + 5.,
+                        c.y + y,
+                        egui::Stroke::new(1.6_f32, ink),
+                    );
+                }
+            } else {
+                let r = egui::Rect::from_center_size(c, Vec2::new(11., 9.));
+                p.rect_stroke(
+                    r,
+                    2.,
+                    egui::Stroke::new(1.2_f32, ink),
+                    egui::StrokeKind::Inside,
+                );
+            }
         }
-        cursor(p, menu.min + Vec2::new(60., 40.));
+        p.text(
+            menu.min + Vec2::new(8., 30.),
+            egui::Align2::LEFT_TOP,
+            "모두 제목만",
+            font(10.),
+            INK,
+        );
+        cursor(p, menu.min + Vec2::new(90., 18.));
     }
 }
 
@@ -2149,7 +2164,7 @@ fn stand_demo(p: &egui::Painter, rect: egui::Rect, t: f64) {
     } else {
         mini_calendar(p, cal);
     }
-    // Desktop icons on the left and, once it stands, one over the calendar.
+    // Desktop icons on the left; the calendar stands beside them.
     let icon = |at: egui::Pos2| {
         p.rect_filled(
             egui::Rect::from_min_size(at, Vec2::splat(16.)),
@@ -2161,7 +2176,6 @@ fn stand_demo(p: &egui::Painter, rect: egui::Rect, t: f64) {
         icon(desk.min + Vec2::new(14., 10. + k as f32 * 30.));
     }
     if pinned {
-        icon(cal.min + Vec2::new(20., 30.));
         p.text(
             egui::pos2(desk.left() + 40., desk.bottom() - 8.),
             egui::Align2::LEFT_BOTTOM,
@@ -2347,7 +2361,7 @@ fn journal_demo(p: &egui::Painter, rect: egui::Rect, t: f64) {
     p.rect_filled(area, 6., Color32::WHITE);
     let side = egui::Rect::from_min_size(area.min, Vec2::new(86., area.height()));
     p.rect_filled(side, 6., Color32::from_gray(238));
-    for (k, s) in ["내 작업실", "캘린더", "편의기능"].iter().enumerate() {
+    for (k, s) in ["내 작업실", "캘린더", "모아보기"].iter().enumerate() {
         let r = egui::Rect::from_min_size(
             side.min + Vec2::new(4., 8. + k as f32 * 22.),
             Vec2::new(78., 18.),

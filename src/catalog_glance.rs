@@ -161,8 +161,8 @@ impl App {
                         ui::empty_state(
                             ui,
                             Icon::Notes,
-                            "선택한 메모가 없습니다",
-                            "목록에서 메모를 고르면 여기에서 바로 읽고 고칠 수 있습니다",
+                            "선택한 메모가 없어요",
+                            "목록에서 메모를 고르면 여기에서 바로 읽고 고칠 수 있어요",
                         );
                     }
                 }
@@ -245,7 +245,7 @@ impl App {
             }
         }
         ui.add_space(8.);
-        ui::hint(ui, "메모를 고르면 여기에서 바로 읽고 고칠 수 있습니다");
+        ui::hint(ui, "메모를 고르면 여기에서 바로 읽고 고칠 수 있어요");
         pick
     }
 }
@@ -298,7 +298,7 @@ mod tests {
         ] {
             assert!(shown.iter().any(|t| t == want), "{want}: {shown:?}");
         }
-        assert!(!shown.iter().any(|t| t == "선택한 메모가 없습니다"));
+        assert!(!shown.iter().any(|t| t == "선택한 메모가 없어요"));
         // A memo there opens in the preview.
         let at = texts(&out)
             .into_iter()
@@ -317,7 +317,7 @@ mod tests {
         let ctx = egui::Context::default();
         run(&mut app, &ctx, 1200., vec![]);
         let out = run(&mut app, &ctx, 1200., vec![]);
-        text_at(&out, "선택한 메모가 없습니다");
+        text_at(&out, "선택한 메모가 없어요");
         text_at(&out, "단축키");
         let shown: Vec<String> = texts(&out).into_iter().map(|(t, _)| t).collect();
         assert!(

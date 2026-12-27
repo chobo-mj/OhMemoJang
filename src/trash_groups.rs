@@ -238,7 +238,7 @@ impl App {
             self.trash_targets(items, request.kind == PurgeKind::Memo, true)
         };
         if current != request.targets {
-            self.toast = "확인 중에 휴지통이 변경되었습니다. 대상을 다시 확인해 주세요.".into();
+            self.toast = "확인 중에 휴지통이 변경되었어요. 대상을 다시 확인해 주세요.".into();
             return None;
         }
         let description = self.trash_purge_counts(&current);
@@ -259,7 +259,7 @@ impl App {
         self.desktop.trash_selection.clear();
         self.desktop.trash_selected_groups.clear();
         crate::lists::CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Some(format!("{description} 영구삭제를 완료했습니다"))
+        Some(format!("{description} 영구삭제를 완료했어요"))
     }
 
     pub fn restore_trash_items(&mut self) {
@@ -287,7 +287,7 @@ impl App {
         }
         self.desktop.trash_selection.clear();
         self.desktop.trash_selected_groups.clear();
-        self.toast = format!("{} 복원을 완료했습니다", self.trash_purge_counts(&targets));
+        self.toast = format!("{} 복원을 완료했어요", self.trash_purge_counts(&targets));
     }
 
     pub fn restore_trash_tabs(&mut self, i: usize, ids: &BTreeSet<u64>) -> bool {
@@ -473,7 +473,7 @@ impl App {
         }
         self.extra.deleted_wiki_tabs.insert(t);
         let name = self.group_name(Group::Wiki(t));
-        self.toast = format!("‘{name}’ 탭과 메모 {count}개를 휴지통으로 옮겼습니다");
+        self.toast = format!("‘{name}’ 탭과 메모 {count}개를 휴지통으로 옮겼어요");
     }
 
     /// Delete a catalog folder, its subfolders and all their memos.
@@ -515,7 +515,7 @@ impl App {
             self.catalog.folder_selected = None;
         }
         let name = self.catalog.folders[f].title.clone();
-        self.toast = format!("‘{name}’ 폴더와 메모 {count}개를 휴지통으로 옮겼습니다");
+        self.toast = format!("‘{name}’ 폴더와 메모 {count}개를 휴지통으로 옮겼어요");
     }
 
     /// Bring back the tab or folders a memo lives in, so a restored memo is
@@ -547,7 +547,7 @@ impl App {
             self.restore_note(i);
         }
         let name = self.group_name(g);
-        self.toast = format!("‘{name}/’ 와 메모 {count}개를 복구했습니다");
+        self.toast = format!("‘{name}/’ 와 메모 {count}개를 복구했어요");
     }
 
     fn revive_group_containers(&mut self, g: Group) {

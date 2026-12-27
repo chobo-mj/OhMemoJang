@@ -414,7 +414,7 @@ impl Note {
     pub fn refresh_done(&mut self) {
         if !self.repeat.is_none() && self.date.is_some() {
             // It has no end, so it is never done as a whole. One that was
-            // (before 2.8 a tick completed all of it) was done that day.
+            // (before 3.0 a tick completed all of it) was done that day.
             if std::mem::take(&mut self.done) && self.occurrence_completed.is_empty() {
                 let at = self.completed.unwrap_or_else(|| Local::now().naive_local());
                 if let Some(day) = self.last_on(at.date()).or(self.date) {
@@ -557,7 +557,7 @@ impl Workspace {
             Note::new("떠오른 아이디어 모으기", None, 4),
             Note::new("하루 마무리 정리", Some(today), 5),
         ];
-        notes[0].body = "캘린더 가독성을 높이고 메모와 일정을 자연스럽게 연결합니다.".into();
+        notes[0].body = "캘린더 가독성을 높이고 메모와 일정을 자연스럽게 연결해요.".into();
         notes[0].has_image = true;
         notes[1].has_table = true;
         notes[2].has_link = true;

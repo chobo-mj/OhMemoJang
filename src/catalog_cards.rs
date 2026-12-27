@@ -736,9 +736,9 @@ impl App {
         ui::hint(
             ui,
             if searching {
-                "검색에 맞는 프로젝트가 없습니다"
+                "검색에 맞는 프로젝트가 없어요"
             } else {
-                "보이는 프로젝트가 없습니다 · 숨기거나 지운 프로젝트는 카드로 보이지 않습니다"
+                "보이는 프로젝트가 없어요 · 숨기거나 지운 프로젝트는 카드로 보이지 않아요"
             },
         );
         ui.horizontal(|ui| {
@@ -1123,9 +1123,9 @@ impl App {
                     }
                     ui.label(RichText::new(text).small().color(tone.muted))
                         .on_hover_text(if card.narrowed {
-                            "필터·검색에 맞는 미완료 메모만 나열합니다 (위 숫자는 프로젝트 전체)"
+                            "필터·검색에 맞는 미완료 메모만 나열해요 (위 숫자는 프로젝트 전체)"
                         } else {
-                            "카드에 보이지 않는 미완료 메모 — 프로젝트를 열면 모두 보입니다"
+                            "카드에 보이지 않는 미완료 메모 — 프로젝트를 열면 모두 보여요"
                         });
                 });
             }
@@ -1676,7 +1676,7 @@ mod tests {
     fn k04_columns_follow_the_width_and_cards_never_overlap() {
         let mut app = fixture();
         app.data.projects[0] =
-            "아주 긴 프로젝트 이름이 카드 폭을 훌쩍 넘어도 한 줄로 잘려야 합니다".into();
+            "아주 긴 프로젝트 이름이 카드 폭을 훌쩍 넘어도 한 줄로 잘려야 해요".into();
         for k in 0..10 {
             app.data.projects.push(format!("프로젝트 {k}"));
         }

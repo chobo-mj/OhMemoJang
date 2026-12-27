@@ -10,8 +10,8 @@ fn busy_app(count: usize) -> App {
     a.extra.wiki_tabs = vec!["하나".into(), "둘".into()];
     for k in 0..count {
         let mut n = template.clone();
-        n.title = format!("메모 {k} 제목입니다");
-        n.body = "본문 내용입니다. 여러 줄\n두 번째 줄 ".repeat(8);
+        n.title = format!("메모 {k} 제목이에요");
+        n.body = "본문 내용이에요. 여러 줄\n두 번째 줄 ".repeat(8);
         n.date = Some(today + chrono::Duration::days((k % 60) as i64 - 20));
         n.created = today.and_hms_opt(9, 0, 0).unwrap() - chrono::Duration::minutes(k as i64);
         n.wiki = k % 3 == 0;

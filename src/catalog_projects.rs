@@ -842,8 +842,7 @@ impl App {
                     #[cfg(feature = "catalog-revamp")]
                     let mut pin = None;
                     r.context_menu(|ui| {
-                        if menu_cmd(ui, crate::icons::Icon::Detach, "독립 편집창 열기").clicked()
-                        {
+                        if menu_cmd(ui, crate::icons::Icon::Detach, "크게 열기").clicked() {
                             self.open_note(id);
                             ui.close_menu();
                         }
@@ -892,7 +891,7 @@ impl App {
                                 }
                                 if menu_cmd(ui, crate::icons::Icon::Unlink, "프로젝트 분류 해제")
                                     .on_hover_text(
-                                        "프로젝트에서만 빼고 미분류로 옮깁니다 (실행 취소 가능)",
+                                        "프로젝트에서만 빼고 미분류로 옮겨요 (실행 취소 가능)",
                                     )
                                     .clicked()
                                 {

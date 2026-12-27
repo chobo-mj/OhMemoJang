@@ -469,7 +469,7 @@ impl App {
             crate::ui::empty_state(
                 ui,
                 crate::icons::Icon::Search,
-                "일치하는 표가 없습니다",
+                "일치하는 표가 없어요",
                 "다른 검색어로 찾아보세요",
             );
         }
@@ -585,11 +585,11 @@ impl App {
                                                                 response
                                                             } else {
                                                                 response.on_hover_text(
-                                                                    "클릭하면 이미지가 복사됩니다",
+                                                                    "클릭하면 이미지가 복사돼요",
                                                                 )
                                                             });
                                                         } else {
-                                                            ui.label("이미지를 표시할 수 없습니다");
+                                                            ui.label("이미지를 표시할 수 없어요");
                                                         }
                                                     },
                                                 );
@@ -698,7 +698,7 @@ impl App {
             self.run_content_action(ui, ContentAction::Export, keys);
         }
         if sources.is_empty() {
-            ui.label("선택한 날짜에 생성된 이미지가 없습니다");
+            ui.label("선택한 날짜에 생성된 이미지가 없어요");
         }
         self.content_delete_dialog(ui.ctx(), true);
     }
@@ -717,7 +717,7 @@ impl App {
         let Some(sources): Option<Vec<_>> =
             keys.iter().map(|&key| self.content_source(key)).collect()
         else {
-            self.toast = "항목이 변경되었습니다. 다시 선택하세요".into();
+            self.toast = "항목이 변경되었어요. 다시 선택하세요".into();
             return;
         };
         match action {
@@ -740,7 +740,7 @@ impl App {
                         .and_then(|_| {
                             copy_rgba(picture.width, picture.height, picture.rgba().into_owned())
                         })
-                        .map(|_| "이미지를 복사했습니다".into())
+                        .map(|_| "이미지를 복사했어요".into())
                         .unwrap_or_else(|e| format!("복사 실패: {e}"));
                 }
             }
@@ -755,7 +755,7 @@ impl App {
                                 image.into_raw(),
                             )
                         })
-                        .map(|_| "표 이미지를 복사했습니다".into())
+                        .map(|_| "표 이미지를 복사했어요".into())
                         .unwrap_or_else(|e| format!("복사 실패: {e}"));
                 }
             }
@@ -806,7 +806,7 @@ impl App {
                     let result = crate::clipboard_copy::Clipboard::new()
                         .and_then(|mut clipboard| clipboard.set_html(html, Some(plain)));
                     self.toast = result
-                        .map(|_| format!("표 {}개를 복사했습니다", keys.len()))
+                        .map(|_| format!("표 {}개를 복사했어요", keys.len()))
                         .unwrap_or_else(|e| format!("복사 실패: {e}"));
                 } else {
                     let html = format!(
@@ -818,7 +818,7 @@ impl App {
                         .set_file_name("tables.html");
                     self.ask_file(ui.ctx(), Pick::Save, dialog, move |app, path| {
                         app.toast = std::fs::write(path, html)
-                            .map(|_| format!("표 {count}개를 저장했습니다"))
+                            .map(|_| format!("표 {count}개를 저장했어요"))
                             .unwrap_or_else(|e| format!("저장 실패: {e}"));
                     });
                 }
@@ -840,7 +840,7 @@ impl App {
         self.ask_file(ctx, Pick::Save, dialog, move |app, path| {
             app.toast = picture_png(&picture)
                 .and_then(|bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()))
-                .map(|_| "이미지를 저장했습니다".into())
+                .map(|_| "이미지를 저장했어요".into())
                 .unwrap_or_else(|e| format!("저장 실패: {e}"));
         });
     }
@@ -853,7 +853,7 @@ impl App {
         let modal = egui::Modal::new(egui::Id::new("delete_collected_content")).show(ctx, |ui| {
             ui.heading(format!("선택 {kind} 삭제"));
             ui.label(format!(
-                "선택한 {kind} {}개를 원본 메모에서 삭제합니다.",
+                "선택한 {kind} {}개를 원본 메모에서 삭제해요.",
                 self.content_purge.len()
             ));
             crate::ui::dialog_buttons(ui, "삭제", "취소")
@@ -864,9 +864,9 @@ impl App {
         } else if confirm {
             let targets = std::mem::take(&mut self.content_purge);
             if self.delete_content(&targets) {
-                self.toast = format!("{kind} {}개를 삭제했습니다", targets.len());
+                self.toast = format!("{kind} {}개를 삭제했어요", targets.len());
             } else {
-                self.toast = "선택한 항목이 바뀌었습니다. 다시 선택하세요".into();
+                self.toast = "선택한 항목이 바뀌었어요. 다시 선택하세요".into();
             }
         }
     }
@@ -927,7 +927,7 @@ fn table_html(table: &Table) -> String {
 
 fn copy_rgba(width: usize, height: usize, pixels: Vec<u8>) -> Result<(), String> {
     if width.checked_mul(height).and_then(|n| n.checked_mul(4)) != Some(pixels.len()) {
-        return Err("이미지 픽셀 데이터를 읽을 수 없습니다".into());
+        return Err("이미지 픽셀 데이터를 읽을 수 없어요".into());
     }
     crate::clipboard_copy::Clipboard::new()
         .and_then(|mut c| {
@@ -942,7 +942,7 @@ fn copy_rgba(width: usize, height: usize, pixels: Vec<u8>) -> Result<(), String>
 
 fn validate_picture(p: &Picture) -> Result<(), String> {
     if p.width == 0 || p.height == 0 || p.width > 8192 || p.height > 8192 {
-        return Err("이미지 크기 또는 픽셀 데이터가 올바르지 않습니다".into());
+        return Err("이미지 크기 또는 픽셀 데이터가 올바르지 않아요".into());
     }
     Ok(())
 }
@@ -977,7 +977,7 @@ fn picture_texture(
     ));
     // A small thumbnail, not the full picture.
     crate::lists::texture(ui.ctx(), id, || crate::storage::thumbnail(picture))
-        .ok_or_else(|| "이미지를 읽을 수 없습니다".into())
+        .ok_or_else(|| "이미지를 읽을 수 없어요".into())
 }
 
 fn safe_stem(name: &str) -> String {
@@ -1023,7 +1023,7 @@ fn write_unique_png(folder: &Path, stem: &str, bytes: &[u8]) -> Result<PathBuf, 
             Err(e) => return Err(e.to_string()),
         }
     }
-    Err("같은 이름의 파일이 너무 많습니다".into())
+    Err("같은 이름의 파일이 너무 많아요".into())
 }
 
 fn save_icon(ui: &mut egui::Ui) -> egui::Response {
@@ -1118,7 +1118,7 @@ impl Letters {
 }
 
 fn table_image(table: &Table) -> Result<image::RgbaImage, String> {
-    let letters = Letters::new(17.).ok_or("표 이미지 복사에 필요한 글꼴을 읽지 못했습니다")?;
+    let letters = Letters::new(17.).ok_or("표 이미지 복사에 필요한 글꼴을 읽지 못했어요")?;
     let columns = table.cells.iter().map(Vec::len).max().unwrap_or(0);
     if columns == 0 || table.cells.is_empty() || columns > 20 || table.cells.len() > 100 {
         return Err("복사할 표의 크기를 확인해 주세요".into());
@@ -1139,7 +1139,7 @@ fn table_image(table: &Table) -> Result<image::RgbaImage, String> {
         .collect();
     let total: u32 = heights.iter().sum::<u32>() + 1;
     if total > 8192 {
-        return Err("표가 너무 길어 이미지로 복사할 수 없습니다. 표로 복사를 사용해 주세요".into());
+        return Err("표가 너무 길어 이미지로 복사할 수 없어요. 표로 복사를 사용해 주세요".into());
     }
     let line = image::Rgba([205, 205, 200, 255]);
     let mut image = image::RgbaImage::from_pixel(

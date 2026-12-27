@@ -2157,10 +2157,10 @@ impl App {
                     ui.add_space(self.revamp_indent(ui, depth));
                     ui.label(
                         RichText::new(match why {
-                            Empty::Inbox => "분류할 메모가 없습니다",
-                            Empty::NoMatch => "조건에 맞는 메모가 없습니다",
-                            Empty::Nothing => "메모가 없습니다",
-                            Empty::Invalid => "대상 없음 — 스마트 폴더의 조건을 고쳐야 합니다",
+                            Empty::Inbox => "분류할 메모가 없어요",
+                            Empty::NoMatch => "조건에 맞는 메모가 없어요",
+                            Empty::Nothing => "메모가 없어요",
+                            Empty::Invalid => "대상 없음 — 스마트 폴더의 조건을 고쳐야 해요",
                         })
                         .color(ui::t(ui).muted),
                     );
@@ -2169,7 +2169,7 @@ impl App {
             Row::RootDrop => {
                 let r = ui.add_sized(
                     [ui.available_width(), height],
-                    egui::Label::new("여기로 끌면 최상위 폴더가 됩니다").sense(Sense::hover()),
+                    egui::Label::new("여기로 끌면 최상위 폴더가 돼요").sense(Sense::hover()),
                 );
                 self.catalog_folder_drop(ui, &r, None);
             }

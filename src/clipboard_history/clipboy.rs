@@ -422,7 +422,7 @@ impl Clipboy {
                                 RichText::new(if collecting {
                                     "다른 프로그램에서 Ctrl+C로 복사하면 여기에 쌓여요"
                                 } else {
-                                    "클립보드 히스토리에서 수집을 켜 주세요"
+                                    "클립보드 화면에서 기록을 켜 주세요"
                                 })
                                 .size(12.)
                                 .color(tone.muted),

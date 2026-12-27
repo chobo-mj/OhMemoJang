@@ -488,14 +488,14 @@ impl App {
                                     Destination::WikiFolder(folder) => {
                                         if d.source.folder {
                                             if !self.move_folder(d.source.note, folder) {
-                                                self.toast="폴더의 자기 자신/하위 폴더 안으로는 이동할 수 없습니다".into();
+                                                self.toast="폴더의 자기 자신/하위 폴더 안으로는 이동할 수 없어요".into();
                                             }
                                         } else if self.data.notes[d.source.note].wiki {
                                             let tab = folder.map(|f| self.extra.folders[f].tab);
                                             let n = &mut self.data.notes[d.source.note];
                                             n.folder = folder;
                                             n.wiki_tab = tab;
-                                            self.toast = "위키 메모를 분류했습니다".into();
+                                            self.toast = "위키 메모를 분류했어요".into();
                                         }
                                     }
                                     Destination::WikiTab(tab) => {
@@ -505,7 +505,7 @@ impl App {
                                             let n = &mut self.data.notes[d.source.note];
                                             n.folder = None;
                                             n.wiki_tab = Some(tab);
-                                            self.toast = "위키 메모를 분류했습니다".into();
+                                            self.toast = "위키 메모를 분류했어요".into();
                                         }
                                     }
                                     Destination::Parent(parent) => {
@@ -513,8 +513,7 @@ impl App {
                                             && !self.data.reparent(d.source.note, parent)
                                         {
                                             self.toast =
-                                                "자기 자신 또는 순환 관계는 만들 수 없습니다"
-                                                    .into();
+                                                "자기 자신 또는 순환 관계는 만들 수 없어요".into();
                                         }
                                     }
                                 }

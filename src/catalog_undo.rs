@@ -121,7 +121,7 @@ impl App {
     /// 모두 접기/펼치기 with a toast that can put the groups back.
     pub(super) fn revamp_expand_all_undoable(&mut self, open: bool) {
         if self.revamp_searching() {
-            self.toast = "검색 중에는 결과 경로가 자동으로 펼쳐집니다".into();
+            self.toast = "검색 중에는 결과 경로가 자동으로 펼쳐져요".into();
             return;
         }
         let tab = self.revamp_tab();
@@ -136,9 +136,9 @@ impl App {
         };
         self.revamp_expand_all(open);
         self.toast = if open {
-            "모든 그룹을 펼쳤습니다"
+            "모든 그룹을 펼쳤어요"
         } else {
-            "모든 그룹을 접었습니다"
+            "모든 그룹을 접었어요"
         }
         .into();
         self.revamp_offer(ToastAction::View(Box::new(undo)));
@@ -193,7 +193,7 @@ impl App {
             }
         }
         self.catalog.dragging = None;
-        self.toast = "되돌렸습니다".into();
+        self.toast = "되돌렸어요".into();
     }
 }
 
@@ -299,7 +299,7 @@ mod tests {
         app.data.notes[4].done = false;
         app.catalog_history(false);
         assert!(app.data.notes[5].done, "nothing undone");
-        assert!(app.toast.contains("되돌릴 수 없습니다"), "{}", app.toast);
+        assert!(app.toast.contains("되돌릴 수 없어요"), "{}", app.toast);
     }
 
     #[test]
@@ -341,7 +341,7 @@ mod tests {
         assert_eq!(app.catalog.nav.status(0), ProjectStatus::Archived);
         app.catalog_toast_press();
         assert_eq!(app.catalog.nav.status(0), ProjectStatus::Active);
-        assert_eq!(app.toast, "되돌렸습니다");
+        assert_eq!(app.toast, "되돌렸어요");
         assert_eq!(app.catalog_toast_button(), None, "once");
     }
 }

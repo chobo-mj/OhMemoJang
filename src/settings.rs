@@ -712,11 +712,11 @@ impl App {
                     self.desktop.last_action = if !self.saving.error.is_empty()
                         || self.saving_dir().as_ref() != Some(&dir)
                     {
-                        "저장 상태를 확인할 수 없어 백업하지 않았습니다".into()
+                        "저장 상태를 확인할 수 없어 백업하지 않았어요".into()
                     } else {
                         match crate::storage::backup(&dir) {
-                            Ok(p) => format!("백업했습니다: {}", p.display()),
-                            Err(e) => format!("백업하지 못했습니다: {e}"),
+                            Ok(p) => format!("백업했어요: {}", p.display()),
+                            Err(e) => format!("백업하지 못했어요: {e}"),
                         }
                     };
                 }
@@ -725,7 +725,7 @@ impl App {
                 }
                 crate::ui::tip(
                     ui,
-                    "하루에 한 번 자동으로도 백업해요.\n복원하기 전에 지금 데이터를 한 번 더 백업하니 안심하세요.\n백업 폴더의 data.db를 고르면 됩니다.",
+                    "하루에 한 번 자동으로도 백업해요.\n복원하기 전에 지금 데이터를 한 번 더 백업하니 안심하세요.\n백업 폴더의 data.db를 고르면 돼요.",
                 );
             });
         });

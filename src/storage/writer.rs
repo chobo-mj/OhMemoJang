@@ -49,10 +49,10 @@ impl From<String> for Failure {
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Replaced => f.write_str("저장 폴더에 다른 메모가 들어 있습니다"),
-            Self::Empty => f.write_str("저장 폴더가 비어 있습니다"),
+            Self::Replaced => f.write_str("저장 폴더에 다른 메모가 들어 있어요"),
+            Self::Empty => f.write_str("저장 폴더가 비어 있어요"),
             Self::Refused(Refused::InUse(who) | Refused::Elsewhere(who)) => {
-                write!(f, "{who}에서 이 폴더를 쓰고 있습니다")
+                write!(f, "{who}에서 이 폴더를 쓰고 있어요")
             }
             Self::Other(e) => f.write_str(e),
         }
@@ -122,7 +122,7 @@ impl Writer {
             Ok(done) => Some(done),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => Some(Done::Saved(Err(Failure::Other(
-                "저장 작업이 멈췄습니다".into(),
+                "저장 작업이 멈췄어요".into(),
             )))),
         }
     }
@@ -131,7 +131,7 @@ impl Writer {
             match self.wait(longest) {
                 Some(Done::Saved(result)) => return result,
                 Some(Done::BackedUp(_)) => {}
-                None => return Err(Failure::Other("저장 폴더가 응답하지 않습니다".into())),
+                None => return Err(Failure::Other("저장 폴더가 응답하지 않아요".into())),
             }
         }
     }
@@ -246,7 +246,7 @@ fn save(
         return Err(Failure::Empty);
     };
     for p in &job.pictures {
-        write_picture(dir, p).map_err(|e| format!("그림을 저장하지 못했습니다: {e}"))?;
+        write_picture(dir, p).map_err(|e| format!("그림을 저장하지 못했어요: {e}"))?;
     }
     let notes: Vec<(usize, &NoteRec)> = job.notes.iter().map(|(i, r)| (*i, r)).collect();
     write(&mut open.db, &notes, job.count, job.meta.as_ref())?;

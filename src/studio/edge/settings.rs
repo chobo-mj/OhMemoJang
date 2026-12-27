@@ -292,9 +292,9 @@ pub(super) fn sides_map(
             let mut tip = format!(
                 "{name} · {}",
                 if on {
-                    "켜짐 · 누르면 끕니다"
+                    "켜짐 · 누르면 꺼요"
                 } else {
-                    "꺼짐 · 누르면 켭니다"
+                    "꺼짐 · 누르면 켜요"
                 }
             );
             if n > 0 {

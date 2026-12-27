@@ -130,7 +130,7 @@ impl Dialog {
         if view.read_only {
             ui::hint(
                 ui,
-                "이 버전이 읽을 수 없는 폴더 보기 설정이 저장되어 있어 숨김을 바꿀 수 없습니다. 저장된 설정은 그대로 보존됩니다.",
+                "이 버전이 읽을 수 없는 폴더 보기 설정이 저장되어 있어 숨김을 바꿀 수 없어요. 저장된 설정은 그대로 보존돼요.",
             );
         }
         ui.horizontal(|ui| {
@@ -205,9 +205,9 @@ impl Dialog {
                     ui::hint(
                         ui,
                         match (self.tab, self.query.trim().is_empty()) {
-                            (_, false) => "검색 결과가 없습니다",
-                            (DialogTab::Reveal, true) => "숨긴 폴더가 없습니다",
-                            (DialogTab::Hide, true) => "숨길 수 있는 폴더가 없습니다",
+                            (_, false) => "검색 결과가 없어요",
+                            (DialogTab::Reveal, true) => "숨긴 폴더가 없어요",
+                            (DialogTab::Hide, true) => "숨길 수 있는 폴더가 없어요",
                         },
                     );
                     return;
@@ -281,7 +281,7 @@ impl Dialog {
         ui.add_space(6.);
         if self.confirm_all {
             ui.label(format!(
-                "숨긴 폴더 {}개를 모두 나타낼까요? 폴더와 메모는 바뀌지 않으며 ‘실행 취소’로 되돌릴 수 있습니다.",
+                "숨긴 폴더 {}개를 모두 나타낼까요? 폴더와 메모는 바뀌지 않으며 ‘실행 취소’로 되돌릴 수 있어요.",
                 view.hidden_count
             ));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -313,9 +313,9 @@ impl Dialog {
                 })
                 .inner
                 .on_disabled_hover_text(if view.read_only {
-                    "숨김을 바꿀 수 없는 상태입니다"
+                    "숨김을 바꿀 수 없는 상태예요"
                 } else {
-                    "선택한 폴더가 없습니다"
+                    "선택한 폴더가 없어요"
                 });
             if apply.clicked() {
                 command = Some(match self.tab {
@@ -371,20 +371,20 @@ impl Dialog {
                     format!("선택 {}개", ids.len())
                 } else {
                     format!(
-                        "선택 {}개 · 부모 경로 {}개가 함께 표시됩니다.",
+                        "선택 {}개 · 부모 경로 {}개가 함께 표시돼요.",
                         ids.len(),
                         along.len()
                     )
                 });
                 if !along.is_empty() {
-                    lines.push("부모 폴더의 직접 소속 메모도 보입니다.".into());
+                    lines.push("부모 폴더의 직접 소속 메모도 보여요.".into());
                 }
                 if below_shown > 0 {
-                    lines.push(format!("하위 폴더 {below_shown}개도 함께 표시됩니다."));
+                    lines.push(format!("하위 폴더 {below_shown}개도 함께 표시돼요."));
                 }
                 if !below_kept.is_empty() {
                     lines.push(format!(
-                        "선택한 폴더 아래의 {}개는 계속 숨겨집니다.",
+                        "선택한 폴더 아래의 {}개는 계속 숨겨져요.",
                         below_kept.len()
                     ));
                 }
@@ -396,7 +396,7 @@ impl Dialog {
                     .filter(|&f| after[f] && !view.hidden[f])
                     .count();
                 lines.push(format!(
-                    "선택 {}개 · 하위 포함 {newly}개가 이 보기에서 숨겨집니다. 폴더와 메모는 삭제되지 않습니다.",
+                    "선택 {}개 · 하위 포함 {newly}개가 이 보기에서 숨겨져요. 폴더와 메모는 삭제되지 않아요.",
                     ids.len()
                 ));
             }
@@ -461,11 +461,11 @@ impl App {
     fn revamp_commit_visibility(&mut self, changes: Vec<Change>) {
         if self.catalog.view_read_only() {
             self.toast =
-                "저장된 폴더 보기 설정을 이 버전이 읽을 수 없어 숨김을 바꿀 수 없습니다".into();
+                "저장된 폴더 보기 설정을 이 버전이 읽을 수 없어 숨김을 바꿀 수 없어요".into();
             return;
         }
         if changes.is_empty() {
-            self.toast = "바뀐 숨김 상태가 없습니다".into();
+            self.toast = "바뀐 숨김 상태가 없어요".into();
             return;
         }
         let len = self.catalog.folders.len();
@@ -518,11 +518,11 @@ impl App {
         };
         let (hidden, shown) = (count(true), count(false));
         self.toast = match (hidden, shown) {
-            (0, 0) => "폴더 숨김 표시를 정리했습니다".into(),
+            (0, 0) => "폴더 숨김 표시를 정리했어요".into(),
             (h, 0) => {
-                format!("폴더 {h}개를 숨겼습니다 · 삭제가 아니며 ‘실행 취소’로 되돌릴 수 있습니다")
+                format!("폴더 {h}개를 숨겼어요 · 삭제가 아니며 ‘실행 취소’로 되돌릴 수 있어요")
             }
-            (0, s) => format!("폴더 {s}개를 다시 표시했습니다"),
+            (0, s) => format!("폴더 {s}개를 다시 표시했어요"),
             (h, s) => format!("폴더 {s}개 표시 · {h}개 숨김"),
         };
         self.revamp_visibility_changed();
@@ -565,7 +565,7 @@ impl App {
         let blocked = target.is_some_and(is_hidden)
             || matches!(source, FolderDrag::Folder(f) if is_hidden(*f));
         if blocked {
-            self.toast = "숨긴 폴더는 옮기거나 대상으로 쓸 수 없습니다".into();
+            self.toast = "숨긴 폴더는 옮기거나 대상으로 쓸 수 없어요".into();
         }
         !blocked
     }
@@ -590,9 +590,7 @@ impl App {
             dropped += before - checked.len();
         }
         if dropped > 0 {
-            dialog.notice = Some(format!(
-                "폴더 상태가 바뀌어 선택 {dropped}개를 해제했습니다"
-            ));
+            dialog.notice = Some(format!("폴더 상태가 바뀌어 선택 {dropped}개를 해제했어요"));
         }
         let rows = dialog_rows(
             &self.catalog.folders,
@@ -736,7 +734,7 @@ mod tests {
         assert!(after.notes == before.notes);
         assert_eq!(after.catalog_assignments, before.catalog_assignments);
         assert!(after.catalog_folders == before.catalog_folders);
-        assert!(app.toast.contains("숨겼습니다"), "{}", app.toast);
+        assert!(app.toast.contains("숨겼어요"), "{}", app.toast);
         app.catalog.tab = PROJECT_TAB;
         app.expand_benchmark_projects();
         let (_, order, _) = shown(&mut app);
@@ -861,7 +859,7 @@ mod tests {
         app.revamp_hidden_command(Command::Cancel);
         app.revamp_hidden_command(Command::Reveal(vec![], true));
         app.revamp_hidden_command(Command::Hide(vec![]));
-        assert_eq!(app.toast, "바뀐 숨김 상태가 없습니다");
+        assert_eq!(app.toast, "바뀐 숨김 상태가 없어요");
         assert_eq!(app.catalog.undo.len(), undo);
         assert!(app.snapshot(&dir) == before);
     }
@@ -946,7 +944,7 @@ mod tests {
         assert!(app.revamp_drop_allowed(&FolderDrag::Folder(3), Some(4)));
         app.catalog_batch_action(vec![5], BatchAction::Folder(Some(2)));
         assert_eq!(app.catalog.assignments.get(&5), None);
-        assert_eq!(app.toast, "숨긴 폴더로는 옮길 수 없습니다");
+        assert_eq!(app.toast, "숨긴 폴더로는 옮길 수 없어요");
     }
 
     #[test]
@@ -1021,7 +1019,7 @@ mod tests {
         app.catalog_history(false);
         assert_eq!(marks(&app), [1, 2], "refused, nothing changed");
         assert_eq!(app.catalog.undo.len(), undo - 1);
-        assert!(app.toast.contains("숨김 작업을 되돌릴 수 없습니다"));
+        assert!(app.toast.contains("숨김 작업을 되돌릴 수 없어요"));
 
         // Delete A with its memos while B is hidden: B keeps its mark and
         // is hidden again once the group comes back.

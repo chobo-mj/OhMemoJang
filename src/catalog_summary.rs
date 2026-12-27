@@ -121,7 +121,7 @@ impl App {
         }
         self.catalog.revamp.scroll_to = Some(super::revamp::ScrollTo::Group);
         if filtered || searching {
-            self.toast = "업무 요약의 범위로 보려고 필터·검색을 해제했습니다".into();
+            self.toast = "업무 요약의 범위로 보려고 필터·검색을 해제했어요".into();
         }
     }
 
@@ -139,15 +139,15 @@ impl App {
             ui.spacing_mut().item_spacing.x = 12.;
             ui.label(RichText::new("현재 보기 전체").small().color(tone.muted))
                 .on_hover_text(
-                    "이 보기의 필터·검색과 상관없이 보이는 메모 전체를 셉니다 (숨긴 폴더·프로젝트 제외)",
+                    "이 보기의 필터·검색과 상관없이 보이는 메모 전체를 세어요 (숨긴 폴더·프로젝트 제외)",
                 );
             let unfiled = if folder_view {
-                "어느 폴더에도 없는 미완료 메모 — 숨긴 폴더의 메모는 세지 않습니다"
+                "어느 폴더에도 없는 미완료 메모 — 숨긴 폴더의 메모는 세지 않아요"
             } else {
                 "프로젝트가 없는 미완료 메모"
             };
             let projects = if folder_view {
-                "진행 중 상태인 프로젝트 (숨기거나 지운 프로젝트 제외) — 폴더 보기에서도 프로젝트 보기의 프로젝트를 셉니다. 누르면 프로젝트 보기"
+                "진행 중 상태인 프로젝트 (숨기거나 지운 프로젝트 제외) — 폴더 보기에서도 프로젝트 보기의 프로젝트를 세어요. 누르면 프로젝트 보기"
             } else {
                 "진행 중 상태인 프로젝트 (숨기거나 지운 프로젝트 제외) — 누르면 진행 중 그룹"
             };

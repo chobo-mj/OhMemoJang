@@ -125,7 +125,7 @@ impl Window {
 pub(crate) struct Screen {
     /// Stays the same when Windows numbers the monitors anew.
     id: String,
-    /// What Windows calls it now (`\\\\.\\DISPLAY1`); the id before 2.8.
+    /// What Windows calls it now (`\\\\.\\DISPLAY1`); the id before 3.0.
     name: String,
     /// All of it.
     pub(crate) full: Rect,
@@ -383,7 +383,7 @@ fn recover_lanes(
     let mut moved = BTreeMap::<Lane, Vec<_>>::new();
     for (&id, w) in windows.iter_mut() {
         let Some(d) = &mut w.dock else { continue };
-        // Saved before 2.8, or by a Windows that did not tell more.
+        // Saved before 3.0, or by a Windows that did not tell more.
         let known = |m: &str| screens.iter().find(|s| s.id == m || s.name == m);
         if let Some(s) = known(&d.monitor) {
             d.monitor.clone_from(&s.id);

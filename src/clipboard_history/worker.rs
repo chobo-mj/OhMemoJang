@@ -199,7 +199,7 @@ impl Worker {
                     if caught.is_err() {
                         self.shared.counters.store_errors.fetch_add(1, Relaxed);
                         let _ = self.tx.send(Event::Notice(
-                            "클립보드 기록 처리 중 오류가 있었습니다. 수집은 계속됩니다".into(),
+                            "클립보드 기록 처리 중 오류가 있었어요. 수집은 계속돼요".into(),
                         ));
                     }
                 }
@@ -505,7 +505,7 @@ impl Worker {
                 super::win::post(&self.shared, WinCmd::Restore { formats: f, epoch })
             }
             _ => self.emit(Event::Restored {
-                outcome: RestoreOutcome::NotTouched("항목을 읽을 수 없습니다".into()),
+                outcome: RestoreOutcome::NotTouched("항목을 읽을 수 없어요".into()),
             }),
         }
     }

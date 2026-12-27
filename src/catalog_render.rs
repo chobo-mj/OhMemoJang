@@ -566,7 +566,7 @@ impl App {
                 if h.hovered() { tone.ink } else { tone.muted },
             );
             if h.on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("폴더 숨기기 — 하위 폴더도 이 보기에서만 숨깁니다 (삭제 아님)")
+                .on_hover_text("폴더 숨기기 — 하위 폴더도 이 보기에서만 숨겨요 (삭제 아님)")
                 .clicked()
             {
                 hide = true;
@@ -709,15 +709,15 @@ impl App {
                         self.catalog.revamp.smart[FOLDER_TAB].is_none()
                             && self.catalog.revamp.mine[FOLDER_TAB].is_none()
                     }) {
-                    Some(f) => format!("새 메모 — ‘{}’ 폴더에 만듭니다", f.title),
-                    None => "새 메모 — 미분류로 만듭니다".into(),
+                    Some(f) => format!("새 메모 — ‘{}’ 폴더에 만들어요", f.title),
+                    None => "새 메모 — 미분류로 만들어요".into(),
                 }
             } else if self.catalog.revamp.smart[PROJECT_TAB].is_some()
                 || self.catalog.revamp.mine[PROJECT_TAB].is_some()
             {
-                "새 메모 — 미분류로 만듭니다".into()
+                "새 메모 — 미분류로 만들어요".into()
             } else {
-                "새 메모 — 선택한 프로젝트 위치에 만듭니다".into()
+                "새 메모 — 선택한 프로젝트 위치에 만들어요".into()
             },
         ));
         if folder_view {
@@ -734,8 +734,8 @@ impl App {
                     "새 폴더"
                 },
                 match parent {
-                    Some(p) => format!("새 하위 폴더 — ‘{}’ 아래에 만듭니다", p.title),
-                    None => "새 폴더 — 최상위에 만듭니다".into(),
+                    Some(p) => format!("새 하위 폴더 — ‘{}’ 아래에 만들어요", p.title),
+                    None => "새 폴더 — 최상위에 만들어요".into(),
                 },
             ));
             tools.push(
@@ -743,7 +743,7 @@ impl App {
                     Tool::Top,
                     Icon::Home,
                     "최상위",
-                    "최상위 — 폴더 선택을 풀고 새 폴더를 최상위에 만듭니다",
+                    "최상위 — 폴더 선택을 풀고 새 폴더를 최상위에 만들어요",
                 )
                 .kind(Kind::Toggle(self.catalog.folder_selected.is_none())),
             );
@@ -753,7 +753,7 @@ impl App {
                     Icon::Arrange,
                     "수동 정렬",
                     format!(
-                        "수동 정렬 — {} (켜면 메모를 끌어 순서를 바꿉니다)",
+                        "수동 정렬 — {} (켜면 메모를 끌어 순서를 바꿔요)",
                         on_off(self.catalog.folder_manual)
                     ),
                 )
@@ -765,7 +765,7 @@ impl App {
                     Tool::NewFolder,
                     Icon::FolderPlus,
                     "새 하위 폴더",
-                    "새 하위 폴더 — 선택한 프로젝트 위치 아래에 만듭니다",
+                    "새 하위 폴더 — 선택한 프로젝트 위치 아래에 만들어요",
                 )
                 .enabled(
                     self.revamp_project_target()
@@ -777,7 +777,7 @@ impl App {
                 Tool::Manage,
                 Icon::ProjectManage,
                 "프로젝트 관리",
-                "프로젝트 관리 — 프로젝트 관리 창을 엽니다",
+                "프로젝트 관리 — 프로젝트 관리 창을 열어요",
             ));
         }
         if !selecting {
@@ -906,7 +906,7 @@ impl App {
                     Tool::Presets,
                     Icon::Preset,
                     "보기 프리셋",
-                    "보기 프리셋 — 필터·정렬 묶음을 적용하거나 저장합니다",
+                    "보기 프리셋 — 필터·정렬 묶음을 적용하거나 저장해요",
                 )
                 .kind(Kind::Menu),
             );
@@ -957,9 +957,7 @@ impl App {
                         Tool::Colors,
                         Icon::Palette,
                         "프로젝트 색 적용",
-                        format!(
-                            "프로젝트 색 적용 — 선택한 메모 {n}개의 메모 색을 확인 후 바꿉니다"
-                        ),
+                        format!("프로젝트 색 적용 — 선택한 메모 {n}개의 메모 색을 확인 후 바꿔요"),
                     )
                     .enabled(any, none),
                 );
@@ -970,9 +968,9 @@ impl App {
                     Icon::Unlink,
                     "분류 해제",
                     if folder_view {
-                        format!("분류 해제 — 선택한 메모 {n}개의 폴더 분류만 풉니다")
+                        format!("분류 해제 — 선택한 메모 {n}개의 폴더 분류만 풀어요")
                     } else {
-                        format!("분류 해제 — 선택한 메모 {n}개를 프로젝트에서만 뺍니다")
+                        format!("분류 해제 — 선택한 메모 {n}개를 프로젝트에서만 빼요")
                     },
                 )
                 .kind(Kind::Labeled)
@@ -995,7 +993,7 @@ impl App {
                         Icon::Folder,
                         "폴더 이동 대상 목록",
                         format!(
-                            "폴더 이동 대상 목록 — {} (메모를 끌어 놓을 폴더를 보여 줍니다)",
+                            "폴더 이동 대상 목록 — {} (메모를 끌어 놓을 폴더를 보여 줘요)",
                             on_off(self.catalog.folder_drop_list)
                         ),
                     )
@@ -1005,7 +1003,7 @@ impl App {
         }
         tools.push(
             Spec::new(Tool::Undo, Icon::Undo, "실행 취소", "실행 취소 (Ctrl+Z)")
-                .enabled(!self.catalog.undo.is_empty(), "되돌릴 작업이 없습니다"),
+                .enabled(!self.catalog.undo.is_empty(), "되돌릴 작업이 없어요"),
         );
         tools.push(
             Spec::new(
@@ -1014,7 +1012,7 @@ impl App {
                 "다시 실행",
                 "다시 실행 (Ctrl+Shift+Z)",
             )
-            .enabled(!self.catalog.redo.is_empty(), "다시 실행할 작업이 없습니다"),
+            .enabled(!self.catalog.redo.is_empty(), "다시 실행할 작업이 없어요"),
         );
         if selecting {
             // The selection's commands come first, where the eye starts.
@@ -1094,7 +1092,7 @@ impl App {
             // A narrow window: the search takes the row while it is open.
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = TOOL_SPACING;
-                if icons::icon_button(ui, Icon::Close, "검색 닫기 — 검색어를 지웁니다").clicked()
+                if icons::icon_button(ui, Icon::Close, "검색 닫기 — 검색어를 지워요").clicked()
                 {
                     edits.query.clear();
                     self.catalog.revamp.search_open = false;
@@ -1138,7 +1136,7 @@ impl App {
                             );
                         }
                         let tooltip = if self.catalog.view_read_only() {
-                            "숨긴 폴더 관리 — 저장된 설정을 읽을 수 없어 보기만 가능합니다"
+                            "숨긴 폴더 관리 — 저장된 설정을 읽을 수 없어 보기만 가능해요"
                                 .to_string()
                         } else {
                             format!("숨긴 폴더 관리 — {hidden_count}개 숨김")
@@ -1225,7 +1223,7 @@ impl App {
             hint,
             width,
         )
-        .on_hover_text("제목·그룹 이름에서 찾습니다 · 초성(ㄱㄱ)도 됩니다 · 단축키 /");
+        .on_hover_text("제목·그룹 이름에서 찾아요 · 초성(ㄱㄱ)도 돼요 · 단축키 /");
         if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             edits.query.clear();
         }
@@ -1263,7 +1261,7 @@ impl App {
         ui.horizontal(|ui| {
             ui::hint(
                 ui,
-                format!("‘{query}’ — 제목·그룹 이름에 없습니다. 본문까지 찾으려면"),
+                format!("‘{query}’ — 제목·그룹 이름에 없어요. 본문까지 찾으려면"),
             );
             if icons::small_icon(
                 ui,
@@ -1458,7 +1456,7 @@ impl App {
                     }
                 })
                 .response
-                .on_disabled_hover_text("수동 정렬 중에는 끌어 놓은 순서를 따릅니다");
+                .on_disabled_hover_text("수동 정렬 중에는 끌어 놓은 순서를 따라요");
                 ui.separator();
                 ui.label(RichText::new("그룹").small().color(ui::t(ui).muted));
                 for (k, name) in GROUP_SORTS.iter().enumerate() {
@@ -1613,7 +1611,7 @@ impl App {
                         nav.wiki
                     };
                     if icons::menu_item(ui, icon, name, Some(on))
-                        .on_hover_text("이 보기의 모든 그룹에서 한꺼번에 펼치거나 접습니다")
+                        .on_hover_text("이 보기의 모든 그룹에서 한꺼번에 펼치거나 접어요")
                         .clicked()
                     {
                         act = Some(Act::Tool(tool));
@@ -1632,7 +1630,7 @@ impl App {
                 }
                 ui.separator();
                 if icons::menu_item(ui, Icon::Preset, "새 스마트 폴더…", None)
-                    .on_hover_text("조건으로 메모를 모아 보는 가상 폴더 — 메모는 옮기지 않습니다")
+                    .on_hover_text("조건으로 메모를 모아 보는 가상 폴더 — 메모는 옮기지 않아요")
                     .clicked()
                 {
                     act = Some(Act::Nav(NavAct::NewMine));
@@ -1682,7 +1680,7 @@ impl App {
                 });
                 if icons::menu_item(ui, Icon::CircleCheck, "분류 규칙…", None)
                     .on_hover_text(
-                        "미분류 메모의 분류를 제안할 규칙 — 추천 아이콘을 눌러야 제안됩니다",
+                        "미분류 메모의 분류를 제안할 규칙 — 추천 아이콘을 눌러야 제안돼요",
                     )
                     .clicked()
                 {
@@ -1737,7 +1735,7 @@ impl App {
                             icons::icon_button(
                                 ui,
                                 Icon::Check,
-                                "저장 — 지금의 필터·정렬·밀도를 이 이름으로 저장합니다",
+                                "저장 — 지금의 필터·정렬·밀도를 이 이름으로 저장해요",
                             )
                         })
                         .inner
@@ -1810,7 +1808,7 @@ impl App {
                 }
                 if self.catalog.view_read_only() {
                     self.toast =
-                        "저장된 보기 설정을 이 버전이 읽을 수 없어 저장할 수 없습니다".into();
+                        "저장된 보기 설정을 이 버전이 읽을 수 없어 저장할 수 없어요".into();
                     return;
                 }
                 let preset = self.catalog.styles.views[tab].preset;
@@ -1819,9 +1817,9 @@ impl App {
                     Preset::capture(name.clone(), tab, &self.catalog.nav.views[tab], density);
                 if self.catalog.nav.add_preset(snapshot) {
                     self.catalog.revamp.preset_name.clear();
-                    self.toast = format!("보기 프리셋 ‘{name}’을(를) 저장했습니다");
+                    self.toast = format!("보기 프리셋 ‘{name}’을(를) 저장했어요");
                 } else {
-                    self.toast = format!("프리셋은 {PRESET_LIMIT}개까지 저장할 수 있습니다");
+                    self.toast = format!("프리셋은 {PRESET_LIMIT}개까지 저장할 수 있어요");
                 }
             }
             NavAct::NewMine => self.revamp_new_mine(),
@@ -1868,7 +1866,7 @@ impl App {
                     .map(|p| p.name.clone())
                     .unwrap_or_default();
                 self.catalog.nav.remove_preset(at);
-                self.toast = format!("보기 프리셋 ‘{name}’을(를) 지웠습니다");
+                self.toast = format!("보기 프리셋 ‘{name}’을(를) 지웠어요");
             }
             other => {
                 let nav = self.revamp_nav_mut();
@@ -2215,7 +2213,7 @@ mod tests {
         let out = settle(&mut app, &ctx, 1200.);
         let buttons = icon_only(&out);
         for (label, toggled, disabled) in [
-            ("새 폴더 — 최상위에 만듭니다", None, false),
+            ("새 폴더 — 최상위에 만들어요", None, false),
             ("정렬 — 최근순", None, false),
             ("여러 개 선택 — 꺼짐", Some(Toggled::False), false),
             ("더 보기", None, false),
@@ -2286,9 +2284,9 @@ mod tests {
         let out = settle(&mut app, &ctx, 1200.);
         let buttons = icon_only_where(&out, |n| !named(n));
         for label in [
-            "새 하위 폴더 — ‘A’ 아래에 만듭니다",
+            "새 하위 폴더 — ‘A’ 아래에 만들어요",
             "여러 개 선택 — 켜짐",
-            "독립 편집창 열기",
+            "크게 열기",
         ] {
             assert!(!by_label(&buttons, label).disabled, "{label}");
         }
@@ -2342,8 +2340,8 @@ mod tests {
         app.revamp_open_style_dialog();
         let out = settle(&mut app, &ctx, 1200.);
         let buttons = icon_only_where(&out, DIALOG);
-        by_label(&buttons, "적용 — 이 색과 글꼴 설정을 저장합니다");
-        by_label(&buttons, "취소 — 바꾸지 않고 닫습니다");
+        by_label(&buttons, "적용 — 이 색과 글꼴 설정을 저장해요");
+        by_label(&buttons, "취소 — 바꾸지 않고 닫아요");
         by_label(&buttons, "기본값 복원 — ");
         let swatches = nodes(&out, Role::RadioButton);
         assert!(swatches.values().any(|n| n.label == "색 #E57373"));
@@ -2352,8 +2350,8 @@ mod tests {
         app.revamp_open_color_apply(vec![0, 1, 2]);
         let out = settle(&mut app, &ctx, 1200.);
         let buttons = icon_only_where(&out, DIALOG);
-        by_label(&buttons, "적용 — 메모 2개의 색을 바꿉니다");
-        by_label(&buttons, "취소 — 메모 색을 바꾸지 않고 닫습니다");
+        by_label(&buttons, "적용 — 메모 2개의 색을 바꿔요");
+        by_label(&buttons, "취소 — 메모 색을 바꾸지 않고 닫아요");
         app.catalog.revamp.color_apply = None;
         app.catalog.tab = FOLDER_TAB;
         app.catalog.folder_selected = Some(0);
@@ -2365,8 +2363,8 @@ mod tests {
         app.catalog.batch_completion = Some((vec![0], true));
         let out = settle(&mut app, &ctx, 1200.);
         let buttons = icon_only_where(&out, DIALOG);
-        by_label(&buttons, "적용 — 메모 1개를 고른 범위로 완료 처리합니다");
-        by_label(&buttons, "취소 — 바꾸지 않고 닫습니다");
+        by_label(&buttons, "적용 — 메모 1개를 고른 범위로 완료 처리해요");
+        by_label(&buttons, "취소 — 바꾸지 않고 닫아요");
         assert!(nodes(&out, Role::RadioButton)
             .values()
             .any(|n| n.label == "기준 회차 이후 모두"));
@@ -2560,7 +2558,7 @@ mod tests {
             order.push(focused_label(&ctx, &out));
         }
         let expected = [
-            "새 폴더 — 최상위에 만듭니다",
+            "새 폴더 — 최상위에 만들어요",
             "정렬 — 최근순",
             "필터 — 꺼짐",
             "여러 개 선택 — 꺼짐",

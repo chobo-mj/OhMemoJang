@@ -190,7 +190,7 @@ impl App {
         }
         let edit = match action {
             Action::Folder(target) if self.catalog_hidden_target(target) => {
-                self.toast = "숨긴 폴더로는 옮길 수 없습니다".into();
+                self.toast = "숨긴 폴더로는 옮길 수 없어요".into();
                 return;
             }
             Action::Folder(target) if self.catalog_valid_folder(target) => {
@@ -231,7 +231,7 @@ impl App {
 
     fn catalog_complete_ids(&mut self, ids: &[usize], value: bool, future: bool) {
         if !ids.iter().all(|&id| self.catalog_actionable(id)) {
-            self.toast = "메모 상태가 바뀌었습니다. 대상을 다시 선택하세요".into();
+            self.toast = "메모 상태가 바뀌었어요. 대상을 다시 선택하세요".into();
             return;
         }
         // Undoable in the development views (M5.6).
@@ -252,7 +252,7 @@ impl App {
             }
         }
         self.toast = format!(
-            "메모 {}개를 {} 처리했습니다",
+            "메모 {}개를 {} 처리했어요",
             ids.len(),
             if value { "완료" } else { "미완료" }
         );
@@ -310,13 +310,13 @@ impl App {
                         if icons::icon_button(
                             ui,
                             icons::Icon::Check,
-                            &format!("적용 — 메모 {count}개를 고른 범위로 {verb} 처리합니다"),
+                            &format!("적용 — 메모 {count}개를 고른 범위로 {verb} 처리해요"),
                         )
                         .clicked()
                         {
                             choice = Some(future);
                         }
-                        if icons::icon_button(ui, icons::Icon::Close, "취소 — 바꾸지 않고 닫습니다")
+                        if icons::icon_button(ui, icons::Icon::Close, "취소 — 바꾸지 않고 닫아요")
                             .clicked()
                         {
                             cancel = true;
@@ -487,10 +487,10 @@ impl App {
                 #[cfg(feature = "catalog-revamp")]
                 if matches!(edit, Edit::FolderVisibility(..)) {
                     self.toast =
-                        "폴더 구조나 숨김 상태가 바뀌어 숨김 작업을 되돌릴 수 없습니다".into();
+                        "폴더 구조나 숨김 상태가 바뀌어 숨김 작업을 되돌릴 수 없어요".into();
                     return;
                 }
-                self.toast = "메모나 대상 위치가 바뀌어 작업을 되돌릴 수 없습니다".into();
+                self.toast = "메모나 대상 위치가 바뀌어 작업을 되돌릴 수 없어요".into();
             }
         }
     }
@@ -645,14 +645,14 @@ impl App {
                 let name = self.catalog.folders[deletion.root].title.clone();
                 self.toast = match (forward, deletion.with_notes) {
                     (true, true) => format!(
-                        "‘{name}’ 폴더와 메모 {}개를 휴지통으로 옮겼습니다 · Ctrl+Z로 되돌리기",
+                        "‘{name}’ 폴더와 메모 {}개를 휴지통으로 옮겼어요 · Ctrl+Z로 되돌리기",
                         deletion.trashed.len()
                     ),
                     (true, false) => format!(
-                        "‘{name}’ 폴더를 삭제했습니다 · 메모 {}개는 미분류로 · Ctrl+Z로 되돌리기",
+                        "‘{name}’ 폴더를 삭제했어요 · 메모 {}개는 미분류로 · Ctrl+Z로 되돌리기",
                         deletion.released.len()
                     ),
-                    (false, _) => format!("‘{name}’ 폴더 삭제를 되돌렸습니다"),
+                    (false, _) => format!("‘{name}’ 폴더 삭제를 되돌렸어요"),
                 };
                 self.catalog_changed();
                 return true;

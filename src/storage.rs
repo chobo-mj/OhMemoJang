@@ -107,7 +107,7 @@ pub struct SessionRec {
     /// 0 editor, 1 title bar, 2 color box, 3 sticker.
     pub mode: u8,
     pub sticker_preferred: bool,
-    /// Where it was, in points of its monitor (before 2.8).
+    /// Where it was, in points of its monitor (before 3.0).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pos: Option<[f32; 2]>,
     /// Where it is, in pixels of the whole desktop.
@@ -144,7 +144,7 @@ pub struct NoteRec {
     pub occurrence_completed: BTreeMap<NaiveDate, NaiveDateTime>,
     pub occurrence_comments: BTreeMap<NaiveDate, Vec<String>>,
     pub time: Option<chrono::NaiveTime>,
-    /// No time was chosen (since 2.8; older memos all have one).
+    /// No time was chosen (since 3.0; older memos all have one).
     #[serde(skip_serializing_if = "is_false")]
     pub untimed: bool,
     pub done: bool,
@@ -386,7 +386,7 @@ pub struct SettingsRec {
     /// The calendar at quit: 0 closed, 1 window, 2 color box.
     pub cal_state: u8,
     /// Calendar window position and size (x, y, w, h); w 0: none yet.
-    /// Places of the calendar window and box before 2.8, in points.
+    /// Places of the calendar window and box before 3.0, in points.
     pub cal_window: [f32; 4],
     pub cal_box_at: Option<[f32; 2]>,
     /// The same in pixels of the whole desktop; the window's size in points.
@@ -1148,7 +1148,7 @@ fn note_from(r: &NoteRec, i: usize) -> Note {
     n.has_link = r.has_link;
     n.pos = Vec2::new(r.pos[0], r.pos[1]);
     if !n.repeat.is_none() && n.done {
-        // Saved before 2.8: one tick completed every day to come.
+        // Saved before 3.0: one tick completed every day to come.
         n.refresh_done();
     }
     n
@@ -1471,7 +1471,7 @@ impl App {
         self.extra.deleted_projects = s.deleted_projects.iter().copied().collect();
         self.extra.deleted_wiki_tabs = s.deleted_wiki_tabs.iter().copied().collect();
         self.extra.guide_version = s.guide_version;
-        // Before 2.8 it was found by its name.
+        // before 3.0 it was found by its name.
         let named = || {
             self.extra
                 .wiki_tabs
@@ -1722,7 +1722,7 @@ impl App {
                 Some(longest) => match writer.wait(longest) {
                     Some(done) => Some(done),
                     None => Some(writer::Done::Saved(Err(writer::Failure::Other(
-                        "저장 폴더가 응답하지 않습니다".into(),
+                        "저장 폴더가 응답하지 않아요".into(),
                     )))),
                 },
                 None => writer.try_done(),
@@ -1731,7 +1731,7 @@ impl App {
                 None => return,
                 Some(writer::Done::BackedUp(Ok(_))) => {}
                 Some(writer::Done::BackedUp(Err(e))) => {
-                    self.toast = format!("자동 백업을 만들지 못했습니다: {e}");
+                    self.toast = format!("자동 백업을 만들지 못했어요: {e}");
                 }
                 Some(writer::Done::Saved(result)) => self.written(now, result),
             }
@@ -1778,13 +1778,13 @@ impl App {
             at: now + wait,
             times: times + 1,
         });
-        self.saving.error = format!("저장하지 못했습니다: {e}");
+        self.saving.error = format!("저장하지 못했어요: {e}");
         // Said once, where the user is; the main window goes on showing it.
         // A folder that is back within seconds is not worth a word.
         if times == 1 && !std::mem::replace(&mut self.saving.told, true) {
             let _ = crate::toast::notice(
                 "메모를 저장하지 못하고 있어요",
-                &format!("{e} · 저장 폴더를 확인해 주세요. 계속 다시 시도합니다."),
+                &format!("{e} · 저장 폴더를 확인해 주세요. 계속 다시 시도해요."),
             );
             self.tray.say(Some("메모를 저장하지 못하고 있어요"));
         }
@@ -1927,7 +1927,7 @@ impl App {
             match writer.wait(LONGEST) {
                 Some(writer::Done::Saved(Ok(()))) => Ok(writer),
                 Some(writer::Done::Saved(Err(e))) => Err(e.to_string()),
-                _ => Err("새 폴더가 응답하지 않습니다".to_owned()),
+                _ => Err("새 폴더가 응답하지 않아요".to_owned()),
             }
         })();
         match moved {
@@ -1941,10 +1941,10 @@ impl App {
                 use_image_dir(dir);
                 #[cfg(feature = "catalog-revamp")]
                 self.clear_catalog_transients();
-                self.desktop.last_action = format!("메모를 옮겼습니다: {}", dir.display());
+                self.desktop.last_action = format!("메모를 옮겼어요: {}", dir.display());
             }
             Err(e) => {
-                let message = format!("데이터 위치를 바꾸지 않았습니다: {e}");
+                let message = format!("데이터 위치를 바꾸지 않았어요: {e}");
                 self.toast = message.clone();
                 self.desktop.last_action = message;
                 self.prefs.data_path = self.saving.applied_path.clone().unwrap_or_default();
@@ -1979,7 +1979,7 @@ pub fn copy_images(from: &Path, to: &Path, how: &Copying) -> std::io::Result<()>
     how.all.store(files.len(), Ordering::Relaxed);
     for entry in files {
         if how.stop.load(Ordering::Relaxed) {
-            return Err(std::io::Error::other("그만두었습니다"));
+            return Err(std::io::Error::other("그만두었어요"));
         }
         how.done.fetch_add(1, Ordering::Relaxed);
         let target = to.join(entry.file_name());
@@ -2191,7 +2191,7 @@ impl App {
                     match backup_named(dir, "before-tab-ids-") {
                         Ok(_) => self.saving.rewrite(),
                         Err(e) => {
-                            self.toast = format!("탭 ID 갱신 전에 백업하지 못했습니다: {e}");
+                            self.toast = format!("탭 ID 갱신 전에 백업하지 못했어요: {e}");
                         }
                     }
                 }
@@ -2544,7 +2544,7 @@ fn backup_named(dir: &Path, prefix: &str) -> Result<PathBuf, String> {
         let back =
             rusqlite::Connection::open_with_flags(&copy, flags).map_err(|e| e.to_string())?;
         if count(&back)? != count(&db)? {
-            return Err("백업에 모든 메모가 들어가지 않았습니다".to_owned());
+            return Err("백업에 모든 메모가 들어가지 않았어요".to_owned());
         }
         drop(back);
         rename(&partial, &target).map_err(|e| e.to_string())
@@ -3328,7 +3328,7 @@ mod tests {
             "the setting goes back"
         );
         assert_eq!(app.saving_dir(), Some(a_dir.clone()));
-        assert!(app.toast.contains("바꾸지 않았습니다"), "{}", app.toast);
+        assert!(app.toast.contains("바꾸지 않았어요"), "{}", app.toast);
         assert_eq!(
             std::fs::read(b_dir.join(DB)).unwrap(),
             before,
@@ -3425,7 +3425,7 @@ mod tests {
         let mut app = saving_in(&here, "keep");
         drop(saving_in(&other, "other"));
         let msg = app.restore_backup_file(&other, &other.join(DB));
-        assert!(msg.contains("복원하지 않았습니다"), "{msg}");
+        assert!(msg.contains("복원하지 않았어요"), "{msg}");
         assert_eq!(read(&here).unwrap().unwrap().notes[0].title, "keep");
         drop(app);
         let _ = std::fs::remove_dir_all(root);
@@ -3443,15 +3443,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir.join("backups"));
         std::fs::write(dir.join("backups"), b"").unwrap();
         let told = app.restore_backup_file(&dir, &source.join(DB));
-        assert!(told.contains("백업하지 못해 복원하지 않았습니다"), "{told}");
+        assert!(told.contains("백업하지 못해 복원하지 않았어요"), "{told}");
         assert_eq!(app.data.notes[0].title, "지금 메모");
         // A file that does not read: nothing saved, backed up or restored.
         let told = app.restore_backup_file(&dir, &base.join("없는.db"));
-        assert!(told.starts_with("복원하지 못했습니다"), "{told}");
+        assert!(told.starts_with("복원하지 못했어요"), "{told}");
         // With the backup made first, it restores and says so.
         std::fs::remove_file(dir.join("backups")).unwrap();
         let told = app.restore_backup_file(&dir, &source.join(DB));
-        assert!(told.starts_with("복원했습니다"), "{told}");
+        assert!(told.starts_with("복원했어요"), "{told}");
         assert_eq!(app.data.notes[0].title, "백업의 메모");
         let kept: Vec<_> = std::fs::read_dir(dir.join("backups"))
             .unwrap()
