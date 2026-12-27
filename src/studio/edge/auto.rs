@@ -270,17 +270,18 @@ impl App {
                 || alarm
                 || over
                 || (keys && !w.is_folded())
-                || w.edge_busy
                 || w.hwnd.is_none()
                 || self.studio.drag.as_ref().is_some_and(|d| d.note == i);
+            // What it told when it was last drawn: maybe over by now. Nor does
+            // a window of ours hear when the button is let go elsewhere.
+            let recheck = s.down || w.edge_busy;
             let stay = &mut self.studio.windows.get_mut(&i).unwrap().stay;
             stay.used |= over || keys;
             if !watched || busy || (stay.out && !stay.used) {
                 stay.idle = None;
                 continue;
             }
-            if s.down {
-                // No window of ours hears when it is let go.
+            if recheck {
                 stay.idle = None;
                 wait = wait.min(0.1);
                 continue;

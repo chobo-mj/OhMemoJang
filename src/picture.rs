@@ -102,6 +102,11 @@ impl Camera {
             if ctx.data_mut(|d| d.remove_temp::<bool>(rest)).is_none() {
                 let title = window.builder.title.unwrap_or_default();
                 film.borrow_mut().develop(ctx, &title, size, out);
+            } else {
+                // The letters it brought are for all windows.
+                let mut film = film.borrow_mut();
+                film.textures
+                    .update(&out.textures_delta, out.pixels_per_point);
             }
         });
         let input = self

@@ -727,3 +727,95 @@ fn arranging_leaves_memos_that_are_out_of_a_tab_alone() {
     assert!(desk.w(0).place.is_none());
     assert_eq!(desk.w(1).mode, Mode::Title);
 }
+
+#[test]
+fn one_that_is_out_is_drawn_and_one_in_its_tab_is_not() {
+    let mut desk = Desk::new(&[Mode::Sticker, Mode::Sticker], true);
+    for (id, body) in [(0, "밖에 있는 글"), (1, "숨은 글")] {
+        desk.app.data.notes[id].body = body.into();
+    }
+    desk.w(0).stay = Stay::moved();
+    let ctx = egui::Context::default();
+    let texts = |app: &mut App| {
+        let mut seen = String::new();
+        for _ in 0..3 {
+            let drawn = crate::ui::tests::windows_drawn(&ctx, |ctx| {
+                // The real pointer must not open a tab of this test.
+                app.studio.edge.main_blocked = true;
+                app.render_note_windows(ctx);
+            });
+            seen = drawn.into_iter().map(|(_, text)| text).collect();
+        }
+        seen
+    };
+    let seen = texts(&mut desk.app);
+    assert!(
+        seen.contains("밖에 있는 글") && !seen.contains("숨은 글"),
+        "{seen}"
+    );
+    // Folded in its own window with both switches as they are at first: out
+    // of the tab, and there as a title.
+    desk.w(0).fold();
+    let seen = texts(&mut desk.app);
+    assert!(!seen.contains("밖에 있는 글"), "{seen}");
+    assert!(seen.contains(&desk.app.data.notes[0].title), "{seen}");
+    assert!(desk.dock(0).is_none() && desk.dock(1).is_some());
+}
+
+/// `cargo test --offline edge_pictures -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn edge_pictures() {
+    use crate::picture::Camera;
+    for dark in [false, true] {
+        let look = if dark { "dark" } else { "light" };
+        let mut desk = Desk::new(&[Mode::Sticker, Mode::Title, Mode::Swatch], true);
+        let app = &mut desk.app;
+        app.dark = dark;
+        app.settings = true;
+        app.desktop.settings_tab = if cfg!(feature = "catalog-revamp") {
+            8
+        } else {
+            7
+        };
+        for (size, name) in [(vec2(1440., 900.), "wide"), (vec2(980., 640.), "small")] {
+            for on in [true, false] {
+                app.desktop.edge.auto_hide = on;
+                let mut cam = Camera::new(size);
+                for _ in 0..4 {
+                    cam.frame(vec![], |ctx| {
+                        app.theme(ctx);
+                        app.main_ui(ctx);
+                    });
+                }
+                cam.save("", &format!("edge-settings-{look}-{name}-{on}"));
+            }
+        }
+        app.desktop.edge.auto_hide = true;
+        // The memo out of its tab with its menu, and the strip meanwhile.
+        desk.w(0).stay = Stay::moved();
+        desk.w(0).menu = Some(Menu::new(MenuKind::More, Rect::ZERO));
+        let title = desk.app.data.notes[0].title.clone();
+        let mut cam = Camera::new(vec2(100., 100.));
+        for _ in 0..5 {
+            cam.frame(vec![], |ctx| {
+                desk.app.studio.edge.main_blocked = true;
+                desk.app.render_note_windows(ctx);
+            });
+        }
+        cam.save(&title, &format!("edge-memo-{look}"));
+        cam.save("메모 메뉴", &format!("edge-menu-{look}"));
+        desk.w(0).menu = None;
+        let mut state = std::mem::take(&mut desk.state);
+        state.screens[0].scale = 2.;
+        let layout = Layout::new(&state.screens[0], Side::Top, desk.app.desktop.edge, 3, 1.);
+        let layout = layout.unwrap();
+        state.activate(screen().key(Side::Top), 0.);
+        cam.frame(vec![], |ctx| {
+            let p = pos2(5., 300.);
+            let app = &desk.app;
+            app.paint_strip(ctx, &mut state, &layout, &[0, 1, 2], 0, p, 9.);
+        });
+        cam.save("가장자리 탭", &format!("edge-strip-{look}"));
+    }
+}
