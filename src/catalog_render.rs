@@ -164,6 +164,8 @@ pub(super) enum Tool {
     View,
     Presets,
     Select,
+    /// 자동분류: where the unfiled memos could go.
+    AutoSort,
     Count,
     /// 이동…: the move dialog for the selected memos (M5.6).
     MoveFolder,
@@ -214,7 +216,8 @@ impl Spec {
             | Tool::Sort
             | Tool::Filter
             | Tool::View
-            | Tool::Select => true,
+            | Tool::Select
+            | Tool::AutoSort => true,
             // Only when there is something to undo.
             Tool::Undo => self.enabled,
             _ => false,
@@ -943,6 +946,14 @@ impl App {
             )
             .kind(Kind::Toggle(selecting)),
         );
+        if !selecting {
+            tools.push(Spec::new(
+                Tool::AutoSort,
+                Icon::AutoSort,
+                "자동분류",
+                "자동분류 — 미분류 메모가 갈 프로젝트나 폴더를 찾아 옮겨요",
+            ));
+        }
         if selecting {
             tools.push(
                 Spec::new(Tool::Count, Icon::SelectMulti, format!("{n}개 선택"), "")
@@ -1741,9 +1752,7 @@ impl App {
                     }
                 });
                 if icons::menu_item(ui, Icon::CircleCheck, "분류 규칙…", None)
-                    .on_hover_text(
-                        "미분류 메모의 분류를 제안할 규칙 — 추천 아이콘을 눌러야 제안돼요",
-                    )
+                    .on_hover_text("어떤 메모를 어디로 보낼지 정해요")
                     .clicked()
                 {
                     act = Some(Act::Nav(NavAct::Rules));
@@ -2068,6 +2077,7 @@ impl App {
                     self.catalog.selection.active = true;
                 }
             }
+            Tool::AutoSort => self.revamp_open_suggestions(),
             Tool::MoveFolder => self.revamp_open_picker(self.catalog_batch_ids()),
             Tool::Colors => self.revamp_open_color_apply(self.catalog_batch_ids()),
             Tool::Unlink => {

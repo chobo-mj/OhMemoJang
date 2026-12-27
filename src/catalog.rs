@@ -48,6 +48,9 @@ mod keys;
 #[path = "catalog_m5.rs"]
 mod m5;
 #[cfg(feature = "catalog-revamp")]
+#[path = "catalog_names.rs"]
+mod names;
+#[cfg(feature = "catalog-revamp")]
 #[path = "catalog_nav.rs"]
 mod nav;
 #[cfg(feature = "catalog-revamp")]

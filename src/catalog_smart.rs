@@ -913,6 +913,8 @@ pub(super) struct Editor {
     pub(super) allowed: fn(Field) -> bool,
     /// The examples menu (smart folders).
     pub(super) examples: bool,
+    /// Nothing was entered yet: no complaints about what is missing.
+    pub(super) fresh: bool,
     /// Conditions whose folder or project is gone.
     pub(super) missing: Vec<usize>,
 }
@@ -930,24 +932,19 @@ impl Editor {
             focus: true,
             allowed: |_| true,
             examples: true,
+            fresh: false,
             missing: vec![],
         }
     }
 
     fn changed(&mut self, now: f64) {
         self.generation += 1;
+        self.fresh = false;
         self.changed_at = Some(now);
     }
 
     /// The query changed outside `ui` (a rule's editor).
     pub(super) fn touch(&mut self, now: f64) {
-        self.changed(now);
-    }
-
-    /// Replace the query (an example).
-    pub(super) fn set_query(&mut self, query: QueryDef, now: f64) {
-        self.days = query.conditions.iter().map(range_texts).collect();
-        self.draft.query = query;
         self.changed(now);
     }
 
@@ -1135,7 +1132,8 @@ impl Editor {
                                 },
                             );
                         });
-                        for p in problems.iter().filter(|p| p.condition() == Some(n)) {
+                        let shown = |p: &&Problem| !self.fresh && p.condition() == Some(n);
+                        for p in problems.iter().filter(shown) {
                             ui.colored_label(ui.visuals().error_fg_color, p.message());
                         }
                     });

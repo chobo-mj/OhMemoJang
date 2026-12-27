@@ -629,9 +629,9 @@ impl App {
                 (
                     changes.len(),
                     if forward {
-                        "분류 추천 적용"
+                        "자동분류"
                     } else {
-                        "분류 추천 적용 취소"
+                        "자동분류 취소"
                     },
                 )
             }
