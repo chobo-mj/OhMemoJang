@@ -125,6 +125,8 @@ struct App {
     /// Settings kept between runs, and the text last written to disk.
     prefs: prefs::Prefs,
     prefs_saved: prefs::Prefs,
+    /// When writing the settings file failed.
+    prefs_failed: Option<std::time::Instant>,
     tutorial_live: tutorial::Live,
     /// Autosave state for memos, wiki and settings.
     saving: storage::Saving,
@@ -252,7 +254,7 @@ impl App {
         composer::set_paste_tables_as_text(a.prefs.paste_table_text);
         a.sidebar_width = a.prefs.sidebar_width;
         a.cal.theme = a.prefs.cal_theme;
-        a.load_or_start()?;
+        a.load_or_start();
         a.clipboard = clipboard_history::ClipboardHistory::start(&cc.egui_ctx);
         a.restore_main_widths();
         a.prefs_saved = a.prefs.clone();
@@ -262,6 +264,9 @@ impl App {
         a.main_open = !(by_windows || toast::launch_answer().is_some_and(|x| toast::is_alarm(&x)));
         if by_windows {
             a.start_notice_at = Some(4.);
+            if let Some(p) = &mut a.saving.problem {
+                p.wait_quietly();
+            }
         }
         if !system::sandboxed() {
             a.hotkeys = GlobalHotKeyManager::new().ok();
@@ -316,6 +321,7 @@ impl App {
             cal: calendar_dock::Dock::default(),
             prefs: prefs::Prefs::default(),
             prefs_saved: prefs::Prefs::default(),
+            prefs_failed: None,
             tutorial_live: Default::default(),
             saving: storage::Saving::default(),
             alarms: alarm::Alarms::default(),
@@ -521,13 +527,15 @@ impl eframe::App for App {
     }
     #[cfg(windows)]
     fn on_exit(&mut self) {
+        self.close_blank_drafts();
         self.keep_prefs();
-        self.autosave(0., true);
+        self.save_for_good(false);
     }
     #[cfg(not(windows))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.close_blank_drafts();
         self.keep_prefs();
-        self.autosave(0., true);
+        self.save_for_good(false);
     }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         tutorial::begin_frame(self.extra.tutorial != 0);
@@ -554,6 +562,16 @@ impl eframe::App for App {
             return;
         }
         self.look().set_for_program(ctx);
+        if self.saving.problem.is_some() {
+            // Nothing but this until the memos are there.
+            self.problem_frame();
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |_| {});
+            self.main_window(ctx);
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            return;
+        }
         // A lock expiring while the app slept must precede hover and drop.
         self.auto_relock();
         self.finish_sticker_drag(ctx);
@@ -613,6 +631,8 @@ impl eframe::App for App {
         self.extra_windows(ctx);
         self.desktop_dialogs(ctx);
         self.settings_dialog(ctx);
+        self.rescue_dialog(ctx);
+        self.folder_frame(ctx.input(|i| i.time));
         self.check_alarms(ctx);
         self.tray_notice(ctx);
         let look = self.look();
@@ -630,12 +650,7 @@ impl eframe::App for App {
             self.tidied = now;
             self.purge_expired_trash(Local::now().naive_local());
             // A backup a day (checked at start and every hour).
-            if let Some(dir) = self.saving_dir() {
-                self.autosave(0., true);
-                if let Err(e) = storage::auto_backup(&dir, Local::now().naive_local()) {
-                    self.toast = format!("자동 백업을 만들지 못했습니다: {e}");
-                }
-            }
+            self.backup_daily();
         }
         if now - self.textures_checked >= 10. {
             self.textures_checked = now;
@@ -666,6 +681,9 @@ impl App {
         let mut wait = 30.0_f64;
         if self.saving.save_due() {
             wait = wait.min(2.);
+        }
+        if let Some(s) = self.saving.retry_in(now) {
+            wait = wait.min(s);
         }
         if self.tray_notice.is_some() {
             wait = wait.min(1.);
@@ -713,7 +731,7 @@ impl App {
         // 5. Settings and every changed memo; a new memo left blank goes.
         self.close_blank_drafts();
         self.keep_prefs();
-        self.autosave(0., true);
+        self.save_for_good(true);
         // 6. Close every window and leave the event loop.
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
         ctx.request_repaint();
@@ -811,6 +829,14 @@ impl App {
                 egui::CentralPanel::default().show(ctx, |_| {});
                 return;
             }
+            if self.saving.problem.is_some() {
+                let fill = self.app_tone().bg;
+                self.window_bar(ctx);
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE.fill(fill))
+                    .show(ctx, |ui| self.problem_page(ui));
+                return;
+            }
             // Pointer moves inside a sticker in front of it: like a quiet
             // sticker, it keeps its last picture for a moment.
             let now = ctx.input(|i| i.time);
@@ -899,6 +925,18 @@ impl App {
         self.desktop.purge_target = None;
         self.desktop.purge_save = None;
     }
+    /// The top of the main window: the place to move it by, and its buttons.
+    fn window_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("window_bar")
+            .exact_height(chrome::BAR)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(self.app_tone().bg))
+            .show(ctx, |ui| {
+                let rect = ui.max_rect();
+                chrome::drag_area(ui, rect, true);
+                self.main_close |= chrome::main_buttons(ui, rect.right_top()).0;
+            });
+    }
     fn main_ui(&mut self, ctx: &egui::Context) {
         let tone = self.app_tone();
         if self.sidebar {
@@ -950,15 +988,7 @@ impl App {
                 )
                 .show(ctx, |ui| self.sidebar_ui(ui));
         }
-        egui::TopBottomPanel::top("window_bar")
-            .exact_height(chrome::BAR)
-            .show_separator_line(false)
-            .frame(egui::Frame::NONE.fill(tone.bg))
-            .show(ctx, |ui| {
-                let rect = ui.max_rect();
-                chrome::drag_area(ui, rect, true);
-                self.main_close |= chrome::main_buttons(ui, rect.right_top()).0;
-            });
+        self.window_bar(ctx);
         // Choosing another page (or search result) leaves the settings.
         if self.settings && self.page != self.settings_from {
             self.settings = false;
@@ -1008,6 +1038,7 @@ impl App {
                 bottom: 12,
             }))
             .show(ctx, |ui| {
+                self.save_banner(ui);
                 self.page_bar(ui);
                 ui.add_space(10.);
                 if self.settings {
@@ -1588,8 +1619,18 @@ impl App {
                     self.reset_workspace_interactions();
                 }
             }
-            self.prefs.save();
-            self.prefs_saved = self.prefs.clone();
+            // Not for every step of a divider that is being dragged, and not
+            // over and over when the file cannot be written.
+            let later = system::left_button_down() && !quit::QUIT.requested()
+                || self.prefs_failed.is_some_and(|t| t.elapsed().as_secs() < 5);
+            if !later {
+                self.prefs_failed = None;
+                if self.prefs.save() {
+                    self.prefs_saved = self.prefs.clone();
+                } else {
+                    self.prefs_failed = Some(std::time::Instant::now());
+                }
+            }
         }
     }
 }

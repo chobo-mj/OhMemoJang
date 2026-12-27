@@ -458,6 +458,33 @@ pub fn windows_build() -> u32 {
     })
 }
 
+/// Asks whether to try again (`true`) or to give up, in a box of Windows'
+/// own that needs none of this program's windows.
+pub fn retry_box(title: &str, text: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            MessageBoxW, IDRETRY, MB_ICONWARNING, MB_RETRYCANCEL, MB_SETFOREGROUND, MB_TOPMOST,
+        };
+        let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let (title, text) = (wide(title), wide(text));
+        // SAFETY: nul-terminated texts; no owner window.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_RETRYCANCEL | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST,
+            ) == IDRETRY
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (title, text);
+        false
+    }
+}
+
 #[cfg(test)]
 mod standing_tests {
     #[test]

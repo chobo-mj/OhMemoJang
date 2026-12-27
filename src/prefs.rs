@@ -2,7 +2,7 @@
 //! calendar options. Stored as `key=value` lines in the user's settings
 //! folder (`%APPDATA%\OhMemoJang\settings.txt` on Windows).
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
@@ -275,18 +275,52 @@ impl Prefs {
     }
     pub fn load() -> Self {
         Self::path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|p| read_kept(&p))
             .map(|t| Self::from_text(&t))
             .unwrap_or_default()
     }
-    pub fn save(&self) {
-        if let Some(path) = Self::path() {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            let _ = std::fs::write(path, self.to_text());
-        }
+    /// Returns whether it was written.
+    pub fn save(&self) -> bool {
+        Self::path().is_none_or(|path| write_kept(&path, &self.to_text()).is_ok())
     }
+}
+
+/// The version before the last one, beside the settings file.
+fn before(path: &Path) -> PathBuf {
+    path.with_extension("bak")
+}
+/// The settings file, or the version before it when it is damaged. It names
+/// the data folder: taken for empty, all memos would seem to be gone.
+fn read_kept(path: &Path) -> Option<String> {
+    let fine = |t: &String| t.contains('=') && !t.contains('\0');
+    for _ in 0..10 {
+        match std::fs::read_to_string(path) {
+            Ok(t) if fine(&t) => return Some(t),
+            // A virus scanner may hold it for a moment.
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {}
+            Err(e) if e.raw_os_error() == Some(32) => {}
+            _ => break,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    std::fs::read_to_string(before(path)).ok().filter(fine)
+}
+/// Replaces the file as a whole, so that a crash never leaves half of it.
+fn write_kept(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    // The last good version stays beside it.
+    if std::fs::read_to_string(path).is_ok_and(|t| t.contains('=') && !t.contains('\0')) {
+        let _ = std::fs::copy(path, before(path));
+    }
+    crate::storage::rename(&tmp, path)
 }
 
 #[cfg(test)]
@@ -314,6 +348,25 @@ mod tests {
         assert_eq!(q.start_page, 0);
         assert_eq!(q.hidden_pages, BTreeSet::from([3]));
         assert_eq!(q.cal_font, 18.);
+    }
+
+    #[test]
+    fn a_damaged_settings_file_falls_back_to_the_one_before() {
+        let dir = std::env::temp_dir().join(format!("ohmemojang-prefs-{}", std::process::id()));
+        let path = dir.join("settings.txt");
+        write_kept(&path, "data_path=D:\\하나\n").unwrap();
+        write_kept(&path, "data_path=D:\\둘\n").unwrap();
+        assert_eq!(read_kept(&path).unwrap(), "data_path=D:\\둘\n");
+        // What a blue screen leaves behind.
+        for damaged in ["", "\0\0\0\0"] {
+            std::fs::write(&path, damaged).unwrap();
+            assert_eq!(read_kept(&path).unwrap(), "data_path=D:\\하나\n");
+        }
+        // The damaged one never replaces the good one.
+        write_kept(&path, "data_path=D:\\셋\n").unwrap();
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(read_kept(&path).unwrap(), "data_path=D:\\하나\n");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

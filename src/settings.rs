@@ -730,6 +730,9 @@ impl App {
             });
         });
         group(ui, "저장 위치", |ui| {
+            if self.folder_change_ui(ui) {
+                return;
+            }
             self.data_location_field(ui);
             let place = if self.data_path_pending() {
                 format!("Enter나 ‘적용’을 누르면 바뀌어요 · 지금: {}", dir.display())

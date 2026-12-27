@@ -53,7 +53,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     PT_TOUCH, QS_ALLINPUT, RI_MOUSE_HWHEEL, RI_MOUSE_WHEEL, SC_MINIMIZE, SC_RESTORE,
     SIZE_MAXIMIZED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WHEEL_DELTA, WINDOWPOS,
     WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT,
-    WMSZ_TOPRIGHT, WM_CAPTURECHANGED, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DPICHANGED,
+    WMSZ_TOPRIGHT, WM_CAPTURECHANGED, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION, WM_QUERYENDSESSION,
     WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
     WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_INPUT, WM_INPUT_DEVICE_CHANGE, WM_KEYDOWN,
     WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
@@ -1160,6 +1160,10 @@ fn ime_took_key(event: &crate::event::KeyEvent) -> bool {
         && event.logical_key == Key::Named(NamedKey::Process)
 }
 
+/// OhMemoJang: Windows told that the session ends (`WM_QUERYENDSESSION`).
+static SESSION_ENDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+
 unsafe fn public_window_callback_inner(
     window: HWND,
     msg: u32,
@@ -1376,6 +1380,28 @@ unsafe fn public_window_callback_inner(
                 unsafe { PostMessageW(window, WM_MOUSEMOVE, 0, lparam) };
             }
             result = ProcResult::DefWindowProc(wparam);
+        },
+
+        // OhMemoJang: signing out, shutting down, or an installer asking the
+        // program to make way. Windows ends the process once the second
+        // message is answered, so the program saves while it is handled
+        // (`ApplicationHandler::suspended`).
+        WM_QUERYENDSESSION => {
+            SESSION_ENDS.store(true, Ordering::Relaxed);
+            result = ProcResult::Value(1);
+        },
+        WM_ENDSESSION => {
+            SESSION_ENDS.store(wparam != 0, Ordering::Relaxed);
+            if wparam != 0 {
+                userdata.send_event(Event::Suspended);
+            }
+            result = ProcResult::Value(0);
+        },
+
+        // OhMemoJang: windows closed along with the program are not closed by
+        // the user, who finds them again at the next start.
+        WM_CLOSE if SESSION_ENDS.load(Ordering::Relaxed) => {
+            result = ProcResult::Value(0);
         },
 
         WM_CLOSE => {

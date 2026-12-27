@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 /// busy with anything that matters here, so this only runs out when the loop
 /// is blocked (a native dialog, a stuck driver call).
 pub const START_DEADLINE: Duration = Duration::from_secs(3);
-/// How long the whole wrap-up may take, saving included.
-pub const FINISH_DEADLINE: Duration = Duration::from_secs(10);
+/// How long the whole wrap-up may take, saving included. A folder that does
+/// not answer is given up on before that, and the memos are kept elsewhere.
+pub const FINISH_DEADLINE: Duration = Duration::from_secs(30);
 
 const RUNNING: u8 = 0;
 /// Quit was asked for; nothing has been wrapped up yet.
@@ -40,6 +41,8 @@ pub struct Quit {
     real: bool,
     /// Set by a `terminate` that did not end the process.
     terminated: AtomicBool,
+    /// The user is being asked something: the time does not run.
+    held: AtomicBool,
 }
 
 /// The program's one quit state.
@@ -54,6 +57,7 @@ impl Quit {
             finish_deadline: FINISH_DEADLINE,
             real: !cfg!(test),
             terminated: AtomicBool::new(false),
+            held: AtomicBool::new(false),
         }
     }
 
@@ -68,6 +72,7 @@ impl Quit {
             finish_deadline: Duration::from_millis(900),
             real: false,
             terminated: AtomicBool::new(false),
+            held: AtomicBool::new(false),
         }
     }
 
@@ -88,6 +93,11 @@ impl Quit {
         self.stage
             .compare_exchange(REQUESTED, WRAPPING_UP, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
+    }
+
+    /// Stops the clock while the user is asked something, and starts it anew.
+    pub fn hold(&self, on: bool) {
+        self.held.store(on, Ordering::SeqCst);
     }
 
     /// Counts a frame that came after the wrap-up frame and returns how many
@@ -141,11 +151,14 @@ impl Quit {
     /// Watches over the quit: ends the process when the frame loop does not
     /// do it in time.
     fn watch(&'static self, poll: Duration) {
-        let started = Instant::now();
+        let mut started = Instant::now();
         let _ = std::thread::Builder::new()
             .name("quit-watchdog".into())
             .spawn(move || loop {
                 std::thread::sleep(poll);
+                if self.held.load(Ordering::SeqCst) {
+                    started = Instant::now();
+                }
                 if self.verdict(started.elapsed()) == Verdict::Terminate {
                     self.terminate();
                     return;
@@ -193,7 +206,7 @@ mod tests {
         assert_eq!(q.verdict(ms(900)), Verdict::Terminate, "stalled wrap-up");
         // The real limits are the documented ones.
         assert_eq!(QUIT.start_deadline, Duration::from_secs(3));
-        assert_eq!(QUIT.finish_deadline, Duration::from_secs(10));
+        assert_eq!(QUIT.finish_deadline, Duration::from_secs(30));
     }
 
     #[test]

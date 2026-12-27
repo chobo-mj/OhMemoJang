@@ -487,13 +487,20 @@ impl App {
             return format!("지금 데이터를 백업하지 못해 복원하지 않았습니다: {e}");
         }
         // Backups from older versions carry their own pictures.
-        crate::storage::copy_missing(&from.join("images"), &dir.join("images"));
+        let copied = crate::storage::copy_images(
+            &from.join("images"),
+            &dir.join("images"),
+            &Default::default(),
+        );
         self.restore(&saved);
         self.refresh_guide();
         self.saving.rewrite();
         self.autosave(0., true);
         if self.saving.error.is_empty() {
-            format!("복원했습니다: {}", file.display())
+            match copied {
+                Ok(()) => format!("복원했습니다: {}", file.display()),
+                Err(e) => format!("복원했습니다. 그림 일부는 가져오지 못했습니다: {e}"),
+            }
         } else {
             format!(
                 "복원했지만 저장하지 못했습니다: {} — 앱을 닫기 전에 데이터 위치를 확인하세요",
@@ -1127,7 +1134,7 @@ impl App {
         });
         if apply {
             if let Some(draft) = self.desktop.data_path_draft.take() {
-                self.prefs.data_path = draft.trim().to_string();
+                self.change_folder(&draft);
             }
         }
         // Shown as applied again when nothing differs.

@@ -115,6 +115,17 @@ impl Tray {
         false
     }
 
+    /// Something to tell when the pointer rests on the icon.
+    pub fn say(&self, what: Option<&str>) {
+        #[cfg(windows)]
+        if let Some(icon) = &self.icon {
+            let text = what.map_or("OhMemoJang".into(), |w| format!("OhMemoJang · {w}"));
+            let _ = icon.set_tooltip(Some(text));
+        }
+        #[cfg(not(windows))]
+        let _ = what;
+    }
+
     /// Actions requested since the last call.
     pub fn poll(&self) -> Vec<Action> {
         let mut out = vec![];
@@ -174,8 +185,10 @@ pub fn single_instance() -> bool {
         // SAFETY: plain Win32 calls with valid, nul-terminated names. The
         // handles live as long as the process.
         unsafe {
-            let _keep = CreateMutexW(std::ptr::null(), 0, mutex.as_ptr());
-            let first = GetLastError() != ERROR_ALREADY_EXISTS;
+            let keep = CreateMutexW(std::ptr::null(), 0, mutex.as_ptr());
+            // None at all: it belongs to a copy started as administrator,
+            // which this one may not even look at.
+            let first = !keep.is_null() && GetLastError() != ERROR_ALREADY_EXISTS;
             let show = CreateEventW(std::ptr::null(), 0, 0, event.as_ptr());
             if !first {
                 // A press on a notification: handed to the running copy.

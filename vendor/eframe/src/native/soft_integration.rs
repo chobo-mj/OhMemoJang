@@ -506,8 +506,17 @@ impl WinitApp for SoftWinitApp<'_> {
         Ok(EventResult::RepaintNow(window_id))
     }
 
+    /// The Windows session ends: the process is gone as soon as this
+    /// returns, so what is left to do is done here.
     fn suspended(&mut self, _: &ActiveEventLoop) -> Result<EventResult> {
-        Ok(EventResult::Save)
+        let Some(running) = &mut self.running else {
+            return Ok(EventResult::Exit);
+        };
+        #[cfg(feature = "glow")]
+        running.app.on_exit(None);
+        #[cfg(not(feature = "glow"))]
+        running.app.on_exit();
+        Ok(EventResult::Exit)
     }
 
     fn device_event(
