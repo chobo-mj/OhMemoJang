@@ -1246,6 +1246,7 @@ pub fn dialog<R>(
 /// The buttons of a dialog whose content may not fit: at its lower edge,
 /// whatever is above. Call it before the content. `why`: what is missing
 /// while it cannot be confirmed. Returns the answer.
+#[cfg_attr(not(feature = "catalog-revamp"), allow(dead_code))]
 pub fn dialog_footer(ui: &mut Ui, confirm: &str, ok: bool, why: &str) -> Option<bool> {
     let mut answer = None;
     egui::TopBottomPanel::bottom(ui.id().with("dialog_footer"))

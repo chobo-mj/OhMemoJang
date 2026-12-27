@@ -419,6 +419,7 @@ pub struct FontDialog {
 impl Studio {
     /// The memos with a window on the screen, in order. Closed ones are kept
     /// too, to know where they were.
+    #[cfg_attr(not(feature = "catalog-revamp"), allow(dead_code))]
     pub fn open_windows(&self) -> Vec<usize> {
         let windows = self.windows.iter();
         windows.filter(|(_, w)| w.open).map(|(&i, _)| i).collect()

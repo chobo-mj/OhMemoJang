@@ -222,6 +222,32 @@ impl Table {
         }
     }
     /// `row_manual` always has one entry per row.
+    /// Every row as long as the longest, with a width for each column: what
+    /// the editor counts on. A saved table may be another way (tables of old
+    /// versions had rows of any length), and must not end the program.
+    pub fn made_whole(mut self) -> Self {
+        if self.cells.is_empty() {
+            self.cells.push(vec![]);
+        }
+        let columns = self.cells.iter().map(Vec::len).max().unwrap_or(0).max(1);
+        let rows = self.cells.len();
+        for (r, row) in self.cells.iter_mut().enumerate() {
+            row.resize_with(columns, Cell::plain);
+            for (c, cell) in row.iter_mut().enumerate() {
+                cell.row_span = cell.row_span.clamp(1, rows - r);
+                cell.col_span = cell.col_span.clamp(1, columns - c);
+            }
+        }
+        let usual = self.col_widths.first().copied().unwrap_or(120.);
+        self.col_widths.resize(columns, usual);
+        for w in &mut self.col_widths {
+            if !(8. ..=4000.).contains(w) {
+                *w = 120.;
+            }
+        }
+        self.row_manual.resize(rows, 0.);
+        self
+    }
     pub fn fit_rows(&mut self) {
         self.row_manual.resize(self.cells.len(), 0.);
     }
@@ -1660,6 +1686,7 @@ fn content_impl(
         }
     }
     let mut pending_cursor = doc.undo_cursor.take();
+    let mut pending_selection: Option<Range<usize>> = None;
     let menu_picture = ui.data_mut(|d| {
         let picture = d.get_temp::<Picture>(id.with("menu_picture"));
         d.remove::<Picture>(id.with("menu_picture"));
@@ -1705,7 +1732,15 @@ fn content_impl(
         let indent = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab));
         let stamp = ui.input_mut(|i| crate::keys::consume(i, crate::keys::Action::DateTime));
         let date = !stamp && ui.input_mut(|i| crate::keys::consume(i, crate::keys::Action::Date));
-        if outdent || indent || date || stamp {
+        let lines = (doc.tabs[doc.active].body.chars())
+            .skip(old_range.start)
+            .take(old_range.len())
+            .any(|c| c == '\n');
+        if (outdent || indent) && lines {
+            // Several lines: all of them move, none is replaced.
+            let text = &mut doc.tabs[doc.active].body;
+            pending_selection = Some(shift_lines(text, &old_range, outdent));
+        } else if outdent || indent || date || stamp {
             let text = &mut doc.tabs[doc.active].body;
             let insert = if indent {
                 "  ".into()
@@ -1987,6 +2022,12 @@ fn content_impl(
             .state
             .cursor
             .set_char_range(Some(CCursorRange::one(CCursor::new(cursor))));
+    }
+    if let Some(r) = pending_selection {
+        output.state.cursor.set_char_range(Some(CCursorRange::two(
+            CCursor::new(r.start),
+            CCursor::new(r.end),
+        )));
     }
     doc.selection = output
         .state
@@ -4714,16 +4755,19 @@ fn tbl_begin_edit(t: &mut Table, s: &mut TSel, replace: bool, ctx: &egui::Contex
     st.store(ctx, edit_id);
     ctx.memory_mut(|m| m.request_focus(edit_id));
 }
-fn copy_range(t: &Table, rng: crate::table_edit::Rng, status: &mut String) {
+/// Copies cells as a table and as text. Returns whether they are on the
+/// clipboard: only then may a cut empty them.
+fn copy_range(t: &Table, rng: crate::table_edit::Rng, status: &mut String) -> bool {
     let html = crate::table_edit::range_html(t, rng);
-    let tsv = crate::table_edit::range_tsv(t, rng);
-    if let Err(e) =
-        crate::clipboard_copy::Clipboard::new().and_then(|mut c| c.set_html(html, Some(tsv)))
-    {
-        *status = format!("복사 실패: {e}");
-    } else {
-        *status = "표 셀을 복사했어요 (Excel 형식)".into();
-    }
+    let text = crate::table_edit::range_tsv(t, rng);
+    let copied =
+        crate::clipboard_copy::Clipboard::new().and_then(|mut c| c.set_html(html, Some(text)));
+    let done = copied.is_ok();
+    *status = match copied {
+        Ok(()) => "표 셀을 복사했어요".into(),
+        Err(e) => format!("복사하지 못했어요: {e}"),
+    };
+    done
 }
 /// What a paste puts into a table: the clipboard's `<table>` markup when
 /// there is one, else the text split with Excel's quoting.
@@ -4984,8 +5028,10 @@ fn table_widget(
                     );
                 }
             }
-            if let Some((r, start, height, before)) = ctx.data(|d| d.get_temp::<RowResize>(row_key))
-            {
+            // Not once the row went away while it was dragged.
+            let row = (ctx.data(|d| d.get_temp::<RowResize>(row_key)))
+                .filter(|(r, ..)| *r < t.row_manual.len());
+            if let Some((r, start, height, before)) = row {
                 if let Some(pos) = pointer.interact_pos() {
                     if pos.y != start {
                         t.row_manual[r] = (height + (pos.y - start) / zoom).clamp(14., 800.);
@@ -5041,7 +5087,9 @@ fn table_widget(
                     break;
                 }
             }
-            if let Some((c, start, before)) = ctx.data(|d| d.get_temp::<ColumnResize>(resize_key)) {
+            let column = (ctx.data(|d| d.get_temp::<ColumnResize>(resize_key)))
+                .filter(|(c, ..)| *c < t.col_widths.len());
+            if let Some((c, start, before)) = column {
                 if let Some(pos) = pointer.interact_pos() {
                     t.col_widths[c] =
                         (before.col_widths[c] + (pos.x - start) / zoom).clamp(24., 2000.);
@@ -5576,12 +5624,15 @@ fn table_widget(
                     copy_range(t, (r0, c0, r1, c1), cx.status);
                 }
             }
-            TAct::CopyAll => copy_range(t, (0, 0, nr - 1, nc - 1), cx.status),
+            TAct::CopyAll => {
+                copy_range(t, (0, 0, nr - 1, nc - 1), cx.status);
+            }
             TAct::Cut => {
-                copy_range(t, (r0, c0, r1, c1), cx.status);
-                te::clear_range(t, (r0, c0, r1, c1));
-                changed = true;
-                label = "셀 잘라내기";
+                if copy_range(t, (r0, c0, r1, c1), cx.status) {
+                    te::clear_range(t, (r0, c0, r1, c1));
+                    changed = true;
+                    label = "셀 잘라내기";
+                }
             }
             TAct::Clear => {
                 te::clear_range(t, (r0, c0, r1, c1));
@@ -6191,6 +6242,38 @@ fn normalize_outline_line(text: &mut String, cursor: usize) -> Option<usize> {
     replace_chars(text, line_start..cursor, &replacement);
     Some(line_start + replacement.chars().count())
 }
+/// Moves every line that `range` (characters) touches two spaces in, or up to
+/// two out. Returns what is selected then: the same text.
+fn shift_lines(text: &mut String, range: &Range<usize>, out: bool) -> Range<usize> {
+    let mut starts = vec![0];
+    for (i, c) in text.chars().enumerate() {
+        if c == '\n' {
+            starts.push(i + 1);
+        }
+    }
+    let first = starts.partition_point(|s| *s <= range.start) - 1;
+    // A line that is only touched at its beginning is not part of it.
+    let after = starts.partition_point(|s| *s < range.end).max(first + 1);
+    let (mut from, mut to) = (range.start, range.end);
+    for &at in starts[first..after].iter().rev() {
+        if out {
+            let b = char_byte(text, at);
+            let n = text[b..].chars().take(2).take_while(|c| *c == ' ').count();
+            text.replace_range(b..b + n, "");
+            to -= n;
+            if at < from {
+                from -= n.min(from - at);
+            }
+        } else {
+            replace_chars(text, at..at, "  ");
+            to += 2;
+            if at < from {
+                from += 2;
+            }
+        }
+    }
+    from..to
+}
 fn outdent_line(text: &mut String, cursor: usize) -> usize {
     let prefix = &text[..char_byte(text, cursor)];
     let start = prefix.rfind('\n').map_or(0, |b| b + 1);
@@ -6232,6 +6315,24 @@ fn shortcut_substitution(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tab_moves_all_selected_lines_and_replaces_none() {
+        let start = "가나\n다라\n마바\n사아";
+        let mut text = start.to_owned();
+        // From inside the first line to inside the third.
+        let r = shift_lines(&mut text, &(1..7), false);
+        assert_eq!(text, "  가나\n  다라\n  마바\n사아");
+        let part: String = text.chars().skip(r.start).take(r.len()).collect();
+        assert_eq!(part, "나\n  다라\n  마");
+        let r = shift_lines(&mut text, &r, true);
+        assert_eq!((text.as_str(), r), (start, 1..7));
+        // A line touched only at its beginning stays; nothing to take, nothing taken.
+        let r = shift_lines(&mut text, &(0..3), false);
+        assert_eq!((text.as_str(), r.end), ("  가나\n다라\n마바\n사아", 5));
+        let mut flat = "a\nb".to_owned();
+        assert_eq!(shift_lines(&mut flat, &(0..3), true), 0..3);
+        assert_eq!(flat, "a\nb");
+    }
     #[test]
     fn the_font_dialog_starts_from_what_every_selected_character_shares() {
         let mut d = Document::default();

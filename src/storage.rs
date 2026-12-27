@@ -878,6 +878,7 @@ fn tab_rec(t: &Tab) -> TabRec {
 }
 
 fn tab_from(r: &TabRec) -> Tab {
+    let whole = |t: Table| Block::Table(t.made_whole());
     Tab {
         id: r.id,
         title: r.title.clone(),
@@ -910,7 +911,7 @@ fn tab_from(r: &TabRec) -> Tab {
                     cells,
                     width,
                     row_height,
-                } => Block::Table(Table {
+                } => whole(Table {
                     instance: crate::composer::new_block_instance(),
                     id: 0,
                     cells: cells
@@ -937,7 +938,7 @@ fn tab_from(r: &TabRec) -> Tab {
                     row_height,
                     positioned,
                     row_manual,
-                } => Block::Table(Table {
+                } => whole(Table {
                     instance: crate::composer::new_block_instance(),
                     id: *id,
                     cells: cells
@@ -1634,7 +1635,7 @@ impl App {
     /// Sends what changed since the last write to the writer.
     fn write_changes(&mut self, now: f64, force: bool) {
         #[cfg(not(feature = "catalog-revamp"))]
-        let _ = force;
+        let _ = (now, force);
         let (pictures, named) = self.new_pictures();
         #[cfg_attr(not(feature = "catalog-revamp"), allow(unused_mut))]
         let mut meta = self.meta();
@@ -3102,6 +3103,40 @@ mod tests {
         assert_eq!(t.cells[0][0].text, "가");
         assert_eq!(t.cells[0][0].col_span, 1);
         assert!(!t.cells[0][0].covered);
+    }
+
+    /// Tables of old versions had rows of any length; the editor counts on
+    /// whole ones.
+    #[test]
+    fn a_ragged_or_empty_table_is_made_whole_when_it_is_read() {
+        let cell = |t: &str| (t.to_owned(), [false; 4]);
+        let read = |cells: Vec<Vec<(String, [bool; 4])>>| {
+            let rec = TabRec {
+                blocks: vec![BlockRec::Table {
+                    cells,
+                    width: 90.,
+                    row_height: 28.,
+                }],
+                ..Default::default()
+            };
+            let tab = tab_from(&rec);
+            let Block::Table(t) = &tab.blocks[0] else {
+                panic!("a table")
+            };
+            t.clone()
+        };
+        let t = read(vec![vec![cell("가")], vec![cell("나"), cell("다")], vec![]]);
+        assert!(t.cells.iter().all(|r| r.len() == 2));
+        assert_eq!(
+            (t.cells.len(), t.col_widths.len(), t.row_manual.len()),
+            (3, 2, 3)
+        );
+        assert_eq!(t.cells[1][1].text, "다");
+        let t = read(vec![]);
+        assert_eq!(
+            (t.cells.len(), t.cells[0].len(), t.col_widths.len()),
+            (1, 1, 1)
+        );
     }
 
     fn temp(tag: u32) -> PathBuf {
