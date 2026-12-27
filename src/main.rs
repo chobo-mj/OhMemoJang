@@ -28,6 +28,8 @@ mod model;
 mod native_window;
 #[cfg(test)]
 mod perf_bench;
+#[cfg(test)]
+mod picture;
 mod prefs;
 mod project_dock;
 mod quit;
@@ -204,6 +206,63 @@ struct App {
     today: NaiveDate,
     hotkey_status: String,
 }
+/// The fonts of all windows: those of Windows that the program offers, with
+/// a Korean one behind each.
+fn program_fonts() -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    // Font files are mapped, not read: each file is shared by the faces
+    // that come from it and only the parts in use occupy memory.
+    let mut mapped: std::collections::HashMap<&str, &'static [u8]> = Default::default();
+    let mut font_file = |file: &'static str| -> Option<&'static [u8]> {
+        if let Some(bytes) = mapped.get(file) {
+            return Some(bytes);
+        }
+        let f = std::fs::File::open(format!("C:/Windows/Fonts/{file}")).ok()?;
+        // SAFETY: read-only map of a system font file, kept for the
+        // whole run; Windows does not let a mapped file be rewritten.
+        let map = unsafe { memmap2::Mmap::map(&f) }.ok()?;
+        let bytes: &'static [u8] = Box::leak(Box::new(map));
+        mapped.insert(file, bytes);
+        Some(bytes)
+    };
+    if let Some(bytes) = font_file("malgun.ttf") {
+        fonts
+            .font_data
+            .insert("korean".into(), egui::FontData::from_static(bytes).into());
+        fonts
+            .families
+            .get_mut(&egui::FontFamily::Proportional)
+            .unwrap()
+            .insert(0, "korean".into());
+    }
+    for &(name, file, index) in composer::FONTS {
+        if let Some(bytes) = font_file(file) {
+            let mut data = egui::FontData::from_static(bytes);
+            data.index = index;
+            fonts.font_data.insert(name.into(), data.into());
+            fonts.families.insert(
+                egui::FontFamily::Name(name.into()),
+                vec![name.into(), "korean".into()],
+            );
+        }
+    }
+    let fallback = fonts.families[&egui::FontFamily::Proportional].clone();
+    for (key, entries) in &mut fonts.families {
+        if matches!(key, egui::FontFamily::Name(_)) {
+            for f in &fallback {
+                if !entries.contains(f) {
+                    entries.push(f.clone());
+                }
+            }
+        }
+    }
+    // Emoji modifiers (skin tones, variation selectors) draw as nothing.
+    composer::add_invisible_font(&mut fonts);
+    // After the fallbacks above: this family must hold nothing else.
+    composer::add_spacer_font(&mut fonts);
+    fonts
+}
+
 /// Side of an icon button in the icon-only sidebar.
 const COMPACT_ICON: f32 = 38.;
 impl App {
@@ -214,58 +273,7 @@ impl App {
         // One style for all windows, whatever Windows itself is set to: the
         // program's own setting decides between light and dark.
         cc.egui_ctx.set_theme(egui::Theme::Light);
-        let mut fonts = egui::FontDefinitions::default();
-        // Font files are mapped, not read: each file is shared by the faces
-        // that come from it and only the parts in use occupy memory.
-        let mut mapped: std::collections::HashMap<&str, &'static [u8]> = Default::default();
-        let mut font_file = |file: &'static str| -> Option<&'static [u8]> {
-            if let Some(bytes) = mapped.get(file) {
-                return Some(bytes);
-            }
-            let f = std::fs::File::open(format!("C:/Windows/Fonts/{file}")).ok()?;
-            // SAFETY: read-only map of a system font file, kept for the
-            // whole run; Windows does not let a mapped file be rewritten.
-            let map = unsafe { memmap2::Mmap::map(&f) }.ok()?;
-            let bytes: &'static [u8] = Box::leak(Box::new(map));
-            mapped.insert(file, bytes);
-            Some(bytes)
-        };
-        if let Some(bytes) = font_file("malgun.ttf") {
-            fonts
-                .font_data
-                .insert("korean".into(), egui::FontData::from_static(bytes).into());
-            fonts
-                .families
-                .get_mut(&egui::FontFamily::Proportional)
-                .unwrap()
-                .insert(0, "korean".into());
-        }
-        for &(name, file, index) in composer::FONTS {
-            if let Some(bytes) = font_file(file) {
-                let mut data = egui::FontData::from_static(bytes);
-                data.index = index;
-                fonts.font_data.insert(name.into(), data.into());
-                fonts.families.insert(
-                    egui::FontFamily::Name(name.into()),
-                    vec![name.into(), "korean".into()],
-                );
-            }
-        }
-        let fallback = fonts.families[&egui::FontFamily::Proportional].clone();
-        for (key, entries) in &mut fonts.families {
-            if matches!(key, egui::FontFamily::Name(_)) {
-                for f in &fallback {
-                    if !entries.contains(f) {
-                        entries.push(f.clone());
-                    }
-                }
-            }
-        }
-        // Emoji modifiers (skin tones, variation selectors) draw as nothing.
-        composer::add_invisible_font(&mut fonts);
-        // After the fallbacks above: this family must hold nothing else.
-        composer::add_spacer_font(&mut fonts);
-        cc.egui_ctx.set_fonts(fonts);
+        cc.egui_ctx.set_fonts(program_fonts());
         storage::watch_input(&cc.egui_ctx);
         clipboard_copy::install(&cc.egui_ctx);
         let mut a = Self::sample(Local::now().date_naive());
