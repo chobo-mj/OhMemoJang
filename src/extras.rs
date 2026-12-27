@@ -246,6 +246,7 @@ impl Extra {
             || self.image
             || self.table
             || self.link
+            || self.include_hidden
     }
     pub fn clear_search_conditions(&mut self) {
         self.search_created = false;

@@ -1592,6 +1592,14 @@ fn content_impl(
     if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Num0)) {
         doc.zoom = 1.;
     }
+    let (larger, smaller) = ui.input_mut(|i| {
+        let mut key = |k| i.consume_key(Modifiers::CTRL, k);
+        (key(Key::Plus) | key(Key::Equals), key(Key::Minus))
+    });
+    if larger != smaller {
+        let step = if larger { 0.1 } else { -0.1 };
+        doc.zoom = (doc.zoom + step).clamp(0.3, 2.);
+    }
     let cell_editing = doc.tsel.as_ref().is_some_and(|s| s.editing);
     let table_focus = doc
         .tsel

@@ -63,6 +63,17 @@ impl App {
             doc.undo_replacement();
             ranges = crate::catalog::find_ranges(&doc.tabs[tab].body, &bar.query);
         }
+        // How often it is in the memo's other tabs, from the shown one on.
+        let count = doc.tabs.len();
+        let others: Vec<(usize, usize)> = (1..count)
+            .map(|k| (tab + k) % count)
+            .filter(|&k| !doc.tabs[k].hidden)
+            .map(|k| {
+                let found = crate::catalog::find_ranges(&doc.tabs[k].body, &bar.query);
+                (k, found.len())
+            })
+            .filter(|(_, n)| *n > 0)
+            .collect();
         let (mut step, mut replace, mut all) = (0isize, false, false);
         egui::TopBottomPanel::top(egui::Id::new(("memo_find", i)))
             .show_separator_line(false)
@@ -103,12 +114,17 @@ impl App {
                         // Enter goes on to the next one: the field keeps it.
                         r.request_focus();
                     }
-                    let count = match (bar.query.is_empty(), ranges.len()) {
-                        (true, _) => String::new(),
-                        (_, 0) => "없음".into(),
-                        (_, n) => format!("{}/{n}", bar.at.min(n - 1) + 1),
+                    let count = match (bar.query.is_empty(), ranges.len(), others.len()) {
+                        (true, ..) => String::new(),
+                        (_, 0, 0) => "없음".into(),
+                        (_, 0, _) => "다른 탭".into(),
+                        (_, n, _) => format!("{}/{n}", bar.at.min(n - 1) + 1),
                     };
-                    let (place, _) = ui.allocate_exact_size(Vec2::new(44., 22.), Sense::hover());
+                    let (place, r) = ui.allocate_exact_size(Vec2::new(44., 22.), Sense::hover());
+                    if !others.is_empty() {
+                        let more: usize = others.iter().map(|(_, n)| n).sum();
+                        r.on_hover_text(format!("다른 탭에 {more}개 더 있어요 · Enter로 넘어가요"));
+                    }
                     ui.painter().text(
                         place.center(),
                         egui::Align2::CENTER_CENTER,
@@ -181,6 +197,22 @@ impl App {
         }
         if all || replace || !step.eq(&0) {
             ranges = crate::catalog::find_ranges(&doc.tabs[tab].body, &bar.query);
+        }
+        // Past the last one, or before the first, it goes on in another tab.
+        let ends =
+            ranges.is_empty() || step > 0 && bar.at + 1 >= ranges.len() || step < 0 && bar.at == 0;
+        let to = if step > 0 {
+            others.first()
+        } else {
+            others.last()
+        };
+        if let Some(&(k, n)) = to.filter(|_| step != 0 && ends) {
+            doc.requested_tab = Some(k);
+            bar.at = if step > 0 { 0 } else { n - 1 };
+            doc.found.follow = true;
+            doc.found.at = bar.at;
+            doc.found.ranges = crate::catalog::find_ranges(&doc.tabs[k].body, &bar.query);
+            return;
         }
         if step != 0 && !ranges.is_empty() {
             let len = ranges.len() as isize;
@@ -329,6 +361,36 @@ mod tests {
         assert_eq!(s.body(), "a cat, a cat, a cat");
         let spans = &s.app.data.notes[0].document.tabs[0].spans;
         assert_eq!(spans[0].range, 9..12);
+    }
+
+    #[test]
+    fn finding_goes_on_in_the_other_tabs_of_the_memo() {
+        let mut s = Stage::new("a cat");
+        let doc = &mut s.app.data.notes[0].document;
+        for body in ["nothing here", "two cats, cat"] {
+            doc.add_tab();
+            let tab = doc.tabs.len() - 1;
+            doc.tabs[tab].body = body.into();
+        }
+        doc.active = 1;
+        s.key(egui::Key::F, egui::Modifiers::CTRL);
+        s.frame(vec![]);
+        s.type_in("cat");
+        let shown = |s: &Stage| {
+            let doc = &s.app.data.notes[0].document;
+            (doc.active, doc.found.at, doc.found.ranges.len())
+        };
+        assert_eq!(shown(&s), (1, 0, 0));
+        let mut seen = vec![];
+        for _ in 0..4 {
+            s.key(egui::Key::Enter, egui::Modifiers::NONE);
+            s.frame(vec![]);
+            seen.push(shown(&s));
+        }
+        assert_eq!(seen, [(2, 0, 2), (2, 1, 2), (0, 0, 1), (2, 0, 2)]);
+        s.key(egui::Key::Enter, egui::Modifiers::SHIFT);
+        s.frame(vec![]);
+        assert_eq!(shown(&s), (0, 0, 1));
     }
 
     #[test]

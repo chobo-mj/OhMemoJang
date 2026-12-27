@@ -440,7 +440,9 @@ impl App {
             {
                 continue;
             }
-            for d in n.listed(mode, today) {
+            // Today's to-dos are also those left undone.
+            let late = n.overdue(today).filter(|_| mode == 2);
+            for d in late.map_or_else(|| n.listed(mode, today), |d| vec![Some(d)]) {
                 if self.desktop.hide_completed
                     && !self.extra.search_mode
                     && !self.extra.show_done
@@ -449,7 +451,7 @@ impl App {
                     continue;
                 }
                 if match mode {
-                    2 => d == Some(today),
+                    2 => d == Some(today) || late.is_some(),
                     3 => d.is_some_and(|d| d > today),
                     _ => true,
                 } {
@@ -516,6 +518,10 @@ impl App {
             );
         }
         type Row = (usize, Option<NaiveDate>);
+        // Behind today's, the newest first: there may be many.
+        let (rows, mut late): (Vec<Row>, Vec<Row>) =
+            (rows.into_iter()).partition(|(_, d)| mode != 2 || d.is_none_or(|d| d >= today));
+        late.sort_by_key(|&(i, d)| (std::cmp::Reverse(d), i));
         let mut groups: Vec<(Option<NaiveDate>, Vec<Row>)> = vec![];
         for (i, occurrence) in rows {
             let d = if self.extra.created_basis {
@@ -545,6 +551,13 @@ impl App {
                 crate::lists::lazy_row(ui, (i, occurrence), 48., false, |ui| {
                     self.task_row_on(ui, i, occurrence)
                 });
+            }
+            ui.add_space(18.);
+        }
+        if !late.is_empty() {
+            group_header(ui, "지난 할 일", late.len());
+            for (i, d) in late {
+                crate::lists::lazy_row(ui, (i, d), 48., false, |ui| self.task_row_on(ui, i, d));
             }
             ui.add_space(18.);
         }
@@ -2962,5 +2975,51 @@ mod sticker_drop_tests {
         );
         assert!(pale(Color32::WHITE));
         assert!(!pale(Color32::from_rgb(120, 120, 120)));
+    }
+}
+
+#[cfg(test)]
+mod todo_tests {
+    use super::*;
+
+    /// ‘오늘’ holds today's memos and those left undone, each once: also one
+    /// of several days, and none that comes back by itself.
+    #[test]
+    fn todays_list_holds_what_was_left_undone() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
+        let mut app = App::sample(today);
+        app.recurring = true;
+        app.desktop.hide_completed = false;
+        app.data.notes = vec![].into();
+        app.data.links.clear();
+        let mut add = |title: &str, days_ago: i64, change: &dyn Fn(&mut Note)| {
+            let i = app.data.notes.len();
+            let mut n = Note::new(title, Some(today - Duration::days(days_ago)), i);
+            change(&mut n);
+            app.data.notes.push(n);
+        };
+        add("오늘", 0, &|_| {});
+        add("어제", 1, &|_| {});
+        add("어제 한 일", 1, &|n| n.done = true);
+        add("사흘짜리", 9, &|n| n.duration = 3);
+        add("오늘까지 이어지는 일", 2, &|n| n.duration = 3);
+        add("매일", 5, &|n| n.repeat = crate::repeat::Repeat::Daily);
+        add("내일", -1, &|_| {});
+        let day = |d: i64| Some(today + Duration::days(d));
+        let rows = app.agenda_rows(2, today);
+        assert_eq!(
+            rows,
+            [
+                (3, day(-7)),
+                (1, day(-1)),
+                (0, day(0)),
+                (4, day(0)),
+                (5, day(0))
+            ]
+        );
+        assert_eq!(app.data.notes[3].overdue(today), day(-7));
+        assert_eq!(app.data.notes[4].overdue(today), None);
+        // The other lists are as before.
+        assert_eq!(app.agenda_rows(3, today), [(5, day(1)), (6, day(1))]);
     }
 }

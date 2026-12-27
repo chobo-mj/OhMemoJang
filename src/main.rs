@@ -1229,6 +1229,7 @@ impl App {
             (&mut x.image, "그림 있음"),
             (&mut x.table, "표 있음"),
             (&mut x.link, "링크 있음"),
+            (&mut x.include_hidden, "숨긴 프로젝트도"),
         ] {
             if *on && chip(name) {
                 *on = false;

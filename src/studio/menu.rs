@@ -549,7 +549,7 @@ impl App {
                 (Tidy::Fold(Mode::Swatch), "모두 색상 상자로"),
             ] {
                 if tidy_button(ui, what, name).clicked() {
-                    self.tidy(&ctx, what);
+                    self.tidy(&ctx, what, w);
                     done = true;
                 }
             }
@@ -584,6 +584,12 @@ impl App {
             }
         }
         ui.horizontal(|ui| {
+            // Where the memo itself has no button for it, or a locked one.
+            if (folded || self.data.notes[i].close_locked) && ui.button("이 메모 닫기").clicked()
+            {
+                w.open = false;
+                done = true;
+            }
             if ui
                 .button("모두 닫기")
                 .on_hover_text(crate::keys::combo(crate::keys::Action::CloseStickers).to_string())
@@ -593,10 +599,6 @@ impl App {
                 for other in self.studio.windows.values_mut() {
                     other.open = false;
                 }
-                done = true;
-            }
-            if self.data.notes[i].close_locked && ui.button("이 메모 닫기").clicked() {
-                w.open = false;
                 done = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -624,15 +626,27 @@ impl App {
         done
     }
 
-    fn tidy(&mut self, ctx: &egui::Context, what: Tidy) {
+    /// `w`: the memo it was asked for in, which is not among the others now.
+    fn tidy(&mut self, ctx: &egui::Context, what: Tidy, w: &Window) {
         let Some(screen) = self.arrange_screen(ctx) else {
             return;
         };
         let (layout, fold) = match what {
             Tidy::Place(layout) => (layout, None),
-            // Folded or unfolded, they take new places: on the right, as new
-            // memos do.
-            Tidy::Fold(mode) => (Layout::Right, Some(mode)),
+            // Folded or unfolded, they take new places: on the side where
+            // most of them are.
+            Tidy::Fold(mode) => {
+                let middle = screen.work.center().x;
+                let open = self.studio.windows.values().filter(|o| o.open);
+                let places = open.chain(std::iter::once(w)).filter_map(|o| o.last_pos);
+                let (left, right): (Vec<Pos2>, Vec<Pos2>) = places.partition(|p| p.x < middle);
+                let layout = if left.len() > right.len() {
+                    Layout::Left
+                } else {
+                    Layout::Right
+                };
+                (layout, Some(mode))
+            }
         };
         self.arrange = Some(Arrange {
             left_out: 0,

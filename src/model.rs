@@ -396,6 +396,15 @@ impl Note {
         };
         day.into_iter().map(Some).collect()
     }
+    /// The day it was due, if that has passed without it being done. One that
+    /// repeats comes back by itself.
+    pub fn overdue(&self, today: NaiveDate) -> Option<NaiveDate> {
+        if self.done || self.recurring || !self.repeat.is_none() {
+            return None;
+        }
+        let last = *self.days().last()?;
+        (last < today && !self.done_on(Some(last))).then_some(last)
+    }
     /// It is due on a day from `from` to `to`.
     pub fn due_between(&self, from: Option<NaiveDate>, to: Option<NaiveDate>) -> bool {
         let Some(start) = self.date else {

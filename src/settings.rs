@@ -153,13 +153,17 @@ impl App {
                     let shown: Vec<_> = crate::PAGES
                         .into_iter()
                         .filter(|p| !self.prefs.hidden_pages.contains(&p.0))
+                        .flat_map(|(page, name, _)| match page {
+                            2 => vec![(2, "할 일 · 오늘"), (3, "할 일 · 다음")],
+                            _ => vec![(page, name)],
+                        })
                         .collect();
                     let now = shown.iter().find(|p| p.0 == self.prefs.start_page);
                     egui::ComboBox::from_id_salt("start_page")
                         .selected_text(now.map_or("내 작업실", |p| p.1))
                         .width(180.)
                         .show_ui(ui, |ui| {
-                            for (page, name, _) in shown {
+                            for (page, name) in shown {
                                 ui.selectable_value(&mut self.prefs.start_page, page, name);
                             }
                         });
@@ -176,7 +180,7 @@ impl App {
                             if crate::ui::pill(ui, shown, name).clicked() {
                                 if shown {
                                     self.prefs.hidden_pages.insert(page);
-                                    if self.prefs.start_page == page {
+                                    if crate::page_shown(page, self.prefs.start_page) {
                                         self.prefs.start_page = 0;
                                     }
                                 } else {

@@ -94,14 +94,7 @@ pub(super) struct Counts {
 /// memos have no end, so they are never overdue here; a 이날까지 업무 ends on
 /// its deadline day.
 pub(super) fn overdue(note: &Note, today: NaiveDate) -> bool {
-    if note.done || note.recurring || !note.repeat.is_none() {
-        return false;
-    }
-    let end = note.deadline_date().or_else(|| {
-        note.date
-            .map(|d| d + chrono::Duration::days(i64::from(note.duration.max(1)) - 1))
-    });
-    end.is_some_and(|end| end < today)
+    note.overdue(today).is_some()
 }
 
 /// Virtual groups: the same memos found by a rule, never moved or copied.

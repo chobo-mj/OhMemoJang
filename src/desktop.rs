@@ -876,8 +876,8 @@ impl App {
                     }
                     if !set {
                         ui.add_space(4.);
-                        ui.checkbox(&mut self.desktop.lock_remove, "비밀번호 없애기")
-                            .on_hover_text("열고 나면 다시 잠기지 않아요");
+                        ui.checkbox(&mut self.desktop.lock_remove, "비밀번호 없애기 · 바꾸기")
+                            .on_hover_text("열고 나면 다시 잠기지 않아요. ‘잠금’을 누르면 새 비밀번호를 정해요");
                     }
                     // The dots hide that the keyboard is in Korean mode: the
                     // same keys would not open the memo tomorrow.

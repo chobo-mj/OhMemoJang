@@ -382,6 +382,18 @@ impl App {
                     pressed = self.calendar_toolbar(ui);
                     crate::tutorial::mark(ui.ctx(), crate::tutorial::Spot::Stand, pressed.button);
                     ui.add_space(2.);
+                    if standing && !self.prefs.stand_input {
+                        // Only to be looked at: this lies over all of it and
+                        // takes the clicks and the wheel.
+                        let rect = ui.available_rect_before_wrap().expand2(Vec2::new(20., 14.));
+                        egui::Area::new(egui::Id::new("calendar_view_only"))
+                            .order(egui::Order::Foreground)
+                            .fixed_pos(rect.min)
+                            .constrain(false)
+                            .show(ui.ctx(), |ui| {
+                                ui.allocate_response(rect.size(), Sense::click_and_drag())
+                            });
+                    }
                     self.cal.painting = true;
                     if self.cal.horizontal {
                         self.calendar_horizontal(ui);

@@ -379,7 +379,14 @@ impl ClipboardHistory {
         };
         crate::settings::group(ui, "", |ui| {
             ui.label(RichText::new(text).strong());
-            ui::hint(ui, "되돌릴 수 없어요. 지금 클립보드에 있는 것은 그대로예요");
+            ui::hint(
+                ui,
+                match &c {
+                    Confirm::Before(..) => "되돌릴 수 없어요. 고정하거나 코멘트를 단 것은 남아요",
+                    Confirm::All => "고정한 것도 함께 지워요. 되돌릴 수 없어요",
+                    _ => "되돌릴 수 없어요",
+                },
+            );
             ui.add_space(4.);
             let (yes, no) = ui
                 .horizontal(|ui| {

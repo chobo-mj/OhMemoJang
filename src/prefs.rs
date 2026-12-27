@@ -209,6 +209,7 @@ impl Prefs {
     pub fn from_text(text: &str) -> Self {
         let mut p = Self::default();
         let mut sidebar_v2 = false;
+        let mut before_3 = true;
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
@@ -249,7 +250,10 @@ impl Prefs {
                 "main_place" => p.main_place = crate::win_style::Placement::from_text(value),
                 // before 3.0 `stand_input` (off unless chosen) meant that the
                 // calendar was lifted above the icons, which it always is now.
-                "stand_edit" => p.stand_input = value == "true",
+                "stand_edit" => {
+                    p.stand_input = value == "true";
+                    before_3 = false;
+                }
                 "stand_new_memo" => p.stand_new_memo = value == "true",
                 "stand_range" => p.stand_range = value == "true",
                 "stand_drop" => p.stand_drop = value == "true",
@@ -264,6 +268,11 @@ impl Prefs {
         }
         if !sidebar_v2 {
             p.sidebar_width = p.sidebar_width.min(SIDEBAR_START);
+        }
+        // Today's and the next to-dos had a menu entry each: the one for both
+        // is hidden only if both were.
+        if before_3 && !p.hidden_pages.contains(&3) {
+            p.hidden_pages.remove(&2);
         }
         p
     }
@@ -354,6 +363,18 @@ mod tests {
         assert_eq!(q.start_page, 0);
         assert_eq!(q.hidden_pages, BTreeSet::from([3]));
         assert_eq!(q.cal_font, 18.);
+    }
+
+    #[test]
+    fn the_one_entry_for_todos_is_hidden_only_if_both_of_before_were() {
+        let hidden = |text: &str| Prefs::from_text(text).hidden_pages;
+        assert_eq!(hidden("hidden_pages=2,5"), BTreeSet::from([5]));
+        assert_eq!(hidden("hidden_pages=2,3"), BTreeSet::from([2, 3]));
+        assert_eq!(hidden("hidden_pages=3"), BTreeSet::from([3]));
+        // Chosen in 3.0 itself.
+        let mut p = Prefs::default();
+        p.hidden_pages.insert(2);
+        assert_eq!(hidden(&p.to_text()), BTreeSet::from([2]));
     }
 
     #[test]

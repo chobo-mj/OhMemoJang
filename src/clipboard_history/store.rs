@@ -489,9 +489,13 @@ impl Store {
     pub fn delete(&mut self, id: i64) -> rusqlite::Result<usize> {
         self.conn.execute("DELETE FROM items WHERE id=?1", [id])
     }
+    /// Clears what was copied before `ms`, except pinned items and items
+    /// with a comment: those are promised to stay.
     pub fn delete_before(&mut self, ms: i64) -> rusqlite::Result<usize> {
-        self.conn
-            .execute("DELETE FROM items WHERE captured_at<?1", [ms])
+        self.conn.execute(
+            "DELETE FROM items WHERE captured_at<?1 AND pinned=0 AND trim(comment)=''",
+            [ms],
+        )
     }
     /// Clears the history except pinned items and items with a comment.
     pub fn delete_unprotected(&mut self) -> rusqlite::Result<usize> {
@@ -1031,7 +1035,9 @@ mod tests {
         s.set_pinned(1, true).unwrap();
         s.set_comment(2, "보관").unwrap();
         s.set_comment(3, "   ").unwrap();
-        assert_eq!(s.delete_unprotected().unwrap(), 2);
+        assert_eq!(s.delete_before(4).unwrap(), 1);
+        assert_eq!(ids(&s), vec![1, 2, 4]);
+        assert_eq!(s.delete_unprotected().unwrap(), 1);
         assert_eq!(ids(&s), vec![1, 2]);
     }
 
