@@ -866,12 +866,7 @@ impl App {
             || self.desktop.size_probe
             || self.desktop.swatch_probe
             || self.desktop.title_probe
-            || (self.desktop.popup
-                && self
-                    .alarms
-                    .due
-                    .iter()
-                    .any(|i| !self.alarms.toasted.contains(i)))
+            || (self.desktop.popup && self.alarms.waiting())
             || self.pending_date_drop.is_some()
             || self.extra.tutorial != 0
     }

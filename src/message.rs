@@ -60,6 +60,9 @@ pub enum Undo {
     Trash(Vec<(usize, bool)>),
     /// The wiki's folders, and where every wiki memo was in them.
     Folders(Box<WikiPlaces>),
+    /// One of "내 휴일", and one of "내 기념일" with its place.
+    DayOff(holidays::MyHoliday),
+    MyDay(usize, Box<anniversary::MyDay>),
 }
 
 /// The wiki as it was before a folder was deleted.
@@ -110,6 +113,16 @@ impl App {
                     let n = &mut self.data.notes[i];
                     (n.folder, n.wiki_tab, n.deleted) = (folder, tab, deleted);
                 }
+            }
+            Undo::DayOff(day) => {
+                self.extra.my_holidays.push(day);
+                self.extra.my_holidays.sort_by_key(|h| h.date);
+                self.own_days_changed();
+            }
+            Undo::MyDay(at, day) => {
+                let days = &mut self.extra.my_days;
+                days.insert(at.min(days.len()), *day);
+                self.own_days_changed();
             }
             Undo::Trash(memos) => {
                 for (i, open) in memos {

@@ -12,8 +12,11 @@
 //! 법률」 as of 2026, including 노동절 and 제헌절 becoming public holidays
 //! again. Holidays the government declares on short notice (임시공휴일, early
 //! elections) can't be foreseen; the ones known up to 2025 are listed.
+use crate::anniversary::MyDay;
 use chrono::{Datelike, Duration, NaiveDate, Weekday};
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Mutex;
 
 /// One holiday on a date.
@@ -25,7 +28,7 @@ pub struct Holiday {
     pub substitute: bool,
 }
 
-/// A day off of the user's own (a company anniversary, a vacation day).
+/// A day off of the user's own (a company anniversary).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MyHoliday {
     pub date: NaiveDate,
@@ -44,15 +47,92 @@ impl MyHoliday {
     }
 }
 
-static MINE: Mutex<Vec<MyHoliday>> = Mutex::new(Vec::new());
-
-/// The user's own days off, shown with the public holidays.
-pub fn set_mine(days: &[MyHoliday]) {
-    *MINE.lock().unwrap_or_else(|e| e.into_inner()) = days.to_vec();
+/// What the user marked in the calendar, for everything that shows days, and
+/// what was found out about days since it changed.
+#[derive(Default)]
+struct Own {
+    off: Vec<MyHoliday>,
+    days: Vec<MyDay>,
+    known: HashMap<NaiveDate, Rc<Day>>,
 }
 
-/// The names of the holidays on `date` ("어린이날 · 부처님오신날"), the
-/// user's own days off included, if any.
+thread_local! {
+    /// Days are shown and changed by the thread of the windows only.
+    static OWN: RefCell<Own> = RefCell::default();
+}
+
+/// The user's own days off, shown with the public holidays, and the days
+/// that are only told.
+pub fn set_own(off: &[MyHoliday], days: &[MyDay]) {
+    OWN.replace(Own {
+        off: off.to_vec(),
+        days: days.to_vec(),
+        known: HashMap::new(),
+    });
+}
+
+/// What a day is called in the calendar.
+#[derive(Debug, Default, PartialEq)]
+pub struct Day {
+    /// It is a holiday (the date is red).
+    pub holiday: Option<String>,
+    /// What else it is, and whether that is said in blue; the date keeps its
+    /// colour.
+    pub special: Vec<(String, bool)>,
+    /// [`blue_friday`], unless turned off.
+    pub blue: bool,
+}
+
+impl Day {
+    /// All its names on one line.
+    pub fn names(&self) -> String {
+        let special = self.special.iter().map(|s| &s.0);
+        let all: Vec<&str> = (self.holiday.iter().chain(special))
+            .map(String::as_str)
+            .collect();
+        all.join(" · ")
+    }
+}
+
+/// What `date` is called. Kept until the user's own days change.
+pub fn day(date: NaiveDate) -> Rc<Day> {
+    if let Some(day) = OWN.with_borrow(|own| own.known.get(&date).cloned()) {
+        return day;
+    }
+    let days = OWN.with_borrow(|own| own.days.clone());
+    let blue = |d: &MyDay| d.id == crate::anniversary::BLUE;
+    let special: Vec<_> = days
+        .iter()
+        .filter(|d| !d.off && d.on(date))
+        .map(|d| (d.name.clone(), blue(d)))
+        .collect();
+    let day = Rc::new(Day {
+        holiday: name(date),
+        blue: special.iter().any(|s| s.1),
+        special,
+    });
+    OWN.with_borrow_mut(|own| {
+        if own.known.len() > 1000 {
+            own.known.clear();
+        }
+        own.known.insert(date, day.clone());
+    });
+    day
+}
+
+/// `date`, or the last day before it that is no weekend and no holiday.
+pub fn working_day(date: NaiveDate) -> NaiveDate {
+    let mut day = date;
+    // Nobody is off for two months; a list of days off that says so ends it.
+    for _ in 0..60 {
+        if !matches!(day.weekday(), Weekday::Sat | Weekday::Sun) && name(day).is_none() {
+            return day;
+        }
+        day -= Duration::days(1);
+    }
+    date
+}
+
 /// The Friday marked blue each month: the Friday of the week the 21st is
 /// in, or the Friday before it when the 21st falls on a weekend; a week
 /// earlier while that Friday is a holiday.
@@ -76,38 +156,37 @@ pub fn is_blue_friday(date: NaiveDate) -> bool {
     date.weekday() == Weekday::Fri && blue_friday(date.year(), date.month()) == Some(date)
 }
 
+/// The names of the holidays on `date` ("어린이날 · 부처님오신날"), the
+/// user's own days off included, if any.
 pub fn name(date: NaiveDate) -> Option<String> {
-    let mut names: Vec<String> = for_year(date.year())
-        .into_iter()
-        .filter(|h| h.date == date)
-        .map(|h| h.name.to_owned())
-        .collect();
-    names.extend(
-        MINE.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .filter(|m| m.on(date))
-            .map(|m| m.name.clone()),
-    );
+    let mut names: Vec<String> = in_year(date.year(), |all| {
+        let here = all.iter().filter(|h| h.date == date);
+        here.map(|h| h.name.to_owned()).collect()
+    });
+    OWN.with_borrow(|own| {
+        let mine = own.off.iter().filter(|m| m.on(date));
+        names.extend(mine.map(|m| m.name.clone()));
+    });
     (!names.is_empty()).then(|| names.join(" · "))
 }
 
 /// True when `date` is a public holiday (substitutes included).
 #[cfg(test)]
 pub fn is_holiday(date: NaiveDate) -> bool {
-    for_year(date.year()).iter().any(|h| h.date == date)
+    in_year(date.year(), |all| all.iter().any(|h| h.date == date))
 }
 
 static CACHE: Mutex<Option<HashMap<i32, Vec<Holiday>>>> = Mutex::new(None);
 
 /// Every holiday of `year`, in date order. Worked out once per year.
-pub fn for_year(year: i32) -> Vec<Holiday> {
+fn in_year<R>(year: i32, look: impl FnOnce(&[Holiday]) -> R) -> R {
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    cache
-        .get_or_insert_with(HashMap::new)
-        .entry(year)
-        .or_insert_with(|| compute(year))
-        .clone()
+    look(
+        cache
+            .get_or_insert_with(HashMap::new)
+            .entry(year)
+            .or_insert_with(|| compute(year)),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -131,7 +210,12 @@ fn delta_t(year: f64) -> f64 {
             + 0.00002373599 * t.powi(5)
     } else {
         let u = (year - 1820.) / 100.;
-        -20. + 32. * u * u
+        let settling = if year < 2150. {
+            0.5628 * (2150. - year)
+        } else {
+            0.
+        };
+        -20. + 32. * u * u - settling
     }
 }
 
@@ -644,7 +728,7 @@ mod tests {
 
     #[test]
     fn my_own_days_off_show_once_or_every_year() {
-        set_mine(&[
+        let mine = [
             MyHoliday {
                 date: d("2026-04-14"),
                 name: "창립기념일".into(),
@@ -655,11 +739,12 @@ mod tests {
                 name: "여름휴가".into(),
                 yearly: false,
             },
-        ]);
+        ];
+        set_own(&mine, &[]);
         assert_eq!(name(d("2027-04-14")).as_deref(), Some("창립기념일"));
         assert_eq!(name(d("2026-08-03")).as_deref(), Some("여름휴가"));
         assert_eq!(name(d("2027-08-03")), None);
-        set_mine(&[]);
+        set_own(&[], &[]);
     }
 
     #[test]
@@ -757,6 +842,91 @@ mod tests {
         for (year, want) in known {
             let want: Vec<NaiveDate> = want.iter().map(|s| d(s)).collect();
             assert_eq!(substitutes(*year), want, "{year}");
+        }
+    }
+
+    /// Worked out by hand from the rules: days that meet each other, over
+    /// weekends and around other holidays.
+    #[test]
+    fn substitute_holidays_far_ahead() {
+        let known: &[(i32, &[&str])] = &[
+            (2028, &["2028-10-05"]),
+            (2029, &["2029-05-07", "2029-05-21", "2029-09-24"]),
+            (2030, &["2030-02-05", "2030-05-06"]),
+            // 부처님오신날 on a Saturday, 어린이날 on the Monday after it;
+            // 개천절 with 추석 연휴 on a Friday and the last day on a Sunday.
+            (
+                2036,
+                &[
+                    "2036-01-30",
+                    "2036-03-03",
+                    "2036-05-06",
+                    "2036-10-06",
+                    "2036-10-07",
+                ],
+            ),
+            // 부처님오신날 on a Saturday and 노동절 on the Sunday.
+            (
+                2039,
+                &[
+                    "2039-01-26",
+                    "2039-05-02",
+                    "2039-05-03",
+                    "2039-07-18",
+                    "2039-10-04",
+                    "2039-10-05",
+                    "2039-10-10",
+                    "2039-12-26",
+                ],
+            ),
+            (2058, &["2058-05-06", "2058-10-04"]),
+        ];
+        for (year, want) in known {
+            let want: Vec<NaiveDate> = want.iter().map(|s| d(s)).collect();
+            assert_eq!(substitutes(*year), want, "{year}");
+        }
+        for year in 2026..=2150 {
+            for h in compute(year).iter().filter(|h| h.substitute) {
+                let weekend = matches!(h.date.weekday(), Weekday::Sat | Weekday::Sun);
+                assert!(!weekend && h.date.year() == year, "{h:?}");
+                let there = compute(year).iter().filter(|o| o.date == h.date).count();
+                assert_eq!(there, 1, "{h:?}");
+            }
+        }
+    }
+
+    /// The lunar holidays after the years everybody has lists of, as in the
+    /// Korean calendar of Windows (up to 2050).
+    #[test]
+    fn lunar_holidays_far_ahead() {
+        for (month, day, all) in [
+            (
+                1,
+                1,
+                ["2033-01-31", "2034-02-19", "2040-02-12", "2050-01-23"],
+            ),
+            (
+                4,
+                8,
+                ["2033-05-06", "2036-05-03", "2044-05-05", "2050-05-28"],
+            ),
+            (
+                8,
+                15,
+                ["2033-09-08", "2036-10-04", "2047-10-04", "2050-09-30"],
+            ),
+        ] {
+            for s in all {
+                assert_eq!(lunar_to_solar(d(s).year(), month, day), Some(d(s)));
+            }
+        }
+        for (s, want) in [
+            ("2030-03-27", "대통령 선거일"),
+            // Beside 현충일: a week later.
+            ("2030-06-12", "지방선거일"),
+            ("2032-04-14", "국회의원 선거일"),
+        ] {
+            assert_eq!(name(d(s)).as_deref(), Some(want), "{s}");
         }
     }
 

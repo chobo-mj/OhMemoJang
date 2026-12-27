@@ -1066,6 +1066,21 @@ impl App {
                 .size(if spaced_header { 22. } else { 20. })
                 .color(tone.ink),
             );
+            // What the day is called, as far as the button leaves room.
+            let names = crate::holidays::day(self.day);
+            let room = ui.available_width() - 90.;
+            if *names != Default::default() && room > 30. {
+                let color = if names.holiday.is_some() {
+                    ui::accent(ui)
+                } else {
+                    tone.muted
+                };
+                let text = RichText::new(names.names()).size(13.).color(color);
+                ui.scope(|ui| {
+                    ui.set_max_width(room);
+                    ui.add(egui::Label::new(text).truncate());
+                });
+            }
             let new_memo = self.stand_allows(crate::calendar_dock::StandFeature::NewMemo);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if new_memo

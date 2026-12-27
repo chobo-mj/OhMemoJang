@@ -39,6 +39,39 @@ pub fn week_of(sunday: NaiveDate) -> u32 {
     (sunday + Duration::days(4)).iso_week().week()
 }
 
+/// What a day is called, in at most `room`: holidays in their colour, 패데 in
+/// blue, everything else quietly. Nothing where not even a letter fits.
+fn day_words(
+    ui: &egui::Ui,
+    names: &crate::holidays::Day,
+    tone: &ui::Tone,
+    sun: Color32,
+    blue: Color32,
+    fade: f32,
+    room: f32,
+) -> Option<std::sync::Arc<egui::Galley>> {
+    if room < 14. {
+        return None;
+    }
+    let holiday = names.holiday.iter().map(|name| (name, sun));
+    let special = names.special.iter();
+    let special = special.map(|(name, is_blue)| (name, if *is_blue { blue } else { tone.muted }));
+    let mut job = egui::text::LayoutJob::default();
+    let format = |color: Color32| egui::TextFormat {
+        font_id: FontId::proportional(10.5),
+        color: color.gamma_multiply(fade),
+        ..Default::default()
+    };
+    for (name, color) in holiday.chain(special) {
+        if !job.is_empty() {
+            job.append("·", 0., format(tone.faint));
+        }
+        job.append(name, 0., format(color));
+    }
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+    Some(ui.fonts(|f| f.layout_job(job)))
+}
+
 impl App {
     pub(crate) fn date_lines(&mut self, ui: &mut egui::Ui, grid: Grid) {
         for slot in 0..grid.rows * 7 {
@@ -56,10 +89,11 @@ impl App {
         // schedule can be added on them like on any other day.
         let other_month = self.prefs.cal_weeks == 0 && day.month() != self.month.month();
         let fade = if other_month { 0.45 } else { 1. };
-        let holiday = crate::holidays::name(day);
+        let names = crate::holidays::day(day);
+        let holiday = &names.holiday;
         let datecolor = if holiday.is_some() || weekday == 0 {
             sun
-        } else if weekday == 6 || crate::holidays::is_blue_friday(day) {
+        } else if weekday == 6 || names.blue {
             sat
         } else {
             tone.ink
@@ -88,29 +122,22 @@ impl App {
             FontId::proportional(12.5),
             if today { Color32::WHITE } else { datecolor },
         );
-        if let Some(name) = &holiday {
-            // The name beside the day number, cut to the cell.
-            let left = number.x + 15.;
-            let room = rect.right() - left - 6.;
-            if room > 14. {
-                let galley = ui.painter().layout(
-                    name.clone(),
-                    FontId::proportional(10.5),
-                    sun.gamma_multiply(fade),
-                    f32::INFINITY,
-                );
-                let clip =
-                    Rect::from_min_max(pos2(left, rect.top()), pos2(left + room, rect.top() + 30.));
-                ui.painter()
-                    .with_clip_rect(clip.intersect(ui.clip_rect()))
-                    .galley(pos2(left, number.y - galley.size().y / 2.), galley, sun);
+        let mut end = number.x + if today { 10.5 } else { 8. };
+        if *names != Default::default() {
+            // Beside the number, cut to the cell.
+            let left = end + 4.;
+            let words = day_words(ui, &names, &tone, sun, sat, fade, rect.right() - left - 3.);
+            if let Some(words) = words {
+                end = left + words.size().x;
+                let line = Rect::from_min_max(rect.min, pos2(end, rect.top() + LINE));
+                let at = pos2(left, number.y - words.size().y / 2.);
+                let cut = words.elided;
+                ui.painter().galley(at, words, tone.muted);
+                if cut {
+                    ui.interact(line, ui.id().with(("day_names", day)), Sense::hover())
+                        .on_hover_text(names.names());
+                }
             }
-            ui.interact(
-                Rect::from_center_size(number, Vec2::splat(22.)),
-                ui.id().with(("holiday", day)),
-                Sense::hover(),
-            )
-            .on_hover_text(name.as_str());
         }
         // The first day of each lunar month, faint, in the top right.
         if let Some((month, leap)) = crate::holidays::lunar_month_start(day) {
@@ -118,7 +145,7 @@ impl App {
             let text = format!("{} {month}.1", if leap { "윤" } else { "음" });
             let text = (ui.painter()).layout_no_wrap(text, FontId::proportional(10.), faint);
             let at = rect.right_top() + Vec2::new(-6. - text.size().x, 9.);
-            if at.x > number.x + 9. {
+            if at.x > end + 4. {
                 ui.painter().galley(at, text, faint);
             }
         }
@@ -180,14 +207,7 @@ mod tests {
             let ctx = egui::Context::default();
             let mut texts = vec![];
             for _ in 0..2 {
-                let input = egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
-                    ..Default::default()
-                };
-                let out = ctx.run(input, |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| a.calendar_grid(ui));
-                });
-                texts = crate::date_line::tests::texts(&out);
+                texts = grid_frame(&mut a, &ctx, size, vec![]);
             }
             let find = |s: &str| texts.iter().find(|t| t.0 == s).map(|t| t.1);
             let (week, number) = (find("W53").unwrap(), find("27").unwrap());
@@ -196,8 +216,62 @@ mod tests {
         }
     }
 
+    /// The names stay in their cell, whatever its width: cut where they have
+    /// to be, and never red but for the holidays.
+    #[test]
+    fn the_names_of_days_stay_in_their_cells() {
+        for width in [300., 440., 480., 900.] {
+            let mut a = App::sample(d("2026-12-21"));
+            a.month = d("2026-12-01");
+            a.extra.my_days.push(crate::anniversary::MyDay {
+                id: 100,
+                name: "아주 긴 이름을 가진 기념일".into(),
+                date: d("2026-12-25"),
+                ..Default::default()
+            });
+            a.own_days_changed();
+            a.data.notes = vec![].into();
+            let ctx = egui::Context::default();
+            let mut texts = vec![];
+            for _ in 0..2 {
+                texts = grid_frame(&mut a, &ctx, Vec2::new(width, 700.), vec![]);
+            }
+            let (_, cells) = a.cal_cells.values().next().unwrap();
+            for (date, name) in [
+                ("2026-12-18", "패데"),
+                ("2026-12-21", "월급"),
+                ("2026-12-24", "TAI"),
+                ("2026-12-25", "성탄절·아주 긴 이름을 가진 기념일"),
+            ] {
+                let cell = cells.iter().find(|c| c.1 == d(date)).unwrap().0;
+                match texts.iter().find(|t| t.0 == name) {
+                    Some((_, ink)) => assert!(cell.contains_rect(*ink), "{name} {width}"),
+                    None => assert!(width < 400., "{name} {width}"),
+                }
+            }
+        }
+    }
+
+    /// Draws the grid alone; returns its texts.
+    pub(crate) fn grid_frame(
+        a: &mut App,
+        ctx: &egui::Context,
+        size: Vec2,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, Rect)> {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| a.calendar_grid(ui));
+        });
+        texts(&out)
+    }
+
     /// The texts of a frame, with where their ink is.
-    pub(crate) fn texts(out: &egui::FullOutput) -> Vec<(String, Rect)> {
+    fn texts(out: &egui::FullOutput) -> Vec<(String, Rect)> {
         fn walk(shape: &egui::Shape, into: &mut Vec<(String, Rect)>) {
             match shape {
                 egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, into)),
@@ -283,6 +357,42 @@ mod pictures {
 
     #[test]
     #[ignore]
+    fn settings_pictures() {
+        for dark in [false, true] {
+            let mut a = sample();
+            a.dark = dark;
+            a.settings = true;
+            a.settings_from = 5;
+            a.desktop.settings_tab = crate::settings::CALENDAR;
+            a.extra.my_holidays.push(crate::holidays::MyHoliday {
+                date: d("2026-04-14"),
+                name: "창립기념일".into(),
+                yearly: true,
+            });
+            a.extra.my_days[0].lead = vec![1];
+            a.extra.my_days[3].off = true;
+            a.extra.my_days.push(crate::anniversary::MyDay {
+                id: 100,
+                name: "어머니 생신".into(),
+                date: d("1960-05-03"),
+                every: 0,
+                lead: vec![0, 7],
+                ..Default::default()
+            });
+            a.extra.day_form = crate::anniversary::Form::open_for(100);
+            let size = vec2(1100., 1300.);
+            main(
+                &mut a,
+                5,
+                size,
+                None,
+                if dark { "days_dark" } else { "days" },
+            );
+        }
+    }
+
+    #[test]
+    #[ignore]
     fn calendar_pictures() {
         let wide = vec2(1440., 860.);
         let mut a = sample();
@@ -301,5 +411,6 @@ mod pictures {
         a.light_theme = 2;
         a.prefs.cal_font = 11.5;
         window(&mut a, vec2(860., 720.), "cal_window_tiles");
+        window(&mut a, vec2(480., 420.), "cal_window_small");
     }
 }

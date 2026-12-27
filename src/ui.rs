@@ -90,7 +90,7 @@ pub fn paper(ui: &Ui) -> bool {
 pub fn accent(ui: &Ui) -> Color32 {
     palette(ui).accent
 }
-fn blue(ui: &Ui) -> Color32 {
+pub fn blue(ui: &Ui) -> Color32 {
     palette(ui).blue
 }
 pub fn t(ui: &Ui) -> Tone {
@@ -1513,9 +1513,10 @@ pub fn month_grid(ui: &mut Ui, month: &mut chrono::NaiveDate, day: &mut chrono::
                 .circle_stroke(r.center(), 13.5, Stroke::new(1.0_f32, accent(ui)));
         }
         let wd = d.weekday().num_days_from_sunday();
-        let holiday = crate::holidays::name(d);
-        if let Some(name) = &holiday {
-            resp.clone().on_hover_text(name.as_str());
+        let names = crate::holidays::day(d);
+        let told = names.names();
+        if !told.is_empty() {
+            resp.clone().on_hover_text(told);
         }
         ui.painter().text(
             r.center(),
@@ -1524,9 +1525,9 @@ pub fn month_grid(ui: &mut Ui, month: &mut chrono::NaiveDate, day: &mut chrono::
             FontId::proportional(13.),
             if selected {
                 Color32::WHITE
-            } else if wd == 0 || holiday.is_some() {
+            } else if wd == 0 || names.holiday.is_some() {
                 accent(ui)
-            } else if wd == 6 || crate::holidays::is_blue_friday(d) {
+            } else if wd == 6 || names.blue {
                 blue(ui)
             } else {
                 c.ink

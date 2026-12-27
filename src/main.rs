@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod alarm;
+mod anniversary;
 mod app_icon;
 mod calendar_dock;
 mod catalog;
@@ -314,7 +315,7 @@ impl App {
         Ok(a)
     }
     fn sample(today: NaiveDate) -> Self {
-        Self {
+        let app = Self {
             desktop: desktop::Desktop::default(),
             catalog: catalog::Catalog::default(),
             content_selection: Default::default(),
@@ -404,7 +405,9 @@ impl App {
             search_from: None,
             today,
             hotkey_status: String::new(),
-        }
+        };
+        app.own_days_changed();
+        app
     }
     fn theme(&self, ctx: &egui::Context) {
         self.look().apply(ctx);
