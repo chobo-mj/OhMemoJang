@@ -57,6 +57,14 @@ pub struct Drag {
     moved: bool,
 }
 impl Drag {
+    /// The memo on its way from a list of any window, maybe to a calendar:
+    /// that shows where it would go.
+    pub fn carried(&self) -> Option<usize> {
+        let s = &self.source;
+        (self.moved && !s.card && !s.folder && !s.calendar_band).then_some(s.note)
+    }
+
+    /// The same, from a list it leaves when it is dropped beside it.
     pub fn list_preview(&self) -> Option<usize> {
         (self.moved && self.source.clear_on_miss).then_some(self.source.note)
     }

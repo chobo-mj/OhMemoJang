@@ -16,6 +16,7 @@ use std::{mem, panic, ptr};
 
 use crate::utils::Lazy;
 
+use windows_sys::w;
 use windows_sys::Win32::Devices::HumanInterfaceDevice::MOUSE_MOVE_RELATIVE;
 use windows_sys::Win32::Foundation::{
     GetLastError, BOOL, FALSE, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_FAILED, WPARAM,
@@ -49,7 +50,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
     GetMenu, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW,
     RegisterClassExW, RegisterWindowMessageA, SetCursor, SetWindowPos, TranslateMessage,
-    EnumThreadWindows, GetClassLongW, GetForegroundWindow, GetWindow, IsWindowVisible, KillTimer,
+    EnumThreadWindows, GetClassLongW, GetPropW, RemovePropW, GetForegroundWindow, GetWindow, IsWindowVisible, KillTimer,
     SetForegroundWindow, SetTimer, GCW_ATOM, GWLP_HWNDPARENT,
     GWL_EXSTYLE, GW_OWNER, HTMAXBUTTON, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
     WM_NCLBUTTONUP, WM_NCMOUSEMOVE, WM_NCPAINT, WM_TIMER,
@@ -1455,6 +1456,7 @@ unsafe fn public_window_callback_inner(
         },
 
         WM_NCDESTROY => {
+            unsafe { RemovePropW(window, w!("OhMemoJang.Level")) };
             unsafe { super::set_window_long(window, GWL_USERDATA, 0) };
             userdata.userdata_removed.set(true);
             result = ProcResult::Value(0);
@@ -1564,6 +1566,14 @@ unsafe fn public_window_callback_inner(
                         },
                     }
                 }
+            }
+
+            // OhMemoJang: a window that stands on the desktop keeps its level: being clicked, or
+            // a window that belongs to it, would bring it to the front for a moment.
+            const LEVEL: *const u16 = w!("OhMemoJang.Level");
+            if unsafe { GetPropW(window, LEVEL) } != 0 {
+                let window_pos = unsafe { &mut *(lparam as *mut WINDOWPOS) };
+                window_pos.flags |= SWP_NOZORDER;
             }
 
             result = ProcResult::Value(0);

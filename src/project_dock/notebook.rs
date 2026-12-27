@@ -1,0 +1,738 @@
+//! What the notebook shows below its bar: the projects chosen for it with
+//! their folders and memos, and the memo that is open.
+use super::*;
+use crate::composer;
+use crate::icons::{self, Icon};
+use crate::{lists, ui as look, INK};
+use chrono::{Local, NaiveDate};
+use egui::{Align, FontId, Layout, RichText, Stroke, StrokeKind, TextEdit, UiBuilder};
+use std::rc::Rc;
+
+/// Height of a row of the list.
+const ROW: f32 = 30.;
+/// How far a row stands in from the one it belongs to.
+const STEP: f32 = 16.;
+/// Between the list and the open memo.
+const GAP: f32 = 12.;
+/// From this width on the open memo is beside the list, not below it.
+const WIDE: f32 = 600.;
+
+/// The mascot with the notebook, once for each size it is shown in.
+fn mascot(ui: &egui::Ui, rect: Rect, large: bool) {
+    let (name, bytes): (_, &[u8]) = if large {
+        (
+            "dock_mascot_large",
+            include_bytes!("../../assets/project_dock/memo-empty.png"),
+        )
+    } else {
+        (
+            "dock_mascot",
+            include_bytes!("../../assets/project_dock/memo-tab.png"),
+        )
+    };
+    let texture = lists::texture(ui.ctx(), egui::Id::new(name), || {
+        let picture = image::load_from_memory(bytes).ok()?.into_rgba8();
+        let size = [picture.width() as usize, picture.height() as usize];
+        Some(egui::ColorImage::from_rgba_unmultiplied(
+            size,
+            picture.as_raw(),
+        ))
+    });
+    if let Some(texture) = texture {
+        let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
+        ui.painter()
+            .image(texture.id(), rect, whole, Color32::WHITE);
+    }
+}
+
+/// The notebook's name at the left end of its bar.
+pub(super) fn title(ui: &egui::Ui, bar: Rect) {
+    let at = Pos2::new(bar.left() + 17., bar.center().y);
+    mascot(ui, Rect::from_center_size(at, Vec2::splat(30.)), false);
+    let left = at.x + 23.;
+    // The buttons are at the right end.
+    let room = Rect::from_min_max(
+        Pos2::new(left, bar.top()),
+        Pos2::new(bar.right() - 138., bar.bottom()),
+    );
+    let text = RichText::new("프로젝트 수첩").size(15.5).strong();
+    one_line(ui, room, text.color(look::t(ui).ink));
+}
+
+/// Text in the middle of `rect`, cut with "…". Returns whether it was cut.
+fn one_line(ui: &egui::Ui, rect: Rect, text: RichText) -> bool {
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        rect.width().max(8.),
+        egui::TextStyle::Body,
+    );
+    let cut = galley.elided;
+    let at = Pos2::new(rect.left(), rect.center().y - galley.size().y / 2.);
+    ui.painter().galley(at, galley, look::t(ui).ink);
+    cut
+}
+
+/// A project's color as a bookmark, `left` its left edge.
+fn bookmark(ui: &egui::Ui, left: f32, middle: f32, color: Color32) {
+    let (w, h) = (10., 15.);
+    let (top, bottom) = (middle - h / 2., middle + h / 2.);
+    let half = |a: f32, b: f32, tip: f32| {
+        let points = vec![
+            Pos2::new(a, top),
+            Pos2::new(b, top),
+            Pos2::new(b, if tip == b { bottom - 4. } else { bottom }),
+            Pos2::new(a, if tip == a { bottom - 4. } else { bottom }),
+        ];
+        egui::Shape::convex_polygon(points, color, Stroke::NONE)
+    };
+    // Two halves: the notch at its lower end makes the whole not convex.
+    let middle = left + w / 2.;
+    ui.painter().add(half(left, middle, middle));
+    ui.painter().add(half(middle, left + w, middle));
+    // Light colors are seen on a light window as well.
+    let edge = [
+        Pos2::new(left, top),
+        Pos2::new(left + w, top),
+        Pos2::new(left + w, bottom),
+        Pos2::new(middle, bottom - 4.),
+        Pos2::new(left, bottom),
+    ];
+    let line = Stroke::new(1_f32, INK.gamma_multiply(0.28));
+    ui.painter()
+        .add(egui::Shape::closed_line(edge.to_vec(), line));
+}
+
+/// A button of `size` in the middle of `at`, on top of a row.
+fn put<R>(
+    ui: &mut egui::Ui,
+    at: Pos2,
+    size: f32,
+    id: impl std::hash::Hash,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let rect = Rect::from_center_size(at, Vec2::splat(size));
+    let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt(id));
+    add(&mut child)
+}
+
+/// When a memo is due, in as few letters as possible.
+pub(super) fn day_text(day: NaiveDate, today: NaiveDate) -> String {
+    match (day - today).num_days() {
+        0 => "오늘".into(),
+        1 => "내일".into(),
+        -1 => "어제".into(),
+        // The year only where it could be taken for another one.
+        -180..=300 => day.format("%-m/%-d").to_string(),
+        _ => day.format("%Y/%-m/%-d").to_string(),
+    }
+}
+
+/// The list, the border between and the open memo in `full`. The memo takes
+/// `share` of it, but neither gets too small to be of use.
+pub(super) fn panes(full: Rect, beside: bool, share: f32) -> (Rect, Rect, Rect) {
+    let (length, least_list, least_memo): (f32, f32, f32) = if beside {
+        (full.width(), 220., 300.)
+    } else {
+        (full.height(), 92., 190.)
+    };
+    let most = (length - GAP - least_list).max(length * 0.4);
+    let memo = (length * share).clamp(least_memo.min(most), most);
+    let list = length - GAP - memo;
+    if beside {
+        let (a, b) = (full.left() + list, full.left() + list + GAP);
+        (
+            Rect::from_x_y_ranges(full.left()..=a, full.y_range()),
+            Rect::from_x_y_ranges(a..=b, full.y_range()),
+            Rect::from_x_y_ranges(b..=full.right(), full.y_range()),
+        )
+    } else {
+        let (a, b) = (full.top() + list, full.top() + list + GAP);
+        (
+            Rect::from_x_y_ranges(full.x_range(), full.top()..=a),
+            Rect::from_x_y_ranges(full.x_range(), a..=b),
+            Rect::from_x_y_ranges(full.x_range(), b..=full.bottom()),
+        )
+    }
+}
+
+impl App {
+    pub(super) fn dock_contents(&mut self, ui: &mut egui::Ui) {
+        self.reconcile_dock_editor();
+        let any = self.dock_projects();
+        let any = any.iter().any(|p| self.in_project_dock(*p));
+        // The first tick does not end the choice: there may be more of them.
+        self.project_dock.choosing |= !any;
+        if self.project_dock.choosing {
+            self.dock_welcome(ui, any);
+            return;
+        }
+        let full = ui.available_rect_before_wrap();
+        let Some(id) = self.project_dock.selected else {
+            self.dock_list(ui, full);
+            return;
+        };
+        let beside = full.width() >= WIDE;
+        let share = self.project_dock.prefs.split[usize::from(beside)];
+        let (list, border, memo) = panes(full, beside, share);
+        self.dock_list(ui, list);
+        self.dock_border(ui, full, border, beside, memo);
+        // Not the one the click was on just now: that comes with the next
+        // frame, once the list has made room for it.
+        if self.project_dock.selected == Some(id) {
+            let mut page = ui.new_child(UiBuilder::new().max_rect(memo).id_salt("dock_memo"));
+            page.set_clip_rect(memo.intersect(ui.clip_rect()));
+            self.dock_memo(&mut page, id);
+        } else {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Nothing chosen yet: the projects to choose from, and a button once
+    /// there is `any`.
+    fn dock_welcome(&mut self, ui: &mut egui::Ui, any: bool) {
+        egui::ScrollArea::vertical()
+            .id_salt("dock_welcome")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space((ui.available_height() * 0.08).clamp(6., 48.));
+                ui.vertical_centered(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(76.), Sense::hover());
+                    mascot(ui, rect, true);
+                    ui.add_space(8.);
+                    ui.label(
+                        RichText::new("어떤 프로젝트를 펼쳐둘까요?")
+                            .size(16.)
+                            .strong(),
+                    );
+                });
+                ui.add_space(12.);
+                let side = ((ui.available_width() - 300.) / 2.).max(0.);
+                egui::Frame::NONE
+                    .outer_margin(egui::Margin::symmetric(side as i8, 0))
+                    .show(ui, |ui| self.dock_choices(ui));
+                ui.add_space(14.);
+                ui.vertical_centered(|ui| {
+                    let go = |ui: &mut egui::Ui| look::primary(ui, "펼치기");
+                    if ui.add_enabled_ui(any, go).inner.clicked() {
+                        self.project_dock.choosing = false;
+                    }
+                });
+            });
+    }
+
+    /// The projects, each to be put into the notebook or taken out, and a
+    /// line for a new one.
+    fn dock_choices(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.y = 2.;
+        for p in self.dock_projects() {
+            let on = self.in_project_dock(p);
+            let color = self.dock_project_color(p);
+            if choice(ui, color, &self.data.projects[p], on) {
+                self.choose_dock_project(p, !on);
+            }
+        }
+        ui.add_space(4.);
+        let key = ui.make_persistent_id("dock_new_project");
+        let mut name = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_default();
+        let line = ui.add(
+            TextEdit::singleline(&mut name)
+                .hint_text("＋ 새 프로젝트")
+                .margin(egui::Margin::symmetric(10, 5))
+                .desired_width(f32::INFINITY),
+        );
+        if line.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            if let Some(p) = self.project_named(&name) {
+                self.choose_dock_project(p, true);
+            }
+            name.clear();
+        }
+        ui.data_mut(|d| d.insert_temp(key, name));
+    }
+
+    /// What the gear in the bar opens.
+    pub(super) fn dock_options(&mut self, ui: &mut egui::Ui) {
+        look::caption(ui, "표시할 프로젝트");
+        egui::ScrollArea::vertical()
+            .id_salt("dock_choices")
+            .max_height(300.)
+            .show(ui, |ui| self.dock_choices(ui));
+        look::divider(ui);
+        let prefs = &mut self.project_dock.prefs;
+        let done = look::toggle_row(ui, &mut prefs.show_completed, "완료한 메모도 보기", "");
+        let inline = look::toggle_row(
+            ui,
+            &mut prefs.inline_edit,
+            "여기서 바로 고치기",
+            "끄면 메모를 누를 때 스티커로 나와요",
+        );
+        if done.changed() || inline.changed() {
+            self.reconcile_dock_editor();
+            self.saving.request();
+        }
+    }
+
+    pub(super) fn dock_rows(&mut self, today: NaiveDate) -> Rc<Vec<TreeRow>> {
+        let mut cache = std::mem::take(&mut self.lists);
+        let key = lists::key((today, self.data.notes.len(), self.desktop.hide_locked));
+        let rows = cache.get("dock_rows", key, || {
+            let prefs = &self.project_dock.prefs;
+            self.project_rows_for(
+                |branch| prefs.expanded.contains(&branch),
+                |p| p.is_some_and(|p| prefs.projects.contains(&p)),
+                |n| (prefs.show_completed || !n.done) && !(n.locked && self.desktop.hide_locked),
+                // What is due comes first, then the newest.
+                |id| {
+                    let n = &self.data.notes[id];
+                    let due = n.due_day(today).unwrap_or(NaiveDate::MAX);
+                    (n.done, due, std::cmp::Reverse(id))
+                },
+            )
+        });
+        self.lists = cache;
+        rows
+    }
+
+    fn dock_list(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let today = Local::now().date_naive();
+        let rows = self.dock_rows(today);
+        let mut list = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("dock_list"));
+        list.set_clip_rect(rect.intersect(ui.clip_rect()));
+        list.spacing_mut().item_spacing.y = 2.;
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt("dock_rows")
+            .auto_shrink([false, false]);
+        if std::mem::take(&mut self.project_dock.reveal) {
+            let open = self.project_dock.selected;
+            let row = rows
+                .iter()
+                .position(|r| matches!(r, TreeRow::Memo(id, _) if Some(*id) == open));
+            let key = list.make_persistent_id("dock_rows");
+            let from = egui::scroll_area::State::load(ui.ctx(), key).map_or(0., |s| s.offset.y);
+            if let Some(to) = row.and_then(|k| reveal(k, from, rect.height())) {
+                area = area.vertical_scroll_offset(to);
+            }
+        }
+        area.show_rows(&mut list, ROW, rows.len(), |ui, range| {
+            for row in &rows[range] {
+                match *row {
+                    TreeRow::Branch(branch, depth, (done, all)) => {
+                        self.dock_group(ui, branch, depth, all - done)
+                    }
+                    TreeRow::Memo(id, depth) => self.dock_row(ui, id, depth, today),
+                }
+            }
+        });
+    }
+
+    /// A project or a folder of one: a click folds and unfolds it.
+    fn dock_group(&mut self, ui: &mut egui::Ui, branch: ProjectBranch, depth: usize, open: usize) {
+        let (name, color) = match branch {
+            ProjectBranch::Project(p) => (
+                self.data.projects[p].clone(),
+                Some(self.dock_project_color(p)),
+            ),
+            ProjectBranch::Folder(f) => (self.catalog.project_folders[f].title.clone(), None),
+            ProjectBranch::Unfiled => return,
+        };
+        let unfolded = self.project_dock.prefs.expanded.contains(&branch);
+        let tone = look::t(ui);
+        let (rect, r) = row(ui, ("dock_group", branch), false);
+        r.widget_info(|| {
+            let role = egui::WidgetType::CollapsingHeader;
+            egui::WidgetInfo::selected(role, true, unfolded, &name)
+        });
+        let middle = rect.center().y;
+        let mut x = rect.left() + 6. + STEP * depth.min(6) as f32;
+        let arrow = if unfolded {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        };
+        let at = Rect::from_center_size(Pos2::new(x + 6., middle), Vec2::splat(10.));
+        icons::paint_icon(ui.painter(), at, arrow, tone.muted);
+        x += 18.;
+        if let Some(color) = color {
+            bookmark(ui, x, middle, color);
+            x += 17.;
+        } else {
+            let at = Rect::from_center_size(Pos2::new(x + 7., middle), Vec2::splat(14.));
+            icons::paint_icon(ui.painter(), at, Icon::Folder, tone.muted);
+            x += 20.;
+        }
+        let plus = Pos2::new(rect.right() - 15., middle);
+        let mut add = put(ui, plus, 22., ("dock_add", branch), |ui| {
+            icons::small_icon(ui, Icon::Plus, "새 메모").clicked()
+        });
+        let mut right = rect.right() - 30.;
+        if color.is_some() && open > 0 {
+            let count = ui.painter().layout_no_wrap(
+                open.to_string(),
+                FontId::proportional(12.),
+                tone.muted,
+            );
+            right -= count.size().x + 4.;
+            let at = Pos2::new(right, middle - count.size().y / 2.);
+            ui.painter().galley(at, count, tone.muted);
+        }
+        let mut text = RichText::new(&name).size(13.5).color(tone.ink);
+        if color.is_some() {
+            text = text.strong();
+        }
+        let room = Rect::from_x_y_ranges(x..=right - 6., rect.y_range());
+        let cut = one_line(ui, room, text);
+        let r = if cut { r.on_hover_text(&name) } else { r };
+        let mut out = false;
+        crate::float::context_menu(&r, 180., |ui| {
+            add |= icons::menu_item(ui, Icon::Plus, "새 메모", None).clicked();
+            if color.is_some() {
+                out = icons::menu_item(ui, Icon::EyeOff, "수첩에서 빼기", None).clicked();
+            }
+        });
+        match branch {
+            _ if add => self.new_dock_memo(branch),
+            ProjectBranch::Project(p) if out => self.choose_dock_project(p, false),
+            _ if r.clicked() => {
+                let expanded = &mut self.project_dock.prefs.expanded;
+                if !expanded.remove(&branch) {
+                    expanded.insert(branch);
+                }
+                self.saving.request();
+            }
+            _ => {}
+        }
+    }
+
+    fn dock_row(&mut self, ui: &mut egui::Ui, id: usize, depth: usize, today: NaiveDate) {
+        let day = self.completion_day(id, None);
+        let on = self.project_dock.selected == Some(id);
+        let tone = look::t(ui);
+        let (rect, r) = row(ui, ("dock_row", id), on);
+        let n = &self.data.notes[id];
+        let mut done = n.done_on(day);
+        let named = !n.title.trim().is_empty();
+        let name = if named {
+            n.title.trim()
+        } else {
+            "제목 없음"
+        };
+        r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, name));
+        let middle = rect.center().y;
+        let x = rect.left() + 6. + STEP * depth.min(6) as f32;
+        // What is known of it, at the right end.
+        let mut right = rect.right() - 9.;
+        let late = n.overdue(today).is_some();
+        let faint = if late {
+            ui.visuals().error_fg_color
+        } else {
+            tone.faint
+        };
+        let when = if done {
+            None
+        } else if n.deadline && n.repeat.is_none() {
+            Some(n.dday(today))
+        } else {
+            n.due_day(today).map(|d| day_text(d, today))
+        };
+        let steps = crate::catalog::project_check_progress(n).map(|(a, b)| format!("{a}/{b}"));
+        if n.locked {
+            let at = Rect::from_center_size(Pos2::new(right - 6., middle), Vec2::splat(12.));
+            icons::paint_icon(ui.painter(), at, Icon::Lock, tone.faint);
+            right -= 18.;
+        }
+        for (text, color) in [(when, faint), (steps, tone.faint)] {
+            let Some(text) = text else { continue };
+            let font = FontId::proportional(11.5);
+            let galley = ui.painter().layout_no_wrap(text, font, color);
+            let at = Pos2::new(right - galley.size().x, middle - galley.size().y / 2.);
+            right = at.x - 8.;
+            ui.painter().galley(at, galley, color);
+        }
+        let mut title = RichText::new(if n.starred {
+            format!("★ {name}")
+        } else {
+            name.to_owned()
+        })
+        .size(13.5);
+        title = if done {
+            title.strikethrough().color(tone.faint)
+        } else if on {
+            title.color(look::accent(ui))
+        } else if named {
+            title.color(tone.ink)
+        } else {
+            title.color(tone.muted)
+        };
+        let room = Rect::from_x_y_ranges(x + 26.0..=right, rect.y_range());
+        let cut = one_line(ui, room, title);
+        let r = if cut { r.on_hover_text(name) } else { r };
+        let ticked = put(
+            ui,
+            Pos2::new(x + 10., middle),
+            20.,
+            ("dock_done", id),
+            |ui| look::round_check(ui, &mut done, None).changed(),
+        );
+        self.drag_source_on(ui, &r, id, day);
+        let mut act = None;
+        crate::float::context_menu(&r, 180., |ui| {
+            for (k, icon, name) in [
+                (0, Icon::Sticky, "스티커로 꺼내기"),
+                (1, Icon::Maximize, "크게 열기"),
+            ] {
+                if icons::menu_item(ui, icon, name, None).clicked() {
+                    act = Some(k);
+                }
+            }
+            ui.separator();
+            if icons::menu_item(ui, Icon::Trash, "휴지통으로 이동", None).clicked() {
+                act = Some(2);
+            }
+        });
+        match act {
+            Some(0) => self.take_out_dock_note(id),
+            Some(1) => self.open_editor_on(id, day),
+            Some(_) => self.trash_note(id),
+            None if ticked => self.tick_dock_note(ui.ctx(), id, day, done),
+            None if r.double_clicked() => self.take_out_dock_note(id),
+            None if r.clicked() => self.select_dock_note(id),
+            None => {}
+        }
+    }
+
+    fn tick_dock_note(
+        &mut self,
+        ctx: &egui::Context,
+        id: usize,
+        day: Option<NaiveDate>,
+        done: bool,
+    ) {
+        #[cfg(feature = "catalog-revamp")]
+        self.revamp_done_recorded(id, day, done);
+        #[cfg(not(feature = "catalog-revamp"))]
+        self.done_at(id, day, done);
+        self.extra.scope_owner = ctx.viewport_id();
+    }
+
+    /// The border between the list and the open memo moves with the pointer.
+    fn dock_border(&mut self, ui: &mut egui::Ui, full: Rect, at: Rect, beside: bool, memo: Rect) {
+        let r = ui.interact(at, ui.id().with("dock_border"), Sense::click_and_drag());
+        let r = r.on_hover_cursor(if beside {
+            egui::CursorIcon::ResizeHorizontal
+        } else {
+            egui::CursorIcon::ResizeVertical
+        });
+        let line = if r.hovered() || r.dragged() {
+            Stroke::new(2_f32, look::accent(ui).gamma_multiply(0.6))
+        } else {
+            Stroke::new(2_f32, look::t(ui).line_strong)
+        };
+        // A short grip in the middle of it.
+        let half = if beside {
+            Vec2::new(0., 14.)
+        } else {
+            Vec2::new(14., 0.)
+        };
+        let middle = at.center();
+        ui.painter()
+            .line_segment([middle - half, middle + half], line);
+        let split = &mut self.project_dock.prefs.split[usize::from(beside)];
+        if r.double_clicked() {
+            *split = Preferences::default().split[usize::from(beside)];
+        } else if r.dragged() {
+            let (size, length, by) = if beside {
+                (memo.width(), full.width(), r.drag_delta().x)
+            } else {
+                (memo.height(), full.height(), r.drag_delta().y)
+            };
+            *split = ((size - by) / length.max(1.)).clamp(0.1, 0.9);
+        }
+        if r.drag_stopped() || r.double_clicked() {
+            self.saving.request();
+        }
+    }
+
+    /// The memo itself, on its own paper.
+    fn dock_memo(&mut self, ui: &mut egui::Ui, id: usize) {
+        let paper = self.data.notes[id].color;
+        let full = ui.available_rect_before_wrap();
+        let edge = Stroke::new(1_f32, look::t(ui).line);
+        ui.painter()
+            .rect(full, 12., paper, edge, StrokeKind::Inside);
+        let inner =
+            Rect::from_min_max(full.min + Vec2::new(12., 7.), full.max - Vec2::new(10., 8.));
+        let mut page = ui.new_child(
+            UiBuilder::new()
+                .max_rect(inner)
+                .id_salt(id)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        let ui = &mut page;
+        crate::studio::paper_style(ui, paper);
+        let day = self.completion_day(id, None);
+        let mut done = self.data.notes[id].done_on(day);
+        let locked = self.data.notes[id].locked;
+        let write = self.project_dock.write.take();
+        let mut act = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            if look::round_check(ui, &mut done, None)
+                .on_hover_text("완료")
+                .changed()
+            {
+                act = Some(0);
+            }
+            let n = &mut self.data.notes[id];
+            let width = (ui.available_width() - 60.).max(40.);
+            if locked {
+                // As much as the field takes with its margins.
+                let size = Vec2::new(width + 8., 26.);
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                // Where the text of a field is.
+                let rect = rect.with_min_x(rect.left() + 4.);
+                one_line(ui, rect, RichText::new(&n.title).size(16.).color(INK));
+            } else {
+                let font = FontId::new(16., crate::desktop::family(ui, &n.document.font_name));
+                let title = ui.add(
+                    TextEdit::singleline(&mut n.title)
+                        .font(font)
+                        .frame(false)
+                        .desired_width(width)
+                        .hint_text("제목"),
+                );
+                if write == Some(Field::Title) {
+                    title.request_focus();
+                }
+                if title.changed() {
+                    self.project_dock.title_cleared = n.title.is_empty();
+                }
+                if title.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    // With the next frame: the text would get this Enter too.
+                    self.project_dock.write = Some(Field::Body);
+                    ui.ctx().request_repaint();
+                }
+            }
+            if icons::icon_button_sized(ui, Icon::Sticky, "스티커로 꺼내기", 26.).clicked() {
+                act = Some(1);
+            }
+            if icons::icon_button_sized(ui, Icon::Close, "접기", 26.).clicked() {
+                act = Some(2);
+            }
+        });
+        if locked {
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() * 0.3 - 20.).clamp(4., 60.));
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(22.), Sense::hover());
+                icons::paint_icon(ui.painter(), rect, Icon::Lock, INK.gamma_multiply(0.7));
+                ui.add_space(8.);
+                if ui.button("잠금 해제").clicked() {
+                    self.ask_unlock(id, crate::desktop::Unlocked::Here);
+                }
+            });
+        } else {
+            ui.add_space(1.);
+            look::divider(ui);
+            ui.add_space(2.);
+            let n = &mut self.data.notes[id];
+            if write == Some(Field::Body) {
+                n.document.requested_selection = Some(0..0);
+            }
+            // In a low window the text needs the place of the tools.
+            n.document.toolbar_visible = ui.available_height() >= 170.;
+            let corner = 60.;
+            composer::show_with(
+                ui,
+                &mut n.body,
+                &mut n.document,
+                ("project-dock", id),
+                corner,
+            );
+            let area = ui.min_rect();
+            let place = Rect::from_min_max(
+                Pos2::new(inner.right() - corner, area.bottom() - 28.),
+                Pos2::new(inner.right(), area.bottom()),
+            );
+            ui.allocate_new_ui(UiBuilder::new().max_rect(place), |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.;
+                    if icons::icon_button(ui, Icon::Alarm, "알람").clicked() {
+                        act = Some(3);
+                    }
+                    if icons::icon_button(ui, Icon::Calendar, "일정").clicked() {
+                        act = Some(4);
+                    }
+                });
+            });
+            self.consume_body_project(id);
+            // As in a sticker: once the first line is written.
+            let written = {
+                let n = &self.data.notes[id];
+                let away = ui.input(|i| i.viewport().focused == Some(false));
+                n.document.active == 0 && (away || n.body.contains('\n'))
+            };
+            if written && !self.project_dock.title_cleared {
+                self.name_dock_note(id);
+            }
+        }
+        match act {
+            Some(0) => self.tick_dock_note(ui.ctx(), id, day, done),
+            Some(1) => self.take_out_dock_note(id),
+            Some(2) => self.open_in_dock(None),
+            Some(3) => self.open_reminder(id),
+            Some(4) => self.open_schedule(id),
+            _ => {}
+        }
+    }
+}
+
+/// The place of a row with what it does when the pointer is on it.
+fn row(ui: &mut egui::Ui, id: impl std::hash::Hash, on: bool) -> (Rect, egui::Response) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), Sense::hover());
+    let r = ui.interact(rect, ui.id().with(id), Sense::click_and_drag());
+    let tone = look::t(ui);
+    if on {
+        ui.painter().rect_filled(rect, 7., tone.accent_soft);
+    } else if ui.rect_contains_pointer(rect) {
+        ui.painter().rect_filled(rect, 7., tone.hover);
+    }
+    if r.has_focus() {
+        let ring = Stroke::new(1_f32, ui.visuals().selection.stroke.color);
+        ui.painter()
+            .rect_stroke(rect.shrink(0.5), 7., ring, StrokeKind::Inside);
+    }
+    (rect, r)
+}
+
+/// How far the list scrolls so that row `k` is seen, if it is not.
+pub(super) fn reveal(k: usize, from: f32, height: f32) -> Option<f32> {
+    let top = k as f32 * (ROW + 2.);
+    if top < from {
+        Some(top)
+    } else if top + ROW > from + height {
+        Some(top + ROW - height)
+    } else {
+        None
+    }
+}
+
+/// A project with a tick: it is in the notebook, or not.
+fn choice(ui: &mut egui::Ui, color: Color32, name: &str, on: bool) -> bool {
+    let (rect, r) = row(ui, ("dock_choice", name), false);
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, name));
+    let middle = rect.center().y;
+    bookmark(ui, rect.left() + 9., middle, color);
+    let room = Rect::from_x_y_ranges(rect.left() + 28.0..=rect.right() - 34., rect.y_range());
+    let cut = one_line(
+        ui,
+        room,
+        RichText::new(name).size(13.5).color(look::t(ui).ink),
+    );
+    let mut ticked = on;
+    let at = Pos2::new(rect.right() - 17., middle);
+    let changed = put(ui, at, 20., ("dock_tick", name), |ui| {
+        look::round_check(ui, &mut ticked, None).changed()
+    });
+    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let r = if cut { r.on_hover_text(name) } else { r };
+    r.clicked() || changed
+}

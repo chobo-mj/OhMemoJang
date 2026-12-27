@@ -235,6 +235,8 @@ pub(super) enum GroupAct {
     Status(ProjectStatus),
     /// The group's memo order (M5-2).
     Sort,
+    /// A project goes into the notebook, or out of it.
+    Dock(bool),
 }
 
 /// Where a path segment leads.
@@ -1568,6 +1570,7 @@ impl App {
             }
         }
         if let Location::Project(ProjectBranch::Project(p)) = node {
+            act = act.or(self.project_dock_item(ui, p).map(GroupAct::Dock));
             let current = self.catalog.nav.status(p);
             ui.menu_button("프로젝트 상태", |ui| {
                 for status in ProjectStatus::ALL {
@@ -1633,6 +1636,11 @@ impl App {
                 }
             }
             GroupAct::Note => self.revamp_open_note(key),
+            GroupAct::Dock(show) => {
+                if let Location::Project(ProjectBranch::Project(p)) = node {
+                    self.put_in_project_dock(p, show);
+                }
+            }
             GroupAct::Sort => {
                 if let Some(scope) = super::sort::SortScope::of_location(node) {
                     self.revamp_open_sort(scope);

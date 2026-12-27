@@ -151,6 +151,8 @@ pub(super) enum Tool {
     Top,
     Manual,
     Manage,
+    /// The projects in a window of their own.
+    Notebook,
     Style,
     Favorite,
     ExpandAll,
@@ -789,6 +791,12 @@ impl App {
                 Icon::ProjectManage,
                 "프로젝트 관리",
                 "프로젝트 관리 — 프로젝트 관리 창을 열어요",
+            ));
+            tools.push(Spec::new(
+                Tool::Notebook,
+                Icon::Detach,
+                "프로젝트 수첩",
+                "프로젝트 수첩 — 고른 프로젝트를 작은 창으로 띄워요",
             ));
         }
         if !selecting {
@@ -2021,6 +2029,7 @@ impl App {
             }
             Tool::Manual => self.catalog.folder_manual = !self.catalog.folder_manual,
             Tool::Manage => self.extra.project_manager = true,
+            Tool::Notebook => self.open_project_dock(),
             Tool::Style => self.revamp_open_style_dialog(),
             Tool::Favorite => {
                 if let Some(key) = self.revamp_selected_key() {
@@ -2576,6 +2585,7 @@ mod tests {
             (Tool::Top, Icon::Home),
             (Tool::Manual, Icon::Arrange),
             (Tool::Manage, Icon::ProjectManage),
+            (Tool::Notebook, Icon::Detach),
             (Tool::Style, Icon::Palette),
             (Tool::Sort, Icon::Sort),
             (Tool::Select, Icon::SelectMulti),

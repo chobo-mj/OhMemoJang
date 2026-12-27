@@ -29,6 +29,7 @@ mod native_window;
 #[cfg(test)]
 mod perf_bench;
 mod prefs;
+mod project_dock;
 mod quit;
 mod refinements;
 mod repeat;
@@ -125,6 +126,7 @@ struct App {
     schedule_origins: std::collections::HashMap<egui::ViewportId, egui::Pos2>,
     cal_cells: std::collections::HashMap<egui::ViewportId, (f64, Vec<(egui::Rect, NaiveDate)>)>,
     cal: calendar_dock::Dock,
+    project_dock: project_dock::Dock,
     /// Settings kept between runs, and the text last written to disk.
     prefs: prefs::Prefs,
     prefs_saved: prefs::Prefs,
@@ -332,6 +334,7 @@ impl App {
             schedule_origins: Default::default(),
             cal_cells: Default::default(),
             cal: calendar_dock::Dock::default(),
+            project_dock: project_dock::Dock::default(),
             prefs: prefs::Prefs::default(),
             prefs_saved: prefs::Prefs::default(),
             prefs_failed: None,
@@ -443,7 +446,7 @@ impl App {
     }
     fn open_note(&mut self, i: usize) {
         if self.data.notes[i].locked {
-            self.ask_unlock(i, false);
+            self.ask_unlock(i, crate::desktop::Unlocked::Window);
             return;
         }
         // Opened by the user (restoring a session does not come here).
@@ -619,6 +622,7 @@ impl eframe::App for App {
             self.apply_shortcuts();
         }
         self.calendar_dock(ctx);
+        self.project_dock_window(ctx);
         self.daily_today(ctx);
         self.monitor_picker(ctx);
         self.size_probe_window(ctx);
@@ -1388,6 +1392,10 @@ impl App {
                 ui::hint(ui, "메모에서 프로젝트를 만들면 여기에 나와요");
             }
             ui.separator();
+            if ui.button("프로젝트 수첩").clicked() {
+                self.open_project_dock();
+                ui.close_menu();
+            }
             if ui.button("프로젝트 관리").clicked() {
                 self.extra.project_manager = true;
                 ui.close_menu();
@@ -1506,6 +1514,11 @@ impl App {
                 if icons::small_icon(ui, icons::Icon::Settings, "프로젝트 관리").clicked() {
                     self.extra.project_manager = true;
                 }
+                if icons::small_icon(ui, icons::Icon::Detach, "프로젝트 수첩 (따로 띄우기)")
+                    .clicked()
+                {
+                    self.open_project_dock();
+                }
             });
         });
         ui.add_space(2.);
@@ -1518,6 +1531,7 @@ impl App {
             .show(ui, |ui| {
                 let mut any = false;
                 let mut chosen = None;
+                let mut noted = None;
                 for (i, p) in self.data.projects.iter().enumerate() {
                     if self.extra.hidden_projects.contains(&i)
                         || self.extra.deleted_projects.contains(&i)
@@ -1526,17 +1540,24 @@ impl App {
                     }
                     any = true;
                     let selected = self.project_filter == Some(i);
-                    if tutorial::marked(
+                    let r = tutorial::marked(
                         studio::project_button(ui, p, selected),
                         tutorial::Spot::Projects,
-                    )
-                    .clicked()
-                    {
+                    );
+                    if r.clicked() {
                         chosen = Some(i);
                     }
+                    float::context_menu(&r, 180., |ui| {
+                        if let Some(show) = self.project_dock_item(ui, i) {
+                            noted = Some((i, show));
+                        }
+                    });
                 }
                 if let Some(p) = chosen {
                     self.choose_project(p);
+                }
+                if let Some((p, show)) = noted {
+                    self.put_in_project_dock(p, show);
                 }
                 if !any {
                     ui.horizontal(|ui| {

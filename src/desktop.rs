@@ -3,6 +3,16 @@ use crate::*;
 use chrono::{Duration, NaiveDateTime};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+/// What follows once the password of a memo was right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unlocked {
+    /// The memo opens in its window.
+    Window,
+    Sticker,
+    /// It shows where it was asked for.
+    Here,
+}
+
 pub struct Desktop {
     pub settings_tab: usize,
     /// A page of the settings open as a dialog over another window.
@@ -39,7 +49,9 @@ pub struct Desktop {
     pub passwords: BTreeMap<usize, String>,
     /// When each password memo was last unlocked (for automatic re-locking).
     pub unlocked_at: BTreeMap<usize, std::time::Instant>,
-    pub lock_target: Option<(usize, bool, bool)>,
+    /// The memo a password is asked for, whether to lock it, and what follows
+    /// once it is open.
+    pub lock_target: Option<(usize, bool, Unlocked)>,
     /// Pictures nothing uses, waiting for the user's yes: the data folder,
     /// their names and sizes.
     pub shelve: Option<(std::path::PathBuf, Vec<(String, u64)>)>,
@@ -263,7 +275,7 @@ pub fn infer_title(title: &mut String, body: &str) {
 impl App {
     pub fn open_sticker(&mut self, i: usize, day: Option<NaiveDate>) {
         if self.data.notes[i].locked {
-            self.ask_unlock(i, true);
+            self.ask_unlock(i, Unlocked::Sticker);
             return;
         }
         self.open_note_on(i, day);
@@ -290,7 +302,7 @@ impl App {
                 ui.heading("잠긴 메모");
                 ui.label("제목만 표시해요.");
                 if ui.button("잠금 해제").clicked() {
-                    self.ask_unlock(i, false);
+                    self.ask_unlock(i, Unlocked::Here);
                 }
             });
             return;
@@ -566,6 +578,8 @@ impl App {
             if let Some(n) = self.data.notes.get_mut(i) {
                 n.locked = true;
             }
+            // Lists that leave locked memos out: no input comes with this.
+            crate::lists::CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
     /// Password memos lock again 1, 5 or 15 minutes after they were opened,
@@ -700,7 +714,7 @@ impl App {
     }
     pub fn duplicate_note(&mut self, i: usize) {
         if self.data.notes[i].locked {
-            self.ask_unlock(i, false);
+            self.ask_unlock(i, Unlocked::Window);
             return;
         }
         let mut n = self.data.notes[i].clone();
@@ -718,9 +732,9 @@ impl App {
         self.data.notes.push(n);
         self.open_sticker(id, self.data.notes[id].date);
     }
-    pub fn ask_unlock(&mut self, i: usize, sticker: bool) {
+    pub fn ask_unlock(&mut self, i: usize, then: Unlocked) {
         self.desktop.focus_dialog = true;
-        self.desktop.lock_target = Some((i, false, sticker));
+        self.desktop.lock_target = Some((i, false, then));
         self.desktop.lock_input.clear();
         self.desktop.lock_confirm.clear();
         self.desktop.lock_error.clear();
@@ -734,7 +748,7 @@ impl App {
             return;
         }
         self.desktop.focus_dialog = true;
-        self.desktop.lock_target = Some((i, true, false));
+        self.desktop.lock_target = Some((i, true, Unlocked::Here));
         self.desktop.lock_input.clear();
         self.desktop.lock_confirm.clear();
         self.desktop.lock_error.clear();
@@ -823,7 +837,7 @@ impl App {
             );
             self.desktop.project_popup &= open;
         }
-        if let Some((i, set, sticker)) = self.desktop.lock_target {
+        if let Some((i, set, then)) = self.desktop.lock_target {
             let mut open = true;
             let mut apply = false;
             crate::ui::dialog(
@@ -923,10 +937,10 @@ impl App {
                                 .unlocked_at
                                 .insert(i, std::time::Instant::now());
                         }
-                        if sticker {
-                            self.open_sticker(i, self.data.notes[i].date);
-                        } else {
-                            self.open_note(i);
+                        match then {
+                            Unlocked::Window => self.open_note(i),
+                            Unlocked::Sticker => self.open_sticker(i, self.data.notes[i].date),
+                            Unlocked::Here => {}
                         }
                     }
                     open = false;

@@ -99,7 +99,7 @@ impl App {
 
     /// Complete (or not) one memo from its check, undoably. A period memo
     /// asks which days first: that answer is not recorded.
-    pub(super) fn revamp_done_recorded(&mut self, id: usize, day: Option<NaiveDate>, value: bool) {
+    pub(crate) fn revamp_done_recorded(&mut self, id: usize, day: Option<NaiveDate>, value: bool) {
         let before = done_state(&self.data.notes[id]);
         self.done_at(id, day, value);
         let after = done_state(&self.data.notes[id]);

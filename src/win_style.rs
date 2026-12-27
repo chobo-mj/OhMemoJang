@@ -228,11 +228,11 @@ pub fn set_placement(hwnd: isize, to: Placement) {
     }
 }
 
-/// Whether the window stands on the desktop (see [`stand_on_desktop`]): it is
-/// never brought to the front.
-pub fn stands_on_desktop(hwnd: isize) -> bool {
+/// Whether the window never takes the keyboard, as the calendar standing on
+/// the desktop does not.
+pub fn takes_no_keys(hwnd: isize) -> bool {
     #[cfg(windows)]
-    return desk::stands(hwnd);
+    return desk::takes_no_keys(hwnd);
     #[cfg(not(windows))]
     {
         let _ = hwnd;
@@ -297,11 +297,13 @@ pub fn stack_below(main: isize, windows: &[isize]) {
 /// of it is put into Explorer's windows, so nothing of it can stay behind on
 /// the wallpaper. Clicking it works, but does not bring it to the front.
 /// Several windows may stand there; they keep their order among themselves.
-pub fn stand_on_desktop(hwnd: isize) {
+/// `keys`: it can be written in, so a click gives it the keyboard. Else the
+/// keyboard stays where it is.
+pub fn stand_on_desktop(hwnd: isize, keys: bool) {
     #[cfg(windows)]
-    desk::stand(hwnd);
+    desk::stand(hwnd, keys);
     #[cfg(not(windows))]
-    let _ = hwnd;
+    let _ = (hwnd, keys);
 }
 
 /// Makes a window standing on the desktop an ordinary one again, in front.
@@ -350,11 +352,11 @@ mod desk {
         UI::WindowsAndMessaging::{
             EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetForegroundWindow,
             GetTopWindow, GetWindow, GetWindowLongW, GetWindowRect, IsIconic, IsWindow,
-            IsWindowVisible, KillTimer, SetTimer, SetWindowLongW, SetWindowPos, ShowWindow,
-            EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GW_HWNDNEXT, GW_HWNDPREV, HWND_NOTOPMOST,
-            HWND_TOP, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-            SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-            WS_EX_TOPMOST,
+            IsWindowVisible, KillTimer, RemovePropW, SetPropW, SetTimer, SetWindowLongW,
+            SetWindowPos, ShowWindow, EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GW_HWNDNEXT,
+            GW_HWNDPREV, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
         },
     };
 
@@ -453,6 +455,18 @@ mod desk {
 
     const STAY: u32 = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
 
+    /// Marks a window that keeps its place in the stacking order whatever
+    /// would raise it: a click, or a menu or dialog that belongs to it. The
+    /// event loop looks at it (`WM_WINDOWPOSCHANGING` in vendor/winit).
+    unsafe fn hold_level(h: HWND, on: bool) {
+        let name = wide("OhMemoJang.Level");
+        if on {
+            SetPropW(h, name.as_ptr(), 1 as _);
+        } else {
+            RemovePropW(h, name.as_ptr());
+        }
+    }
+
     /// Puts `h` right above the desktop window `desktop`, with no window that
     /// can be seen in between but those of `beside`, which stand there too.
     /// Returns whether it had to be moved.
@@ -529,7 +543,9 @@ mod desk {
         });
         let desktop = icon_window();
         for h in &all {
+            hold_level(*h as HWND, false);
             place_above(*h as HWND, desktop, &all);
+            hold_level(*h as HWND, true);
         }
         !all.is_empty()
     }
@@ -586,7 +602,7 @@ mod desk {
         );
     }
 
-    pub fn stand(hwnd: isize) {
+    pub fn stand(hwnd: isize, keys: bool) {
         let h = hwnd as HWND;
         // SAFETY: calls on a window of this thread.
         unsafe {
@@ -594,8 +610,9 @@ mod desk {
                 return;
             }
             let style = GetWindowLongW(h, GWL_EXSTYLE) as u32;
-            // Out of the taskbar and Alt+Tab; a click does not raise it.
-            let own = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            // Out of the taskbar and Alt+Tab.
+            let still = if keys { 0 } else { WS_EX_NOACTIVATE };
+            let own = WS_EX_TOOLWINDOW | still;
             SetWindowLongW(h, GWL_EXSTYLE, (style | own) as i32);
             exclude_from_peek(h, true);
             taskbar_button(hwnd, false);
@@ -614,8 +631,9 @@ mod desk {
         }
     }
 
-    pub fn stands(hwnd: isize) -> bool {
-        STANDING.with(|s| s.borrow().contains(&hwnd))
+    pub fn takes_no_keys(hwnd: isize) -> bool {
+        // SAFETY: a plain query; 0 for a window that is gone.
+        unsafe { GetWindowLongW(hwnd as HWND, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE != 0 }
     }
 
     pub fn leave(hwnd: isize) {
@@ -633,6 +651,7 @@ mod desk {
             if IsWindow(h) == 0 {
                 return;
             }
+            hold_level(h, false);
             let style = GetWindowLongW(h, GWL_EXSTYLE) as u32;
             let own = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
             SetWindowLongW(h, GWL_EXSTYLE, (style & !own) as i32);
@@ -1037,8 +1056,8 @@ mod tests {
         let _alone = alone();
         let all @ [a, b] = stack::<2>(false);
         close(&all);
-        super::stand_on_desktop(a as isize);
+        super::stand_on_desktop(a as isize, false);
         super::leave_desktop(b as isize);
-        super::stand_on_desktop(0);
+        super::stand_on_desktop(0, true);
     }
 }

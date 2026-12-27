@@ -1,0 +1,508 @@
+use super::notebook::{day_text, panes, reveal};
+use super::*;
+use crate::catalog::ProjectFolder;
+use crate::desktop::Unlocked;
+use chrono::{Days, NaiveDate};
+
+fn day(d: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 12, d).unwrap()
+}
+
+/// Memo 0 is in project 1, which is in the notebook; memo 1 in project 0,
+/// which is not.
+fn app() -> App {
+    let mut a = App::sample(day(5));
+    for n in a.data.notes.iter_mut() {
+        n.project = None;
+    }
+    a.data.notes[0].project = Some(1);
+    a.data.notes[1].project = Some(0);
+    a.data.notes[0].done = false;
+    a.data.notes[1].done = false;
+    a.choose_dock_project(1, true);
+    a
+}
+
+fn draw(a: &mut App, ctx: &egui::Context, size: Vec2, events: Vec<egui::Event>) -> Vec<Drawn> {
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+        events,
+        ..Default::default()
+    };
+    let out = ctx.run(input, |ctx| {
+        a.theme(ctx);
+        egui::CentralPanel::default().show(ctx, |ui| a.dock_contents(ui));
+    });
+    let mut texts = vec![];
+    for s in &out.shapes {
+        if let egui::Shape::Text(t) = &s.shape {
+            texts.push(Drawn {
+                text: t.galley.job.text.clone(),
+                rect: t.visual_bounding_rect(),
+                clip: s.clip_rect,
+            });
+        }
+    }
+    texts
+}
+struct Drawn {
+    text: String,
+    rect: Rect,
+    clip: Rect,
+}
+fn find<'a>(texts: &'a [Drawn], what: &str) -> Option<&'a Drawn> {
+    texts.iter().find(|t| t.text.contains(what))
+}
+fn click(at: Pos2) -> [Vec<egui::Event>; 2] {
+    let press = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    [
+        vec![egui::Event::PointerMoved(at), press(true)],
+        vec![press(false)],
+    ]
+}
+
+#[test]
+fn what_was_saved_without_it_and_by_the_older_build_is_read() {
+    let old: crate::storage::SettingsRec = serde_json::from_str("{}").unwrap();
+    assert_eq!(old.project_dock, Preferences::default());
+    let saved: crate::storage::SettingsRec = serde_json::from_str(
+        r#"{"project_dock":{"open":true,"inline_edit":false,"pinned":true,"projects":[1],
+            "expanded":[{"Project":1},{"Folder":0}],"show_completed":true,
+            "place":[-400.0,50.0,370.0,630.0]}}"#,
+    )
+    .unwrap();
+    let mut a = app();
+    a.project_dock.restore(saved.project_dock);
+    let p = &a.project_dock.prefs;
+    assert!(p.open && p.pinned && p.show_completed && !p.inline_edit);
+    assert_eq!(p.projects, BTreeSet::from([1]));
+    assert!(p.expanded.contains(&ProjectBranch::Folder(0)));
+    // Points of the main monitor became pixels; its size stays in points.
+    let scale = crate::studio::edge::main_scale();
+    assert_eq!(p.at, Some([-400. * scale, 50. * scale, 370., 630.]));
+    assert_eq!(p.place, None);
+}
+
+#[test]
+fn it_comes_back_as_it_was_left() {
+    let mut a = app();
+    a.open_project_dock();
+    a.project_dock.prefs.pinned = true;
+    a.project_dock.prefs.at = Some([-400., 50., 370., 630.]);
+    a.project_dock.prefs.split = [0.5, 0.7];
+    a.select_dock_note(0);
+    let kept = a.project_dock.prefs.clone();
+    let snapshot = a.snapshot(&std::env::temp_dir());
+    let mut b = App::sample(day(5));
+    b.restore(&snapshot);
+    assert_eq!(b.project_dock.prefs, kept);
+    assert_eq!(b.project_dock.selected, None);
+    // A place that is no number is none.
+    b.project_dock.restore(Preferences {
+        at: Some([f32::NAN, 0., 300., 300.]),
+        ..kept
+    });
+    assert_eq!(b.project_dock.prefs.at, None);
+}
+
+#[test]
+fn one_choice_controls_listing_and_hiding() {
+    let mut a = app();
+    a.select_dock_note(0);
+    assert_eq!(a.project_dock.selected, Some(0));
+    assert!(a.studio.windows.is_empty());
+    a.choose_dock_project(1, false);
+    assert!(a.project_dock.selected.is_none());
+    assert!(!a.in_project_dock(1));
+    assert_eq!(a.data.notes[0].project, Some(1), "only the view changes");
+    a.select_dock_note(0);
+    assert!(a.project_dock.selected.is_none());
+}
+
+#[test]
+fn a_project_merged_into_another_keeps_its_place() {
+    let mut a = app();
+    let name = a.data.projects[0].clone();
+    a.rename_project(1, &name);
+    assert!(a.in_project_dock(0) && !a.in_project_dock(1));
+    assert!(a.dock_note_available(0), "its memos are still there");
+    // One that was not there does not bring the other in.
+    let mut a = app();
+    a.data.projects.push("셋째".into());
+    a.rename_project(0, "셋째");
+    assert!(!a.in_project_dock(2) && a.in_project_dock(1));
+}
+
+#[test]
+fn a_sticker_comes_out_once_and_a_locked_memo_asks_first() {
+    let mut a = app();
+    a.project_dock.prefs.inline_edit = false;
+    a.select_dock_note(0);
+    a.select_dock_note(0);
+    assert!(a.project_dock.selected.is_none());
+    assert!(a.studio.windows[&0].open);
+    assert_eq!(a.studio.windows.len(), 1);
+    a.studio.windows.clear();
+    a.data.notes[0].locked = true;
+    a.select_dock_note(0);
+    assert_eq!(
+        a.desktop.lock_target,
+        Some((0, false, Unlocked::Sticker)),
+        "it comes out once the password was right"
+    );
+    assert!(a.studio.windows.is_empty());
+    // Written in right there, it opens right there.
+    a.desktop.lock_target = None;
+    a.project_dock.prefs.inline_edit = true;
+    a.select_dock_note(0);
+    assert_eq!(a.desktop.lock_target, Some((0, false, Unlocked::Here)));
+    assert_eq!(a.project_dock.selected, Some(0));
+    // Taken out as a sticker, it is no longer open there as well.
+    a.data.notes[0].locked = false;
+    a.take_out_dock_note(0);
+    assert_eq!(a.project_dock.selected, None);
+    assert!(a.studio.windows[&0].open);
+}
+
+#[test]
+fn the_open_memo_is_let_go_when_it_no_longer_belongs_there() {
+    let mut a = app();
+    a.select_dock_note(0);
+    a.data.notes[0].project = Some(0);
+    a.reconcile_dock_editor();
+    assert!(a.project_dock.selected.is_none());
+    a.data.notes[0].project = Some(1);
+    a.data.notes[0].locked = true;
+    a.desktop.hide_locked = true;
+    assert!(!a.dock_note_available(0));
+    a.desktop.hide_locked = false;
+    assert!(a.dock_note_available(0));
+    a.extra.hidden_projects.insert(1);
+    assert!(!a.dock_note_available(0));
+    a.extra.hidden_projects.clear();
+    a.data.notes[0].deleted = true;
+    assert!(!a.dock_note_available(0));
+    a.data.notes[0].deleted = false;
+    a.data.notes[0].purged = true;
+    assert!(!a.dock_note_available(0));
+    // Done, it stays only while done ones are shown.
+    let mut a = app();
+    a.select_dock_note(0);
+    a.data.notes[0].done = true;
+    a.project_dock.prefs.show_completed = true;
+    a.reconcile_dock_editor();
+    assert_eq!(a.project_dock.selected, Some(0));
+    a.project_dock.prefs.show_completed = false;
+    a.reconcile_dock_editor();
+    assert_eq!(a.project_dock.selected, None);
+}
+
+#[test]
+fn only_the_chosen_projects_are_listed_what_is_due_first() {
+    let mut a = app();
+    a.catalog.project_folders = vec![ProjectFolder {
+        project: 1,
+        parent: None,
+        title: "폴더".into(),
+    }];
+    a.catalog.project_assignments.insert(0, 0);
+    let rows = |a: &mut App| -> Vec<TreeRow> {
+        crate::lists::CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        a.dock_rows(day(5)).to_vec()
+    };
+    a.project_dock
+        .prefs
+        .expanded
+        .insert(ProjectBranch::Folder(0));
+    assert!(matches!(
+        rows(&mut a)[..],
+        [
+            TreeRow::Branch(ProjectBranch::Project(1), 0, (0, 1)),
+            TreeRow::Branch(ProjectBranch::Folder(0), 1, _),
+            TreeRow::Memo(0, 2)
+        ]
+    ));
+    a.data.notes[0].done = true;
+    assert_eq!(rows(&mut a).len(), 2, "a done memo is left out");
+    a.project_dock.prefs.show_completed = true;
+    assert_eq!(rows(&mut a).len(), 3);
+    a.data.notes[0].locked = true;
+    a.desktop.hide_locked = true;
+    assert_eq!(rows(&mut a).len(), 2, "and so is a locked one");
+    // Order: the days they are due, then those without one, the new before
+    // the old, and what is done at the end.
+    let mut a = app();
+    for (i, d) in [(1, Some(9)), (2, None), (3, Some(6)), (4, None)] {
+        a.data.notes[i].project = Some(1);
+        a.data.notes[i].clear_schedule();
+        a.data.notes[i].date = d.map(day);
+        a.data.notes[i].done = false;
+    }
+    a.data.notes[0].clear_schedule();
+    a.data.notes[0].done = true;
+    a.project_dock.prefs.show_completed = true;
+    let order: Vec<usize> = rows(&mut a)
+        .iter()
+        .filter_map(|r| match r {
+            TreeRow::Memo(id, _) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, [3, 1, 4, 2, 0]);
+}
+
+#[test]
+fn every_state_fits_the_least_size_in_light_and_dark() {
+    for dark in [false, true] {
+        for size in [Vec2::new(320., 354.), Vec2::new(900., 560.)] {
+            let mut a = app();
+            a.dark = dark;
+            a.data.projects[1] = "아주 긴 프로젝트 이름이라서 좁은 창에서는 잘려야 해요".into();
+            a.data.notes[0].title =
+                "이 메모의 제목도 아주 길어서 한 줄에 다 들어가지 않아요".into();
+            a.data.notes[0].date = Some(day(5));
+            let ctx = egui::Context::default();
+            for case in 0..5 {
+                match case {
+                    0 => a.choose_dock_project(1, false),
+                    1 => a.put_in_project_dock(1, true),
+                    2 => a.select_dock_note(0),
+                    3 => a.data.notes[0].locked = true,
+                    _ => a.project_dock.selected = None,
+                }
+                let _ = draw(&mut a, &ctx, size, vec![]);
+                let texts = draw(&mut a, &ctx, size, vec![]);
+                assert!(!texts.is_empty());
+                for t in &texts {
+                    let seen = t.rect.intersect(t.clip);
+                    assert!(
+                        !seen.is_positive()
+                            || t.rect.right() <= size.x + 1.
+                            || t.clip.right() <= size.x,
+                        "{:?} reaches out of the window",
+                        t.text
+                    );
+                }
+                let body = find(&texts, &a.data.notes[0].body);
+                assert_eq!(
+                    body.is_some(),
+                    case == 2,
+                    "case {case}: the text of the memo"
+                );
+                if case == 0 {
+                    assert!(find(&texts, "펼쳐둘까요").is_some());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn typing_there_changes_the_memo_itself_and_is_saved() {
+    let mut a = app();
+    a.data.notes[0].body = "Quarterly draft".into();
+    a.select_dock_note(0);
+    let ctx = egui::Context::default();
+    let size = Vec2::new(390., 660.);
+    let _ = draw(&mut a, &ctx, size, vec![]);
+    let texts = draw(&mut a, &ctx, size, vec![]);
+    let at = find(&texts, "Quarterly draft").expect("the text is there");
+    let at = at.rect.min + Vec2::new(5., 6.);
+    for events in click(at) {
+        let _ = draw(&mut a, &ctx, size, events);
+    }
+    let _ = draw(&mut a, &ctx, size, vec![egui::Event::Text("수정".into())]);
+    assert!(a.data.notes[0].body.contains("수정"));
+    let snapshot = a.snapshot(&std::env::temp_dir());
+    let mut restored = app();
+    restored.restore(&snapshot);
+    assert_eq!(restored.data.notes[0].body, a.data.notes[0].body);
+    assert_eq!(
+        restored.project_dock.prefs.projects,
+        a.project_dock.prefs.projects
+    );
+    assert!(restored.studio.windows.is_empty());
+}
+
+#[test]
+fn a_row_opens_its_memo_and_its_check_completes_it() {
+    let mut a = app();
+    a.data.notes[0].clear_schedule();
+    let title = a.data.notes[0].title.clone();
+    let ctx = egui::Context::default();
+    let size = Vec2::new(390., 560.);
+    let _ = draw(&mut a, &ctx, size, vec![]);
+    let texts = draw(&mut a, &ctx, size, vec![]);
+    let at = find(&texts, &title).unwrap().rect.left_center();
+    for events in click(at + Vec2::new(8., 0.)) {
+        let _ = draw(&mut a, &ctx, size, events);
+    }
+    assert_eq!(a.project_dock.selected, Some(0));
+    assert!(!a.data.notes[0].done);
+    // The check is left of the title.
+    a.project_dock.selected = None;
+    for events in click(at - Vec2::new(16., 0.)) {
+        let _ = draw(&mut a, &ctx, size, events);
+    }
+    assert!(a.data.notes[0].done);
+    assert_eq!(a.project_dock.selected, None);
+}
+
+#[test]
+fn several_projects_can_be_ticked_before_it_unfolds() {
+    let mut a = app();
+    a.choose_dock_project(1, false);
+    let ctx = egui::Context::default();
+    let size = Vec2::new(390., 560.);
+    let tap = |a: &mut App, what: &str| {
+        let _ = draw(a, &ctx, size, vec![]);
+        let texts = draw(a, &ctx, size, vec![]);
+        let at = find(&texts, what).unwrap().rect.center();
+        for events in click(at) {
+            let _ = draw(a, &ctx, size, events);
+        }
+    };
+    // The button does nothing while there is no tick.
+    tap(&mut a, "펼치기");
+    assert!(a.project_dock.choosing);
+    let names = [a.data.projects[0].clone(), a.data.projects[1].clone()];
+    for name in &names {
+        tap(&mut a, name);
+        assert!(a.project_dock.choosing, "there may be more of them");
+    }
+    assert!(a.in_project_dock(0) && a.in_project_dock(1));
+    tap(&mut a, &names[0]);
+    assert!(!a.in_project_dock(0), "and one can be taken back");
+    tap(&mut a, "펼치기");
+    assert!(!a.project_dock.choosing);
+    let texts = draw(&mut a, &ctx, size, vec![]);
+    assert!(find(&texts, &a.data.notes[0].title).is_some());
+}
+
+#[test]
+fn a_new_memo_goes_into_the_project_and_away_again_if_left_blank() {
+    let mut a = app();
+    let before = a.data.notes.len();
+    a.new_dock_memo(ProjectBranch::Project(1));
+    let id = a.data.notes.len() - 1;
+    assert_eq!((id, a.project_dock.selected), (before, Some(before)));
+    assert_eq!(a.data.notes[id].project, Some(1));
+    assert_eq!(a.project_dock.write, Some(Field::Title));
+    assert!(a.studio.windows.is_empty(), "no window opens");
+    a.project_dock.prefs.open = true;
+    a.drop_blank_drafts();
+    assert!(!a.data.notes[id].purged, "it is still open");
+    a.project_dock.selected = None;
+    a.drop_blank_drafts();
+    assert!(a.data.notes[id].purged);
+    // With a title it stays.
+    a.new_dock_memo(ProjectBranch::Project(1));
+    let id = a.data.notes.len() - 1;
+    a.data.notes[id].title = "회의".into();
+    a.project_dock.selected = None;
+    a.drop_blank_drafts();
+    assert!(!a.data.notes[id].purged);
+    // Quitting closes a blank one as well.
+    a.new_dock_memo(ProjectBranch::Project(1));
+    let id = a.data.notes.len() - 1;
+    a.close_blank_drafts();
+    assert!(a.data.notes[id].purged && a.project_dock.selected.is_none());
+    // Not into a project that is hidden.
+    a.extra.hidden_projects.insert(1);
+    let count = a.data.notes.len();
+    a.new_dock_memo(ProjectBranch::Project(1));
+    assert_eq!(a.data.notes.len(), count);
+}
+
+#[test]
+fn the_first_line_becomes_the_title_unless_it_was_emptied_by_hand() {
+    let mut a = app();
+    a.new_dock_memo(ProjectBranch::Project(1));
+    let id = a.data.notes.len() - 1;
+    a.data.notes[id].body = "- 우유 사기".into();
+    a.select_dock_note(0);
+    assert_eq!(a.data.notes[id].title, "우유 사기");
+    assert_eq!(a.data.notes[id].body, "- 우유 사기", "the line stays");
+    // While it is written: with the second line, or in another window.
+    let ctx = egui::Context::default();
+    let size = Vec2::new(390., 560.);
+    a.data.notes[id].title.clear();
+    a.select_dock_note(id);
+    let _ = draw(&mut a, &ctx, size, vec![]);
+    assert_eq!(a.data.notes[id].title, "");
+    a.data.notes[id].body.push('\n');
+    let _ = draw(&mut a, &ctx, size, vec![]);
+    assert_eq!(a.data.notes[id].title, "우유 사기");
+    // Emptied by hand it stays empty.
+    a.data.notes[id].title.clear();
+    a.project_dock.title_cleared = true;
+    let _ = draw(&mut a, &ctx, size, vec![]);
+    a.select_dock_note(0);
+    assert_eq!(a.data.notes[id].title, "");
+    assert!(!a.project_dock.title_cleared, "only for that memo");
+}
+
+#[test]
+fn opening_it_brings_it_to_the_front_and_adding_to_it_does_not_unpin_it() {
+    let mut a = app();
+    a.project_dock.prefs.open = true;
+    a.project_dock.prefs.pinned = true;
+    a.put_in_project_dock(0, true);
+    assert!(a.in_project_dock(0) && a.project_dock.prefs.pinned);
+    assert!(!a.toast.is_empty(), "it is told where it went");
+    a.put_in_project_dock(0, false);
+    assert!(!a.in_project_dock(0) && !a.project_dock.focus);
+    a.open_project_dock();
+    assert!(!a.project_dock.prefs.pinned && a.project_dock.focus);
+}
+
+#[test]
+fn list_and_memo_share_the_window() {
+    for (size, beside) in [
+        (Vec2::new(320., 340.), false),
+        (Vec2::new(390., 550.), false),
+        (Vec2::new(600., 340.), true),
+        (Vec2::new(1400., 900.), true),
+    ] {
+        let full = Rect::from_min_size(Pos2::new(12., 46.), size);
+        for share in [0., 0.1, 0.5, 0.6, 0.9, 1.] {
+            let (list, border, memo) = panes(full, beside, share);
+            assert!(full.contains_rect(list) && full.contains_rect(memo));
+            assert!(!list.intersects(memo));
+            let (a, b, c) = if beside {
+                (list.width(), border.width(), memo.width())
+            } else {
+                (list.height(), border.height(), memo.height())
+            };
+            assert!(a >= 90. && c >= 190., "{size:?} {share}: {a} {c}");
+            let whole = if beside { size.x } else { size.y };
+            assert!((a + b + c - whole).abs() < 0.01);
+        }
+    }
+}
+
+#[test]
+fn an_open_memo_scrolls_its_row_into_sight() {
+    // Rows of 30 with 2 between them, 100 high, from the top.
+    assert_eq!(reveal(0, 0., 100.), None);
+    assert_eq!(reveal(2, 0., 100.), None);
+    assert_eq!(reveal(3, 0., 100.), Some(26.));
+    assert_eq!(reveal(1, 200., 100.), Some(32.));
+}
+
+#[test]
+fn days_are_written_short() {
+    let today = day(30);
+    let in_days = |n: u64| day_text(today + Days::new(n), today);
+    assert_eq!(in_days(0), "오늘");
+    assert_eq!(in_days(1), "내일");
+    assert_eq!(in_days(2), "1/1");
+    assert_eq!(in_days(400), "2028/2/3");
+    assert_eq!(day_text(day(29), today), "어제");
+    assert_eq!(day_text(day(4), today), "12/4");
+}

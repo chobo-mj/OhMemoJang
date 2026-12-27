@@ -311,6 +311,12 @@ pub fn apply(ctx: &egui::Context, palette: Palette, family: egui::FontFamily, bo
     v.code_bg_color = c.field;
     v.override_text_color = Some(c.ink);
     v.hyperlink_color = palette.blue;
+    // Late memos, things that went wrong.
+    v.error_fg_color = if dark {
+        Color32::from_rgb(243, 132, 118)
+    } else {
+        Color32::from_rgb(196, 55, 45)
+    };
     v.selection.bg_fill = c.accent_soft;
     v.selection.stroke = Stroke::new(1.0_f32, palette.accent);
     v.window_corner_radius = CornerRadius::same(10);

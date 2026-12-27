@@ -169,9 +169,9 @@ pub struct Dock {
     /// pane on the right. Kept as a fraction (not pixels) so the split stays
     /// proportional as the window is resized.
     split_frac: f32,
-    /// Frames until the calendar, standing at the last quit, stands on the
-    /// desktop again (0: nothing pending).
-    stand_on_start: u8,
+    /// It stood on the desktop at the last quit, and does so again as soon as
+    /// its window is there.
+    stand_on_start: bool,
 }
 
 impl Dock {
@@ -181,7 +181,7 @@ impl Dock {
     }
     /// Stay a window: a stand still waiting from the last run is dropped.
     pub fn stay_window(&mut self) {
-        self.stand_on_start = 0;
+        self.stand_on_start = false;
     }
 }
 
@@ -204,7 +204,7 @@ impl Default for Dock {
             focus_requested: false,
             horizontal: false,
             split_frac: 1. / 3.,
-            stand_on_start: 0,
+            stand_on_start: false,
         }
     }
 }
@@ -235,7 +235,7 @@ impl Dock {
         s.cal_horizontal = self.horizontal;
         s.cal_split = self.split_frac;
         s.cal_standing =
-            self.state == DockState::Window && (self.standing.is_some() || self.stand_on_start > 0);
+            self.state == DockState::Window && (self.standing.is_some() || self.stand_on_start);
     }
     /// The calendar comes back the way it was at the last quit.
     pub fn read_place(&mut self, s: &crate::storage::SettingsRec) {
@@ -268,12 +268,7 @@ impl Dock {
             }
             _ => DockState::Hidden,
         };
-        // A few frames after the window is up, as if its button was pressed.
-        self.stand_on_start = if s.cal_standing && self.state == DockState::Window {
-            10
-        } else {
-            0
-        };
+        self.stand_on_start = s.cal_standing && self.state == DockState::Window;
     }
     /// Minimize the calendar window into its color box.
     fn minimize_to_box(&mut self) {
@@ -323,15 +318,22 @@ impl App {
         }
     }
     fn calendar_window(&mut self, ctx: &egui::Context) {
-        let standing = self.cal.standing.is_some();
+        // From its first picture on, if it did so at the last quit: it never
+        // shows in front of the others, and does not take the keyboard.
+        let start = self.cal.standing.is_none() && self.cal.stand_on_start;
+        let standing = self.cal.standing.is_some() || start;
         let id = egui::ViewportId::from_hash_of("calendar");
-        let builder = egui::ViewportBuilder::default()
+        let mut builder = egui::ViewportBuilder::default()
             .with_title("OhMemoJang · 캘린더")
             // The taskbar shows the program's icon, not eframe's.
             .with_icon(crate::app_icon::window())
             .with_inner_size([860., 720.])
             .with_min_inner_size([480., 420.])
             .with_decorations(false);
+        if start {
+            // Only looked at when the window is made.
+            builder = builder.with_active(false);
+        }
         if let Some((at, size)) = self.cal.open_at.take() {
             // On a monitor that is there, whichever it was on.
             let at = crate::native_window::seen_at(at, size * ctx.zoom_factor(), false);
@@ -408,19 +410,12 @@ impl App {
             // Completing one day of a longer schedule is asked about here,
             // where it was ticked.
             self.scope_dialog(ctx);
-            if self.cal.stand_on_start > 0 && !standing {
-                self.cal.stand_on_start -= 1;
-                if self.cal.stand_on_start == 0 {
-                    pressed.stand = true;
-                } else {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
-                }
-            }
-            if pressed.stand && !standing {
+            if start || (pressed.stand && !standing) {
                 // It keeps its place; only its level changes.
                 if let Some(hwnd) = crate::win_style::hwnd(ctx) {
-                    crate::win_style::stand_on_desktop(hwnd);
+                    crate::win_style::stand_on_desktop(hwnd, false);
                     self.cal.standing = Some(Standing { hwnd });
+                    self.cal.stand_on_start = false;
                     ctx.request_repaint();
                 }
             }
@@ -511,12 +506,12 @@ impl App {
     /// next start.
     pub fn release_standing(&mut self) {
         if self.cal.standing.take().is_some() && self.cal.state == DockState::Window {
-            self.cal.stand_on_start = 10;
+            self.cal.stand_on_start = true;
         }
     }
     /// The standing calendar becomes an ordinary window again.
     pub(crate) fn restore_standing(&mut self) {
-        self.cal.stand_on_start = 0;
+        self.cal.stand_on_start = false;
         if let Some(s) = self.cal.standing.take() {
             crate::win_style::leave_desktop(s.hwnd);
         }

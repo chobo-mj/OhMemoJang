@@ -717,7 +717,9 @@ impl TextEdit<'_> {
                     .align_size_within_rect(galley.size(), rect)
                     .intersect(rect)
                     .min;
-                painter.galley(galley_pos, galley, hint_text_color);
+                // OhMemoJang: faint even where all text has a color of its own
+                // (`override_text_color`), or it reads as if it was typed.
+                painter.galley_with_override_text_color(galley_pos, galley, hint_text_color);
             }
 
             let has_focus = ui.memory(|mem| mem.has_focus(id));

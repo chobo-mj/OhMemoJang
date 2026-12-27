@@ -123,6 +123,18 @@ pub(crate) struct Quiet {
 pub(crate) fn may_rest(q: Quiet) -> bool {
     !q.busy && !q.pointer_near && !q.changed && (0. ..REST_MAX).contains(&q.since_drawn)
 }
+/// The pointer is over the window `ctx` draws, or not far from it.
+fn pointer_near(ctx: &egui::Context) -> bool {
+    let rect = ctx.input(|v| v.viewport().outer_rect);
+    match (crate::system::cursor_pos(), rect) {
+        (Some((x, y)), Some(rect)) => {
+            let p = Pos2::new(x as f32, y as f32) / ctx.pixels_per_point().max(0.5);
+            rect.expand(REST_NEAR).contains(p)
+        }
+        // Not known: never rest.
+        _ => true,
+    }
+}
 /// An area floats over the window (egui's own background layer, there in
 /// every frame, aside).
 fn floating_area_shown(ctx: &egui::Context) -> bool {
@@ -1216,6 +1228,16 @@ impl App {
             .map(|(date, _)| date)
     }
     pub fn new_sticker(&mut self) -> usize {
+        let i = self.blank_note();
+        // The caret starts in the body, so a quick memo can be typed at once.
+        self.data.notes[i].document.requested_selection = Some(0..0);
+        let mut w = Window::new(Mode::Sticker);
+        w.sticker_size = self.desktop.sticker_size;
+        self.studio.windows.insert(i, w);
+        i
+    }
+    /// An empty memo that looks as chosen in the settings; no window shows it.
+    pub(crate) fn blank_note(&mut self) -> usize {
         let i = self.data.notes.len();
         let mut n = Note::new("", None, i);
         n.body.clear();
@@ -1225,12 +1247,7 @@ impl App {
         n.document.opacity = self.desktop.opacity / 100.;
         n.document.image_scale = [0.25, 0.5, 0.75, 1., 1.][self.desktop.image_scale];
         n.document.image_fit = self.desktop.image_scale == 4;
-        // The caret starts in the body, so a quick memo can be typed at once.
-        n.document.requested_selection = Some(0..0);
         self.data.notes.push(n);
-        let mut w = Window::new(Mode::Sticker);
-        w.sticker_size = self.desktop.sticker_size;
-        self.studio.windows.insert(i, w);
         i
     }
     /// Whether memo `i` holds nothing: no title, no text, no picture or
@@ -1267,6 +1284,7 @@ impl App {
     pub fn close_blank_drafts(&mut self) {
         for i in self.drafts.clone() {
             if i < self.data.notes.len() && self.is_blank(i) {
+                self.project_dock.let_go(i);
                 if let Some(w) = self.studio.windows.get_mut(&i) {
                     w.open = false;
                 }
@@ -1274,16 +1292,16 @@ impl App {
         }
         self.drop_blank_drafts();
     }
-    /// A memo made from a calendar day or '+ 새 일정' ([`Self::drafts`])
-    /// whose window was closed while still blank is erased for good (it
-    /// never reaches the trash).
+    /// A memo made from a calendar day, '+ 새 일정' or a project's + in the
+    /// notebook ([`Self::drafts`]) that was closed while still blank is
+    /// erased for good (it never reaches the trash).
     pub fn drop_blank_drafts(&mut self) {
         let drafts = std::mem::take(&mut self.drafts);
         for i in drafts {
             if i >= self.data.notes.len() {
                 continue;
             }
-            if self.studio.windows.get(&i).is_some_and(|w| w.open) {
+            if self.studio.windows.get(&i).is_some_and(|w| w.open) || self.project_dock.holds(i) {
                 self.drafts.push(i);
             } else if self.is_blank(i) && !self.data.notes[i].purged {
                 self.studio.windows.remove(&i);
@@ -1292,7 +1310,7 @@ impl App {
                 // 내 작업실, …) are told to look again; else the erased memo
                 // would linger there as '삭제된 메모'.
                 crate::lists::CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                self.toast = "내용 없이 닫은 일정 메모를 지웠어요".into();
+                self.toast = "내용 없이 닫은 새 메모를 지웠어요".into();
             }
         }
     }
@@ -1818,7 +1836,7 @@ impl App {
                             // first turns the press into a window drag instead.
                             if r.clicked() {
                                 if locked {
-                                    self.ask_unlock(i, true);
+                                    self.ask_unlock(i, crate::desktop::Unlocked::Sticker);
                                 } else {
                                     w.sticker();
                                 }
@@ -2221,6 +2239,29 @@ impl App {
             since_drawn: now - drawn_at,
         }
     }
+    /// Whether a window that is no memo's keeps its last picture this frame
+    /// (see [`may_rest`]): then there is nothing to build. `drawn` tells when
+    /// it was last built, and `lists::CHANGES` then.
+    pub(crate) fn window_rests(
+        &self,
+        ctx: &egui::Context,
+        drawn: Option<(f64, u64)>,
+        changes: u64,
+        now: f64,
+    ) -> bool {
+        let (drawn_at, drawn_changes) = drawn.unwrap_or((f64::NEG_INFINITY, 0));
+        let rests = may_rest(Quiet {
+            busy: self.window_busy(ctx) || ctx.input(|v| v.viewport().focused == Some(true)),
+            pointer_near: pointer_near(ctx),
+            changed: changes != drawn_changes,
+            since_drawn: now - drawn_at,
+        });
+        if rests {
+            let rest = egui::Id::new("eframe_rest").with(ctx.viewport_id());
+            ctx.data_mut(|d| d.insert_temp(rest, true));
+        }
+        rests
+    }
     /// The facts [`may_rest`] decides on, for memo window `i` this frame.
     fn quiet(
         &self,
@@ -2247,20 +2288,9 @@ impl App {
             || !w.native.idle()
             || doc.requested_selection.is_some()
             || doc.requested_tab.is_some();
-        let pointer_near = match (
-            crate::system::cursor_pos(),
-            ctx.input(|v| v.viewport().outer_rect),
-        ) {
-            (Some((x, y)), Some(rect)) => {
-                let p = Pos2::new(x as f32, y as f32) / ctx.pixels_per_point().max(0.5);
-                rect.expand(REST_NEAR).contains(p)
-            }
-            // Not known: never rest.
-            _ => true,
-        };
         Quiet {
             busy,
-            pointer_near,
+            pointer_near: pointer_near(ctx),
             changed: changes != w.drawn_changes,
             since_drawn: now - w.drawn_at,
         }
@@ -2534,7 +2564,8 @@ fn paint_sticker_edge(ctx: &egui::Context, paper: Color32, radius: u8) {
     }
 }
 
-fn paper_style(ui: &mut egui::Ui, paper: Color32) {
+/// The look of what lies on a memo's paper, which is light in every theme.
+pub(crate) fn paper_style(ui: &mut egui::Ui, paper: Color32) {
     let v = ui.visuals_mut();
     v.dark_mode = false;
     v.override_text_color = Some(INK);

@@ -398,6 +398,7 @@ pub struct SettingsRec {
     pub cal_split: f32,
     /// The calendar stood on the desktop at quit.
     pub cal_standing: bool,
+    pub project_dock: crate::project_dock::Preferences,
 }
 
 impl Default for SettingsRec {
@@ -461,6 +462,7 @@ impl Default for SettingsRec {
             cal_horizontal: false,
             cal_split: 0.,
             cal_standing: false,
+            project_dock: Default::default(),
         };
         s.read_desktop(&d);
         s
@@ -1237,6 +1239,7 @@ impl App {
         settings.cal_box_size = self.cal.box_size;
         settings.autostart_v21 = true;
         self.cal.write_place(&mut settings);
+        settings.project_dock = self.project_dock.prefs.clone();
         Saved {
             version: 2,
             notes: vec![],
@@ -1558,6 +1561,7 @@ impl App {
         }
         self.restore_standing();
         self.cal.read_place(st);
+        self.project_dock.restore(st.project_dock.clone());
         self.reset_memo_windows();
         // Memo windows left open (stickers on the desktop) come back.
         for r in &s.session {
@@ -2056,27 +2060,32 @@ pub fn copy_images(from: &Path, to: &Path, how: &Copying) -> std::io::Result<()>
     Ok(())
 }
 
-/// Set by any user input (keys, clicks, wheel, drops) in any window; the
-/// next autosave then looks for changes.
+/// Set by any user input that may change something (keys, clicks, drops) in
+/// any window; the next autosave then looks for changes.
 pub static INPUT: AtomicBool = AtomicBool::new(true);
+
+/// Whether what the user did can have changed something. Moving the pointer
+/// and the wheel cannot: every list made again for each notch of the wheel
+/// is what made scrolling through thousands of memos heavy.
+fn may_change(event: &egui::Event) -> bool {
+    match event {
+        egui::Event::PointerMoved(_)
+        | egui::Event::MouseMoved(_)
+        | egui::Event::PointerGone
+        | egui::Event::WindowFocused(_) => false,
+        // With Ctrl it changes the size of a memo's text.
+        egui::Event::MouseWheel { modifiers, .. } => !modifiers.is_none(),
+        _ => true,
+    }
+}
 
 /// Watch user input in every window for `INPUT` and `lists::CHANGES`.
 pub fn watch_input(ctx: &egui::Context) {
     ctx.on_begin_pass(
         "autosave-input",
         std::sync::Arc::new(|ctx| {
-            let input = ctx.input(|i| {
-                !i.raw.dropped_files.is_empty()
-                    || i.events.iter().any(|e| {
-                        !matches!(
-                            e,
-                            egui::Event::PointerMoved(_)
-                                | egui::Event::MouseMoved(_)
-                                | egui::Event::PointerGone
-                                | egui::Event::WindowFocused(_)
-                        )
-                    })
-            });
+            let input =
+                ctx.input(|i| !i.raw.dropped_files.is_empty() || i.events.iter().any(may_change));
             if input {
                 INPUT.store(true, Ordering::Relaxed);
                 FRAME_INPUT.store(true, Ordering::Relaxed);
@@ -3323,6 +3332,19 @@ mod tests {
         assert!(w.open);
         assert_eq!(w.place, Some(egui::pos2(640., 220.)));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_input_that_can_change_something_counts() {
+        let wheel = |modifiers| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0., 1.),
+            modifiers,
+        };
+        assert!(!may_change(&wheel(egui::Modifiers::NONE)));
+        assert!(may_change(&wheel(egui::Modifiers::CTRL)), "text size");
+        assert!(!may_change(&egui::Event::PointerMoved(egui::Pos2::ZERO)));
+        assert!(may_change(&egui::Event::Text("가".into())));
     }
 
     #[test]

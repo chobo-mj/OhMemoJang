@@ -12,8 +12,7 @@ pub(crate) use batch::OrderScope;
 use batch::{Action as BatchAction, DropTarget, Edit};
 #[path = "catalog_projects.rs"]
 mod projects;
-use projects::ProjectBranch;
-pub(crate) use projects::ProjectFolder;
+pub(crate) use projects::{project_check_progress, ProjectBranch, ProjectFolder, TreeRow};
 #[cfg(feature = "catalog-revamp")]
 #[path = "catalog_activity.rs"]
 mod activity;

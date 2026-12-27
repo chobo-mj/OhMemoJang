@@ -1016,6 +1016,7 @@ impl App {
             // The development views' data of the source follows it.
             #[cfg(feature = "catalog-revamp")]
             self.catalog_project_merged(source, target);
+            self.project_dock.merged(source, target);
             let filter = (!self.extra.hidden_projects.contains(&target)).then_some(target);
             if self.project_filter == Some(source) {
                 self.project_filter = filter;

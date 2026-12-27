@@ -7,8 +7,11 @@ pub(crate) struct ProjectFolder {
     pub title: String,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(super) enum ProjectBranch {
+/// Saved with the project notebook: which branches are unfolded there.
+#[derive(
+    Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize,
+)]
+pub(crate) enum ProjectBranch {
     Project(usize),
     Folder(usize),
     Unfiled,
@@ -59,10 +62,10 @@ pub(super) fn project_count_text(
     Some(text)
 }
 
-#[cfg(any(not(feature = "catalog-revamp"), test))]
-#[cfg_attr(feature = "catalog-revamp", allow(dead_code))]
-#[derive(Clone, Copy)]
-enum TreeRow {
+/// A row of a tree of projects, with its depth.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum TreeRow {
+    /// For a project also how many of its memos are done, and all of them.
     Branch(ProjectBranch, usize, (usize, usize)),
     Memo(usize, usize),
 }
@@ -126,6 +129,26 @@ impl App {
         self.revamp_stamp_membership([id]);
     }
 
+    /// A new, empty memo in a project or a folder of it, shown nowhere yet.
+    /// It goes again if nothing is written in it.
+    pub(crate) fn new_memo_in(&mut self, branch: ProjectBranch) -> Option<usize> {
+        let place = self
+            .project_branch_location(branch)
+            .filter(|place| self.valid_project_location(*place))?;
+        let id = self.blank_note();
+        self.place_project_note(id, place);
+        #[cfg(feature = "catalog-revamp")]
+        if self.catalog.styles.views[PROJECT_TAB].project_color_new_memos {
+            use style::ProjectColors as _;
+            let color = place.project.and_then(|p| self.catalog.project_color(p));
+            if let Some(color) = color {
+                self.data.notes[id].color = style::rgb(color);
+            }
+        }
+        self.drafts.push(id);
+        Some(id)
+    }
+
     /// The project of this name, or a new one. Hidden and deleted projects do
     /// not count: a memo filed there could not be found again.
     pub(crate) fn project_named(&mut self, name: &str) -> Option<usize> {
@@ -174,6 +197,24 @@ impl App {
 
     #[cfg(any(not(feature = "catalog-revamp"), test))]
     fn project_tree_rows(&self) -> Vec<TreeRow> {
+        let done = self.catalog.project_show_completed;
+        self.project_rows_for(
+            |branch| self.catalog.project_expanded.contains(&branch),
+            |_| true,
+            |n| done || !n.done,
+            |id| id,
+        )
+    }
+
+    /// The tree of the projects that `include` takes, down to where it is
+    /// `expanded`: the memos that `show` takes, by `rank`, then the folders.
+    pub(crate) fn project_rows_for<K: Ord>(
+        &self,
+        expanded: impl Fn(ProjectBranch) -> bool,
+        include: impl Fn(Option<usize>) -> bool,
+        show: impl Fn(&Note) -> bool,
+        rank: impl Fn(usize) -> K,
+    ) -> Vec<TreeRow> {
         let mut memos = HashMap::<ProjectBranch, Vec<usize>>::new();
         let mut children = HashMap::<ProjectBranch, Vec<ProjectBranch>>::new();
         let mut counts = HashMap::<ProjectBranch, (usize, usize)>::new();
@@ -195,7 +236,7 @@ impl App {
             .notes
             .iter()
             .enumerate()
-            .filter(|(id, n)| self.visible(*id) && !n.purged)
+            .filter(|(id, n)| include(n.project) && self.visible(*id) && !n.purged)
         {
             let location = self.project_note_location(id);
             let root = location
@@ -204,7 +245,7 @@ impl App {
             let count = counts.entry(root).or_default();
             count.0 += usize::from(note.done);
             count.1 += 1;
-            if !note.done || self.catalog.project_show_completed {
+            if show(note) {
                 memos
                     .entry(location.folder.map_or(root, ProjectBranch::Folder))
                     .or_default()
@@ -212,9 +253,9 @@ impl App {
             }
         }
         let roots = (0..self.data.projects.len())
-            .filter(|&id| self.catalog_valid_project(Some(id)))
+            .filter(|&id| self.catalog_valid_project(Some(id)) && include(Some(id)))
             .map(ProjectBranch::Project)
-            .chain([ProjectBranch::Unfiled]);
+            .chain(include(None).then_some(ProjectBranch::Unfiled));
         let mut stack: Vec<_> = roots.map(|branch| (branch, 0)).collect();
         stack.reverse();
         let mut rows = Vec::new();
@@ -224,8 +265,9 @@ impl App {
                 depth,
                 counts.get(&branch).copied().unwrap_or_default(),
             ));
-            if self.catalog.project_expanded.contains(&branch) {
-                if let Some(ids) = memos.get(&branch) {
+            if expanded(branch) {
+                if let Some(ids) = memos.get_mut(&branch) {
+                    ids.sort_by_cached_key(|&id| rank(id));
                     rows.extend(ids.iter().map(|&id| TreeRow::Memo(id, depth + 1)));
                 }
                 if let Some(folders) = children.get(&branch) {
@@ -955,7 +997,8 @@ impl App {
     }
 }
 
-fn project_check_progress(note: &Note) -> Option<(usize, usize)> {
+/// How many of the boxes in a memo's text are ticked, and all of them.
+pub(crate) fn project_check_progress(note: &Note) -> Option<(usize, usize)> {
     if note.locked {
         return None;
     }

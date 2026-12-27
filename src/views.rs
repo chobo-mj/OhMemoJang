@@ -1429,7 +1429,7 @@ impl App {
             Some((drag.note, drag.shift, hit, pointer))
         });
         let list = || {
-            let note = self.drag.as_ref()?.list_preview()?;
+            let note = self.drag.as_ref()?.carried()?;
             let (x, y) = crate::system::cursor_pos()?;
             let pointer = egui::pos2(x as f32, y as f32);
             Some((

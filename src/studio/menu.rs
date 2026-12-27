@@ -424,7 +424,7 @@ impl App {
         let folded = !matches!(w.mode, Mode::Sticker | Mode::Editor);
         if locked {
             if ui.button("🔓  잠금 해제").clicked() {
-                self.ask_unlock(i, true);
+                self.ask_unlock(i, crate::desktop::Unlocked::Sticker);
                 done = true;
             }
         } else {
