@@ -7,6 +7,8 @@ use eframe::egui::{
 };
 use std::{hash::Hash, ops::Range, path::Path};
 
+mod links;
+
 /// Fonts offered throughout the app (the toolbar's font picker, the
 /// settings page's font pills), each mapped from a file under
 /// `C:/Windows/Fonts` by `main.rs`'s font loader. `index` selects a face
@@ -672,7 +674,6 @@ pub struct Document {
     tab_scroll: usize,
     ime: bool,
     zoom_until: f64,
-    aliases: Vec<(String, String)>,
     first_tab_changed: bool,
     selected_picture: Option<u32>,
     /// Where a right click on the picture asked for its toolbar.
@@ -714,7 +715,6 @@ impl Default for Document {
             tab_scroll: 0,
             ime: false,
             zoom_until: 0.,
-            aliases: vec![],
             first_tab_changed: false,
             selected_picture: None,
             picture_tool_at: None,
@@ -2010,7 +2010,6 @@ fn content_impl(
             paint_found(ui, doc, &output, marks);
             paint_pictures(ui, doc, id, &output, &pictures);
             paint_tables(ui, doc, id, &output, &tables, &font, &bold_font);
-            show_links(ui, doc, id);
             show_blocks(ui, doc, id);
             output
         })
@@ -2137,8 +2136,14 @@ fn content_impl(
             );
         }
     }
+    links::open_under_mouse(
+        ui,
+        &output.response,
+        &output.galley,
+        output.galley_pos,
+        true,
+    );
     // A right click on a web address in the text: the menu offers the link.
-    let menu_link = id.with("menu_link");
     if output.response.secondary_clicked() {
         let link = output.response.interact_pointer_pos().and_then(|p| {
             let at = output
@@ -2148,24 +2153,12 @@ fn content_impl(
                 .index;
             url_at(&doc.tabs[doc.active].body, at)
         });
-        ui.data_mut(|d| d.insert_temp(menu_link, link));
+        links::offer(ui, output.response.id, link);
     }
     let response = output.response;
     crate::float::context_menu(&response, 220., |ui| {
-        if let Some(url) = ui
-            .data(|d| d.get_temp::<Option<String>>(menu_link))
-            .flatten()
-        {
-            if ui.button("링크 열기").clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(url.clone()));
-                ui.close_menu();
-            }
-            if ui.button("링크 주소 복사").clicked() {
-                ui.ctx().copy_text(url);
-                doc.status = "링크 주소를 복사했어요".into();
-                ui.close_menu();
-            }
-            ui.separator();
+        if links::menu(ui, response.id) {
+            doc.status = "링크 주소를 복사했어요".into();
         }
         for (label, keys, event) in [
             ("잘라내기", "Ctrl+X", egui::Event::Cut),
@@ -2662,35 +2655,13 @@ pub fn view(ui: &mut egui::Ui, legacy: &str, doc: &Document, id: impl Hash) {
         ui.visuals().text_color(),
     );
     job.wrap.max_width = ui.available_width();
-    let label = ui.add(egui::Label::new(job).selectable(true));
+    let label = links::label(ui, job);
     crate::float::context_menu(&label, 160., |ui| {
+        links::menu(ui, label.id);
         if ui.button("본문 복사").clicked() {
             ui.ctx().copy_text(body.to_owned());
         }
     });
-    let links = urls(body);
-    if !links.is_empty() {
-        ui.horizontal_wrapped(|ui| {
-            for url in links {
-                let name = doc
-                    .aliases
-                    .iter()
-                    .find(|(address, _)| address == &url)
-                    .map(|(_, name)| name.as_str())
-                    .unwrap_or(&url);
-                let r = ui
-                    .link(short(name, 36))
-                    .on_hover_text(format!("{url}\nCtrl+클릭: 주소 복사"));
-                if r.clicked() {
-                    if ui.input(|i| i.modifiers.ctrl) {
-                        ui.ctx().copy_text(url);
-                    } else {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-                    }
-                }
-            }
-        });
-    }
     for (bi, block) in tab.blocks.iter().enumerate() {
         ui.add_space(6.);
         match block {
@@ -2733,7 +2704,7 @@ pub fn view(ui: &mut egui::Ui, legacy: &str, doc: &Document, id: impl Hash) {
                                                     ui.visuals().text_color(),
                                                 );
                                                 job.wrap.max_width = width;
-                                                ui.add(egui::Label::new(job).selectable(true));
+                                                links::label(ui, job);
                                             });
                                     }
                                     ui.end_row();
@@ -3649,51 +3620,6 @@ fn tabs(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
             doc.rename = None;
         }
     }
-}
-fn show_links(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
-    let urls = urls(&doc.tabs[doc.active].body);
-    if urls.is_empty() {
-        return;
-    }
-    ui.horizontal_wrapped(|ui| {
-        for url in urls {
-            let pos = doc
-                .aliases
-                .iter()
-                .position(|(u, _)| u == &url)
-                .unwrap_or_else(|| {
-                    doc.aliases.push((url.clone(), url.clone()));
-                    doc.aliases.len() - 1
-                });
-            let r = ui
-                .link(short(&doc.aliases[pos].1, 32))
-                .on_hover_text(format!("{url}\nCtrl+클릭: 주소 복사 · 우클릭: 이름 변경"));
-            if r.clicked() {
-                if ui.input(|i| i.modifiers.ctrl) {
-                    ui.ctx().copy_text(url.clone());
-                    doc.status = "링크 주소를 복사했어요".into();
-                } else {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(url.clone()));
-                }
-            }
-            crate::float::context_menu(&r, 200., |ui| {
-                ui.label("하이퍼링크 이름");
-                ui.add(
-                    egui::TextEdit::singleline(&mut doc.aliases[pos].1)
-                        .id(id.with(("alias", pos)))
-                        .desired_width(170.),
-                );
-                if ui.button("링크 열기").clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(url.clone()));
-                    ui.close_menu();
-                }
-                if ui.button("주소 복사").clicked() {
-                    ui.ctx().copy_text(url.clone());
-                    ui.close_menu();
-                }
-            });
-        }
-    });
 }
 /// Marks what the find bar found: every match, and the current one stronger.
 fn paint_found(
@@ -9078,6 +9004,9 @@ mod layout_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod resize_bench;
 
 /// Ctrl+V with an image on the clipboard, with two sticker windows open.
 #[cfg(test)]
