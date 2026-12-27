@@ -261,14 +261,16 @@ impl App {
             w.sticker();
         }
     }
-    pub fn toggle_sticker(&mut self, i: usize) {
+    /// Shows memo `i` as a sticker, for the day of the row it was asked for
+    /// in, or puts it away.
+    pub fn toggle_sticker(&mut self, i: usize, day: Option<NaiveDate>) {
         if let Some(w) = self.studio.windows.get_mut(&i) {
             if w.open {
                 w.open = false;
                 return;
             }
         }
-        self.open_sticker(i, self.data.notes[i].date);
+        self.open_sticker(i, day);
     }
     pub fn inline_note(&mut self, ui: &mut egui::Ui, i: usize) {
         self.studio.edge.main_hovered |= ui.rect_contains_pointer(ui.available_rect_before_wrap());
@@ -750,6 +752,7 @@ impl App {
                             }
                         }
                         if let Some(p) = pick {
+                            self.settings = false;
                             self.project_filter = p;
                             self.page = 0;
                             self.desktop.project_popup = false;

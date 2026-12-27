@@ -607,7 +607,7 @@ impl NavPrefs {
             2 => ids.sort_by_cached_key(|&id| (notes[id].title.to_lowercase(), id)),
             3 => ids.sort_by_key(|&id| {
                 let n = &notes[id];
-                (n.date.unwrap_or(NaiveDate::MAX), n.time, id)
+                (n.date.unwrap_or(NaiveDate::MAX), n.when(), id)
             }),
             _ => ids.sort_by(|&a, &b| notes[b].created.cmp(&notes[a].created).then(a.cmp(&b))),
         }

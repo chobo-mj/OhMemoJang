@@ -57,6 +57,10 @@ pub struct Saved {
     pub deleted_wiki_tabs: Vec<usize>,
     /// Version of the usage guide the memos in the guide tab were written for.
     pub guide_version: u32,
+    /// The wiki tab with the guide, whatever it is called.
+    pub guide_tab: Option<usize>,
+    /// Colors given to wiki tabs.
+    pub wiki_tab_colors: BTreeMap<usize, [u8; 4]>,
     /// Where the first-run tutorial stands (0: not running).
     pub tutorial: u32,
     pub tutorial_notes: Vec<usize>,
@@ -140,6 +144,9 @@ pub struct NoteRec {
     pub occurrence_completed: BTreeMap<NaiveDate, NaiveDateTime>,
     pub occurrence_comments: BTreeMap<NaiveDate, Vec<String>>,
     pub time: Option<chrono::NaiveTime>,
+    /// No time was chosen (since 2.8; older memos all have one).
+    #[serde(skip_serializing_if = "is_false")]
+    pub untimed: bool,
     pub done: bool,
     pub completed: Option<NaiveDateTime>,
     pub starred: bool,
@@ -153,6 +160,8 @@ pub struct NoteRec {
     pub wiki_tab: Option<usize>,
     pub wiki_comments: Vec<String>,
     pub journal_comments: Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub comment_docs: BTreeMap<String, DocRec>,
     pub color: [u8; 4],
     pub topmost: bool,
     pub close_locked: bool,
@@ -383,6 +392,10 @@ pub struct SettingsRec {
     /// The same in pixels of the whole desktop; the window's size in points.
     pub cal_px: Option<[f32; 4]>,
     pub cal_box_px: Option<[f32; 2]>,
+    /// The calendar window shows the day's memos beside the grid, and how
+    /// much of its width they take (0: as usual).
+    pub cal_horizontal: bool,
+    pub cal_split: f32,
     /// The calendar stood on the desktop at quit.
     pub cal_standing: bool,
 }
@@ -445,6 +458,8 @@ impl Default for SettingsRec {
             cal_box_at: None,
             cal_px: None,
             cal_box_px: None,
+            cal_horizontal: false,
+            cal_split: 0.,
             cal_standing: false,
         };
         s.read_desktop(&d);
@@ -533,9 +548,9 @@ impl SettingsRec {
         d.font_size = self.font_size.clamp(8., 32.);
         d.note_font_size = self.note_font_size.clamp(8., 48.);
         d.letter_spacing = self.letter_spacing;
-        d.row_spacing = self.row_spacing;
+        d.row_spacing = self.row_spacing.min(2);
         d.opacity = self.opacity.clamp(20., 100.);
-        d.image_scale = self.image_scale;
+        d.image_scale = self.image_scale.min(4);
         d.autostart = self.autostart;
         d.taskbar = self.taskbar;
         d.retention = self.retention.min(4);
@@ -559,6 +574,9 @@ impl SettingsRec {
     }
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
 fn is_zero(v: &u8) -> bool {
     *v == 0
 }
@@ -1022,6 +1040,7 @@ fn note_rec(n: &Note) -> NoteRec {
         occurrence_completed: n.occurrence_completed.clone(),
         occurrence_comments: n.occurrence_comments.clone(),
         time: Some(n.time),
+        untimed: n.untimed,
         done: n.done,
         deadline: n.deadline,
         completed: n.completed,
@@ -1036,6 +1055,11 @@ fn note_rec(n: &Note) -> NoteRec {
         wiki_tab: n.wiki_tab,
         wiki_comments: n.wiki_comments.clone(),
         journal_comments: n.journal_comments.clone(),
+        comment_docs: n
+            .comment_docs
+            .iter()
+            .map(|(when, d)| (when.clone(), doc_rec(d)))
+            .collect(),
         color: color(n.color),
         topmost: n.topmost,
         close_locked: n.close_locked,
@@ -1079,6 +1103,7 @@ fn note_from(r: &NoteRec, i: usize) -> Note {
     if let Some(t) = r.time {
         n.time = t;
     }
+    n.untimed = r.untimed;
     n.done = r.done;
     n.deadline = r.deadline;
     n.completed = r.completed;
@@ -1095,6 +1120,11 @@ fn note_from(r: &NoteRec, i: usize) -> Note {
     n.wiki_tab = r.wiki_tab;
     n.wiki_comments = r.wiki_comments.clone();
     n.journal_comments = r.journal_comments.clone();
+    n.comment_docs = r
+        .comment_docs
+        .iter()
+        .map(|(when, d)| (when.clone(), doc_from(d)))
+        .collect();
     if r.color[3] > 0 {
         n.color = to_color(r.color);
     }
@@ -1134,11 +1164,9 @@ impl App {
     fn new_pictures(&mut self) -> (Vec<writer::NewPicture>, Vec<usize>) {
         let (mut pictures, mut named) = (Vec::<writer::NewPicture>::new(), vec![]);
         for (i, n) in self.data.notes.untracked_mut().iter_mut().enumerate() {
-            let d = &mut n.document;
-            for b in d
-                .tabs
-                .iter_mut()
-                .chain(d.trash.iter_mut())
+            for b in n
+                .documents_mut()
+                .flat_map(|d| d.tabs.iter_mut().chain(&mut d.trash))
                 .flat_map(|t| &mut t.blocks)
             {
                 let Block::Picture(p) = b else { continue };
@@ -1166,11 +1194,9 @@ impl App {
             return;
         }
         for n in self.data.notes.untracked_mut() {
-            let d = &mut n.document;
-            for b in d
-                .tabs
-                .iter_mut()
-                .chain(d.trash.iter_mut())
+            for b in n
+                .documents_mut()
+                .flat_map(|d| d.tabs.iter_mut().chain(&mut d.trash))
                 .flat_map(|t| &mut t.blocks)
             {
                 if let Block::Picture(p) = b {
@@ -1238,6 +1264,13 @@ impl App {
             deleted_projects: sorted(self.extra.deleted_projects.iter().copied()),
             deleted_wiki_tabs: sorted(self.extra.deleted_wiki_tabs.iter().copied()),
             guide_version: self.extra.guide_version,
+            guide_tab: self.extra.guide_tab,
+            wiki_tab_colors: self
+                .extra
+                .wiki_tab_colors
+                .iter()
+                .map(|(t, c)| (*t, color(*c)))
+                .collect(),
             tutorial: self.extra.tutorial,
             tutorial_notes: self.extra.tutorial_notes.clone(),
             my_holidays: self.extra.my_holidays.clone(),
@@ -1330,6 +1363,25 @@ impl App {
         self.desktop.schedule = None;
         self.desktop.reminder_target = None;
         self.desktop.lock_target = None;
+        self.undo = None;
+        self.picked.clear();
+        self.link_source = None;
+        self.project_filter = None;
+        self.board_project_filter = None;
+        self.project_rename = None;
+        self.search_from = None;
+        self.extra.search_mode = false;
+        self.extra.clear_search_conditions();
+        self.extra.delete_project = None;
+        self.extra.delete_wiki_tab = None;
+        self.extra.wiki_rename = None;
+        self.extra.wiki_folder_delete = None;
+        self.extra.tree_selected = None;
+        self.extra.missing_image = None;
+        self.extra.drafts.clear();
+        self.extra.draft_documents.clear();
+        self.extra.journal_open.clear();
+        self.catalog.project = None;
     }
     /// Replace the workspace with saved data.
     pub fn restore(&mut self, s: &Saved) {
@@ -1400,6 +1452,23 @@ impl App {
         self.extra.deleted_projects = s.deleted_projects.iter().copied().collect();
         self.extra.deleted_wiki_tabs = s.deleted_wiki_tabs.iter().copied().collect();
         self.extra.guide_version = s.guide_version;
+        // Before 2.8 it was found by its name.
+        let named = || {
+            self.extra
+                .wiki_tabs
+                .iter()
+                .position(|t| t == crate::guide::TAB)
+        };
+        let tabs = self.extra.wiki_tabs.len();
+        self.extra.guide_tab = s
+            .guide_tab
+            .or_else(|| (s.guide_version > 0).then(named).flatten())
+            .filter(|t| *t < tabs);
+        self.extra.wiki_tab_colors = s
+            .wiki_tab_colors
+            .iter()
+            .map(|(t, c)| (*t, to_color(*c)))
+            .collect();
         self.extra.tutorial = s.tutorial;
         self.extra.tutorial_notes = s.tutorial_notes.clone();
         self.extra.my_holidays = s.my_holidays.clone();
@@ -2019,7 +2088,8 @@ fn saved_pictures(saved: &Saved) -> impl Iterator<Item = String> + '_ {
     saved
         .notes
         .iter()
-        .flat_map(|n| n.document.tabs.iter().chain(n.document.trash.iter()))
+        .flat_map(|n| std::iter::once(&n.document).chain(n.comment_docs.values()))
+        .flat_map(|d| d.tabs.iter().chain(&d.trash))
         .flat_map(|t| t.blocks.iter())
         .filter_map(|b| match b {
             BlockRec::Picture { file, .. } if !file.is_empty() => Some(file.clone()),
@@ -2055,7 +2125,8 @@ impl App {
     pub fn picture_files(&self) -> HashSet<String> {
         let mut used = HashSet::new();
         for n in self.data.notes.iter() {
-            for tab in n.document.tabs.iter().chain(n.document.trash.iter()) {
+            let tabs = n.documents().flat_map(|d| d.tabs.iter().chain(&d.trash));
+            for tab in tabs {
                 for b in &tab.blocks {
                     if let Block::Picture(p) = b {
                         if !p.file.is_empty() {

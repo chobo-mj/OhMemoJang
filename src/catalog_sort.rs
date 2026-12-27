@@ -192,7 +192,7 @@ fn part(app: &App, id: usize, field: SortField) -> Part {
         SortField::Created => Part::Num(stamp(n.created)),
         SortField::Schedule => n
             .date
-            .map_or(Part::Missing, |d| Part::Num(stamp(d.and_time(n.time)))),
+            .map_or(Part::Missing, |d| Part::Num(stamp(d.and_time(n.when())))),
         SortField::Starred => Part::Num(i64::from(!n.starred)),
         SortField::State => Part::Num(match bucket(n) {
             Some(Bucket::Active) => 0,

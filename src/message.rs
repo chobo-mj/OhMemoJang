@@ -11,6 +11,7 @@ pub struct Schedule {
     deadline: bool,
     duration: u16,
     time: chrono::NaiveTime,
+    untimed: bool,
     end_time: Option<chrono::NaiveTime>,
     repeat: repeat::Repeat,
     recurring: bool,
@@ -26,6 +27,7 @@ impl Schedule {
             deadline: n.deadline,
             duration: n.duration,
             time: n.time,
+            untimed: n.untimed,
             end_time: n.end_time,
             repeat: n.repeat,
             recurring: n.recurring,
@@ -40,6 +42,7 @@ impl Schedule {
         n.deadline = self.deadline;
         n.duration = self.duration;
         n.time = self.time;
+        n.untimed = self.untimed;
         n.end_time = self.end_time;
         n.repeat = self.repeat;
         n.recurring = self.recurring;
@@ -55,9 +58,30 @@ pub enum Undo {
     Schedule(usize, Box<Schedule>),
     /// Memos that went to the trash; with whether each was open.
     Trash(Vec<(usize, bool)>),
+    /// The wiki's folders, and where every wiki memo was in them.
+    Folders(Box<WikiPlaces>),
+}
+
+/// The wiki as it was before a folder was deleted.
+pub struct WikiPlaces {
+    folders: Vec<extras::Folder>,
+    open: std::collections::HashSet<usize>,
+    /// Memo, folder, tab, in the trash.
+    memos: Vec<(usize, Option<usize>, Option<usize>, bool)>,
 }
 
 impl App {
+    pub fn wiki_places(&self) -> WikiPlaces {
+        let notes = self.data.notes.iter().enumerate();
+        WikiPlaces {
+            folders: self.extra.folders.clone(),
+            open: self.extra.folder_open.clone(),
+            memos: notes
+                .filter(|(_, n)| n.wiki && !n.purged)
+                .map(|(i, n)| (i, n.folder, n.wiki_tab, n.deleted))
+                .collect(),
+        }
+    }
     /// Tells what was done; the button beside it takes it back.
     pub fn say_undoable(&mut self, text: String, undo: Undo) {
         self.undo = Some((text.clone(), undo));
@@ -70,6 +94,21 @@ impl App {
             Undo::Schedule(i, was) => {
                 if let Some(n) = self.data.notes.get_mut(i) {
                     was.give(n);
+                }
+            }
+            Undo::Folders(was) => {
+                self.extra.folders = was.folders;
+                self.extra.folder_open = was.open;
+                self.extra.folder_selected = None;
+                for (i, folder, tab, deleted) in was.memos {
+                    if self.data.notes.get(i).is_none_or(|n| n.purged) {
+                        continue;
+                    }
+                    if !deleted {
+                        self.desktop.deleted_at.remove(&i);
+                    }
+                    let n = &mut self.data.notes[i];
+                    (n.folder, n.wiki_tab, n.deleted) = (folder, tab, deleted);
                 }
             }
             Undo::Trash(memos) => {

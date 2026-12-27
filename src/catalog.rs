@@ -128,7 +128,7 @@ struct ReplaceKey {
     projects: BTreeSet<usize>,
     selected: Option<usize>,
     active: usize,
-    project: Option<usize>,
+    pub(crate) project: Option<usize>,
     filter: Option<usize>,
 }
 
@@ -216,7 +216,7 @@ pub struct Catalog {
     pub results_open: bool,
     results: Vec<FindResult>,
     results_selected: BTreeSet<usize>,
-    project: Option<usize>,
+    pub(crate) project: Option<usize>,
     sort: usize,
     recurring: usize,
     wiki_only: bool,
@@ -883,7 +883,14 @@ impl App {
                 rows.push((i, d));
             }
         }
-        rows.sort_by_key(|&(i, d)| (d.unwrap_or(NaiveDate::MAX), self.data.notes[i].time, i));
+        rows.sort_by_key(|&(i, d)| {
+            let n = &self.data.notes[i];
+            if self.extra.created_basis {
+                (n.created.date(), n.created.time(), i)
+            } else {
+                (d.unwrap_or(NaiveDate::MAX), n.when(), i)
+            }
+        });
         rows
     }
 
@@ -908,7 +915,7 @@ impl App {
         ids.sort_by_key(|&i| {
             let n = &self.data.notes[i];
             if self.catalog.sort == 1 {
-                (n.date.unwrap_or(NaiveDate::MAX), n.time, i)
+                (n.date.unwrap_or(NaiveDate::MAX), n.when(), i)
             } else {
                 (n.created.date(), n.created.time(), i)
             }
@@ -1378,7 +1385,12 @@ impl App {
                 }
                 let mut previous = Some(NaiveDate::MIN);
                 for (at, &row) in rows.iter().enumerate() {
-                    if let TableRow::Note(_, day) = row {
+                    if let TableRow::Note(i, day) = row {
+                        let day = if self.extra.created_basis {
+                            Some(self.data.notes[i].created.date())
+                        } else {
+                            day
+                        };
                         if date_groups && previous != day {
                             let (rect, _) = ui.allocate_exact_size(
                                 Vec2::new(self.catalog.table_width.max(TABLE_WIDTH), 28.),
@@ -1407,7 +1419,7 @@ impl App {
         self.catalog.table_viewport_width = body.inner_rect.width();
         for command in pending {
             match command {
-                TableCommand::Toggle(i) => self.toggle_sticker(i),
+                TableCommand::Toggle(i) => self.toggle_sticker(i, None),
                 TableCommand::Complete(i, d, done) => {
                     self.done_at(i, d, done);
                     self.extra.scope_owner = ui.ctx().viewport_id();
@@ -1482,7 +1494,14 @@ impl App {
         let reminder = n.reminder.map(|t| t.format("%m/%d %H:%M").to_string());
         let created = n.created.format("%y%m%d").to_string();
         let schedule = day
-            .map(|d| format!("{} {}", d.format("%m/%d"), n.time.format("%H:%M")))
+            .map(|d| {
+                let day = d.format("%m/%d");
+                if n.untimed {
+                    day.to_string()
+                } else {
+                    format!("{day} {}", n.time.format("%H:%M"))
+                }
+            })
             .unwrap_or("—".into());
         let completed = day
             .and_then(|d| n.occurrence_completed.get(&d).copied())
@@ -4353,6 +4372,7 @@ mod tests {
         );
         n.date = NaiveDate::from_ymd_opt(2026, 11, 10);
         n.time = chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap();
+        n.untimed = false;
         a
     }
 

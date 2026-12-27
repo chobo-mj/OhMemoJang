@@ -199,7 +199,7 @@ impl App {
                 .data
                 .notes
                 .get(request.targets.memos[0].0)
-                .map(|n| n.title.clone())
+                .map(|n| n.name().to_owned())
                 .unwrap_or_default(),
             PurgeKind::Tab => {
                 let (i, id) = request.targets.tabs[0];

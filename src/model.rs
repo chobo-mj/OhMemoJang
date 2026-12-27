@@ -55,6 +55,8 @@ pub struct Note {
     pub occurrence_completed: std::collections::BTreeMap<NaiveDate, NaiveDateTime>,
     pub occurrence_comments: std::collections::BTreeMap<NaiveDate, Vec<String>>,
     pub time: NaiveTime,
+    /// No time was chosen: `time` is only a default.
+    pub untimed: bool,
     pub done: bool,
     pub completed: Option<NaiveDateTime>,
     pub starred: bool,
@@ -68,8 +70,11 @@ pub struct Note {
     /// Wiki tab the memo is filed in (at the tab's root unless `folder`).
     /// `None` with no folder: an unfiled wiki memo.
     pub wiki_tab: Option<usize>,
+    /// Comments: when they were written, then what they say.
     pub wiki_comments: Vec<String>,
     pub journal_comments: Vec<String>,
+    /// Tables, pictures and formatting of comments, by their first line.
+    pub comment_docs: std::collections::BTreeMap<String, crate::composer::Document>,
     pub color: eframe::egui::Color32,
     pub topmost: bool,
     /// The sticker's X button does nothing: only its right-click menu closes it.
@@ -111,7 +116,8 @@ impl Note {
             end_time: None,
             occurrence_completed: Default::default(),
             occurrence_comments: Default::default(),
-            time: NaiveTime::from_hms_opt(9 + (i % 8) as u32, 0, 0).unwrap(),
+            time: NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+            untimed: true,
             done: false,
             completed: None,
             starred: false,
@@ -125,6 +131,7 @@ impl Note {
             wiki_tab: None,
             wiki_comments: vec![],
             journal_comments: vec![],
+            comment_docs: Default::default(),
             color: crate::PALETTE[i % 10],
             topmost: false,
             close_locked: false,
@@ -285,6 +292,39 @@ impl Note {
                 || (!self.repeat.is_none()
                     && (0..len).any(|k| self.repeat.matches(start, d - Duration::days(k))))
         })
+    }
+    /// Its body and those of its comments: whatever can hold pictures.
+    pub fn documents(&self) -> impl Iterator<Item = &crate::composer::Document> {
+        std::iter::once(&self.document).chain(self.comment_docs.values())
+    }
+    pub fn documents_mut(&mut self) -> impl Iterator<Item = &mut crate::composer::Document> {
+        std::iter::once(&mut self.document).chain(self.comment_docs.values_mut())
+    }
+    /// Its time for putting a day's memos in order: without one, first.
+    pub fn when(&self) -> NaiveTime {
+        if self.untimed {
+            NaiveTime::MIN
+        } else {
+            self.time
+        }
+    }
+    /// "12월 30일 14:00", or only the day.
+    pub fn day_text(&self, d: NaiveDate) -> String {
+        let day = d.format("%-m월 %-d일");
+        if self.untimed {
+            day.to_string()
+        } else {
+            format!("{day} {}", self.time.format("%H:%M"))
+        }
+    }
+    /// Its title, or what it begins with.
+    pub fn name(&self) -> &str {
+        let title = self.title.trim();
+        if !title.is_empty() {
+            return title;
+        }
+        let line = self.body.lines().map(str::trim).find(|l| !l.is_empty());
+        line.filter(|_| !self.locked).unwrap_or("제목 없음")
     }
     /// It is completed day by day: a schedule of several days, or a
     /// repeating one. A 이날까지 업무 is one task, however long it is.

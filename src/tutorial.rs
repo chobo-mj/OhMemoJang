@@ -331,11 +331,10 @@ impl App {
             Role::DockDrag => OLD_NOTES,
             Role::DockDeadline => OLD_NOTES + 1,
         };
-        self.extra
-            .tutorial_notes
-            .get(k)
-            .copied()
-            .filter(|&i| i < self.data.notes.len() && !self.data.notes[i].purged)
+        self.extra.tutorial_notes.get(k).copied().filter(|&i| {
+            let n = self.data.notes.get(i);
+            n.is_some_and(|n| !n.purged && !n.deleted)
+        })
     }
     /// Ask on a first run whether to take the tutorial.
     pub fn tutorial_offer(&mut self) {
@@ -403,6 +402,7 @@ impl App {
         let day = |n: i64| Some(today + chrono::Duration::days(n));
         let i = add(self, "예시 일정 · 팀 회의", "오전 10시 회의", day(1));
         self.data.notes[i].time = chrono::NaiveTime::from_hms_opt(10, 0, 0).unwrap();
+        self.data.notes[i].untimed = false;
         ids.push(i);
         let i = add(
             self,
@@ -451,6 +451,9 @@ impl App {
     }
     /// Start (or restart) the tour from the first step.
     pub fn tutorial_start(&mut self) {
+        // From the beginning: with memos of an earlier tour the first steps
+        // would be done already.
+        self.tutorial_erase();
         self.tutorial_install();
         self.extra.tutorial = STEP0;
         self.tutorial_live = Live::default();
@@ -765,6 +768,8 @@ impl App {
             }
             Some(Cmd::Keep) => {
                 self.extra.tutorial = 0;
+                // Chosen while practising: the user's own memos show again.
+                self.project_filter = None;
                 self.toast = "연습 메모를 남겨 두었어요".into();
             }
             Some(Cmd::Erase) => {
@@ -1284,8 +1289,10 @@ fn tip_window(
 fn tip_position(screen: [i32; 4], targets: &[[i32; 4]], w: i32, h: i32) -> (i32, i32) {
     let margin = 24;
     let (sl, st, sr, sb) = (screen[0], screen[1], screen[2], screen[3] - 60);
-    let clamp_y = |y: i32| y.clamp(st + margin, (sb - h - margin).max(st));
-    let clamp_x = |x: i32| x.clamp(sl + margin, (sr - w - margin).max(sl));
+    // Its top stays on the screen even when it is higher than that.
+    let within = |v: i32, lo: i32, hi: i32| v.clamp(lo, hi.max(lo));
+    let clamp_y = |y: i32| within(y, st + margin, sb - h - margin);
+    let clamp_x = |x: i32| within(x, sl + margin, sr - w - margin);
     if targets.is_empty() {
         let c = ((screen[0] + screen[2]) / 2, (screen[1] + screen[3]) / 2);
         return (clamp_x(c.0 - w / 2), clamp_y(c.1 - h / 2));
@@ -2446,17 +2453,24 @@ mod tests {
         a.extra.tutorial_notes.truncate(OLD_NOTES);
         assert!(a.role(Role::DockDrag).is_none());
         let before = a.data.notes.len();
-        a.tutorial_start();
+        a.tutorial_install();
         assert_eq!(a.data.notes.len(), before + 2);
         let d = a.role(Role::DockDrag).unwrap();
         assert_eq!(a.data.notes[d].title, DOCK_TITLE);
         let d = a.role(Role::DockDeadline).unwrap();
         assert_eq!(a.data.notes[d].title, DOCK_DEADLINE_TITLE);
         // Already there: nothing more.
-        a.tutorial_start();
+        a.tutorial_install();
         a.tutorial_install_dock();
         assert_eq!(a.data.notes.len(), before + 2);
         assert_eq!(a.extra.tutorial_notes.len(), OLD_NOTES + 2);
+        // Taken once more, it begins with fresh memos.
+        let old = a.role(Role::Practice).unwrap();
+        a.data.notes[old].title = "연습함".into();
+        a.tutorial_start();
+        let new = a.role(Role::Practice).unwrap();
+        assert!(new != old && a.data.notes[old].purged);
+        assert!(a.data.notes[new].title != "연습함");
     }
     #[test]
     fn calendar_window_steps_notice_drops_and_a_dragged_stretch() {

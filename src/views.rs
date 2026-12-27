@@ -14,14 +14,16 @@ fn dragged_sticker_bar(cell: Rect, pointer: egui::Pos2, height: f32) -> Rect {
     )
 }
 impl App {
+    /// What the list shows, on one line: the project, the ways to look at it,
+    /// and a new schedule.
     pub fn filters(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             self.project_filter_combo(ui);
+            self.agenda_view_menu(ui);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.new_schedule_button(ui)
             });
         });
-        ui.horizontal_wrapped(|ui| self.agenda_filter_toggles(ui));
     }
     fn project_filter_combo(&mut self, ui: &mut egui::Ui) {
         let combo = egui::ComboBox::from_id_salt(ui.id().with("projects"))
@@ -50,16 +52,19 @@ impl App {
             });
         crate::tutorial::mark(ui.ctx(), crate::tutorial::Spot::Filter, combo.response.rect);
     }
-    fn agenda_filter_toggles(&mut self, ui: &mut egui::Ui) {
-        if ui::pill(ui, self.recurring, "정기 일정 포함").clicked() {
-            self.recurring = !self.recurring;
+    /// How the list is made; the button is lit while it is not as usual.
+    fn agenda_view_menu(&mut self, ui: &mut egui::Ui) {
+        let own = !self.recurring || self.extra.created_basis || self.extra.show_done;
+        let r = icons::toggle_icon(ui, icons::Icon::Filter, "보기 방식", own);
+        let id = ui.make_persistent_id("agenda_view");
+        if r.clicked() {
+            ui.memory_mut(|m| m.toggle_popup(id));
         }
-        if ui::pill(ui, self.extra.created_basis, "생성일 기준").clicked() {
-            self.extra.created_basis = !self.extra.created_basis;
-        }
-        if ui::pill(ui, self.extra.show_done, "완료 메모 보기").clicked() {
-            self.extra.show_done = !self.extra.show_done;
-        }
+        crate::float::popup(ui, id, &r, 220., |ui| {
+            ui::toggle_row(ui, &mut self.recurring, "정기 일정 포함", "");
+            ui::toggle_row(ui, &mut self.extra.show_done, "완료한 메모 보기", "");
+            ui::toggle_row(ui, &mut self.extra.created_basis, "작성한 순서로", "");
+        });
     }
     fn new_schedule_button(&mut self, ui: &mut egui::Ui) {
         if ui::primary(ui, "+ 새 일정").clicked() {
@@ -218,14 +223,15 @@ impl App {
             ui.painter()
                 .galley(egui::pos2(text_left, rect.top() + 6.), galley, tone.ink);
             let mut meta = vec![];
-            if self.extra.created_basis {
-                meta.push(format!("생성 {}", n.created.format("%m.%d %H:%M")));
+            let written = if main {
+                self.extra.created_basis
+            } else {
+                self.desktop.calendar_basis == 0
+            };
+            if written {
+                meta.push(format!("작성 {}", n.created.format("%-m월 %-d일 %H:%M")));
             } else if let Some(d) = occurrence {
-                meta.push(format!(
-                    "{} {}",
-                    d.format("%-m월 %-d일"),
-                    n.time.format("%H:%M")
-                ));
+                meta.push(n.day_text(d));
             }
             if n.recurring {
                 meta.push("↻ 정기".into());
@@ -297,7 +303,7 @@ impl App {
                 n.starred = !n.starred;
             }
             if toggle_sticker {
-                self.toggle_sticker(i);
+                self.toggle_sticker(i, occurrence);
             } else if edit {
                 self.open_editor_on(i, occurrence);
             } else if row.clicked() {
@@ -339,6 +345,7 @@ impl App {
                     .inner
                 });
                 if link.clicked() {
+                    self.page = 0;
                     self.month = d.with_day(1).unwrap();
                     self.day = d;
                     self.split = true;
@@ -421,18 +428,13 @@ impl App {
             if !self.matches_search(i)
                 || self.is_guide(i)
                 || (self.desktop.hide_locked && n.locked)
-                || (self.desktop.hide_completed
-                    && n.done
-                    && !self.extra.search_mode
-                    && !self.extra.show_done)
                 || (!self.recurring && n.recurring)
                 || !crate::refinements::project_match(self.project_filter, n.project)
             {
                 continue;
             }
             for d in n.listed(mode, today) {
-                if !n.repeat.is_none()
-                    && self.desktop.hide_completed
+                if self.desktop.hide_completed
                     && !self.extra.search_mode
                     && !self.extra.show_done
                     && n.done_on(d)
@@ -453,7 +455,7 @@ impl App {
             if self.extra.created_basis {
                 (n.created.date(), n.created.time(), i, d)
             } else {
-                (d.unwrap_or(NaiveDate::MAX), n.time, i, d)
+                (d.unwrap_or(NaiveDate::MAX), n.when(), i, d)
             }
         });
         rows
@@ -661,11 +663,6 @@ impl App {
                     &mut self.desktop.calendar_basis,
                     &["작성일", "일정", "알람"],
                 );
-                // Will open the linked Excel file of who is on duty; not
-                // connected yet.
-                let _ = ui
-                    .button("근무자 보기")
-                    .on_hover_text("연결된 엑셀 파일의 근무자 보기 · 준비 중");
             });
         });
         ui.add_space(if spaced_header { 14. } else { 10. });
@@ -725,11 +722,19 @@ impl App {
             let offset = self.day.weekday().num_days_from_sunday() as i64;
             (self.day - Duration::days(offset), weeks)
         };
-        let height = match (weeks, width < 580.) {
+        let height: f32 = match (weeks, width < 580.) {
             (1, _) => 300.,
             (2, _) => 220.,
             (_, true) => 104.,
             _ => 122.,
+        };
+        // Beside the day's list it has the whole height for itself.
+        let alone = side == Some(true) || (self.cal.painting && self.cal.horizontal);
+        let height = if alone {
+            let room = (ui.clip_rect().bottom() - ui.cursor().top() - 6.) / rows as f32;
+            room.floor().clamp(74., 260.)
+        } else {
+            height
         };
         let (all, _) =
             ui.allocate_exact_size(Vec2::new(width, rows as f32 * height), Sense::hover());
@@ -1146,7 +1151,16 @@ impl App {
                 })
                 .map(|(i, _)| i)
                 .collect::<Vec<_>>();
-            ids.sort_by_key(|&i| (self.data.notes[i].time, i));
+            let basis = self.desktop.calendar_basis;
+            ids.sort_by_key(|&i| {
+                let n = &self.data.notes[i];
+                let time = match basis {
+                    0 => n.created.time(),
+                    2 => n.reminder.map_or(n.time, |t| t.time()),
+                    _ => n.when(),
+                };
+                (time, i)
+            });
             ids
         });
         self.lists = cache;
@@ -1155,8 +1169,10 @@ impl App {
             ui.add_space(10.);
             ui::hint(ui, "이 날짜에 표시할 메모가 없습니다");
         }
+        // Under 작성일 and 알람 the day is not one of the memo's schedule.
+        let day = (self.desktop.calendar_basis == 1).then_some(self.day);
         for i in ids {
-            self.task_row_on(ui, i, Some(self.day));
+            self.task_row_on(ui, i, day);
         }
         ui.add_space(16.);
         let drop_rect = Rect::from_min_max(
@@ -1202,7 +1218,7 @@ impl App {
             ids.sort_by_key(|&i| {
                 (
                     self.data.notes[i].deadline_date(),
-                    self.data.notes[i].time,
+                    self.data.notes[i].when(),
                     i,
                 )
             });
@@ -1284,7 +1300,7 @@ impl App {
                         (
                             s.first,
                             std::cmp::Reverse(s.last - s.first),
-                            self.data.notes[s.note].time,
+                            self.data.notes[s.note].when(),
                         )
                     });
                     let lanes = assign_lanes(&segments);
@@ -1296,16 +1312,22 @@ impl App {
         for (row, (segments, lanes)) in weeks.iter().enumerate() {
             let start = first + Duration::days((row * 7) as i64);
             let days: Vec<NaiveDate> = (0..7).map(|c| start + Duration::days(c)).collect();
-            let mut covering = [0usize; 7];
-            for s in segments {
-                for c in &mut covering[s.first..=s.last] {
-                    *c += 1;
+            // The lanes in use on each day. A band keeps its lane through the
+            // week, so a day with few memos can still have a low one.
+            let on = |c: usize| {
+                let bands = segments.iter().zip(lanes);
+                bands.filter(move |(s, _)| (s.first..=s.last).contains(&c))
+            };
+            let visible_lanes: [usize; 7] = std::array::from_fn(|c| {
+                if on(c).any(|(_, &lane)| lane >= capacity) {
+                    capacity - 1
+                } else {
+                    capacity
                 }
-            }
-            let visible_lanes: Vec<usize> = covering
-                .iter()
-                .map(|&n| if n > capacity { capacity - 1 } else { capacity })
-                .collect();
+            });
+            let hidden: [usize; 7] = std::array::from_fn(|c| {
+                on(c).filter(|(_, &lane)| lane >= visible_lanes[c]).count()
+            });
             let row_top = all.top() + row as f32 * height;
             for (s, &lane) in segments.iter().zip(lanes) {
                 // Draw the parts of the band whose days have room for its lane.
@@ -1343,8 +1365,8 @@ impl App {
                     c += 1;
                 }
             }
-            for (c, &n) in covering.iter().enumerate() {
-                if n > capacity {
+            for (c, &n) in hidden.iter().enumerate() {
+                if n > 0 {
                     let shown = capacity - 1;
                     ui.painter().text(
                         egui::pos2(
@@ -1352,7 +1374,7 @@ impl App {
                             row_top + 33. + shown as f32 * step + band / 2.,
                         ),
                         egui::Align2::LEFT_CENTER,
-                        format!("+{}개 더보기", n - shown),
+                        format!("+{n}개 더보기"),
                         egui::FontId::proportional(11.),
                         tone.muted,
                     );
@@ -1947,6 +1969,9 @@ impl App {
                         let id = self.add_note(None);
                         self.data.notes[id].project =
                             self.board_project_filter.filter(|&p| p != NO_PROJECT);
+                        // In the middle of what is seen.
+                        let at = self.extra.scene.center() - Vec2::new(127., 76.);
+                        self.data.notes[id].pos = at.to_vec2().max(Vec2::ZERO);
                     }
                     if ui.button("자동 정렬").clicked() {
                         self.auto_layout();
@@ -2109,7 +2134,12 @@ impl App {
             .zoom_range(0.4..=1.8)
             .max_inner_size([5000., 5000.])
             .show(ui, &mut scene, |ui| {
-                let (canvas, _) = ui.allocate_exact_size(Vec2::new(1450., 950.), Sense::hover());
+                // Room for every card, and for moving one further out.
+                let far = (0..self.data.notes.len())
+                    .filter(|&i| self.board_project_matches(i))
+                    .fold(Vec2::ZERO, |far, i| far.max(self.data.notes[i].pos));
+                let room = (far + Vec2::new(500., 400.)).max(Vec2::new(1450., 950.));
+                let (canvas, _) = ui.allocate_exact_size(room, Sense::hover());
                 if ui::paper(ui) {
                     let paper = ui.painter_at(canvas);
                     let tone = ui::t(ui);
@@ -2220,7 +2250,7 @@ impl App {
                                 .on_hover_cursor(egui::CursorIcon::Grab);
                             drag.dnd_set_drag_payload(NoteDrag);
                             self.drag_source(ui, &drag, i, false);
-                            let title = shorten(&self.data.notes[i].title, 14);
+                            let title = shorten(self.data.notes[i].name(), 14);
                             let mut text = RichText::new(title).strong().size(13.5);
                             if self.data.notes[i].done {
                                 text = text.strikethrough().color(tone.muted);

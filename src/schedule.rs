@@ -12,6 +12,8 @@ pub struct ScheduleEdit {
     start_hm: (u32, u32),
     end: NaiveDate,
     end_hm: (u32, u32),
+    /// Only the day matters.
+    all_day: bool,
     /// Which date the month grid edits: 0 start, 1 end.
     field: usize,
     month: NaiveDate,
@@ -42,6 +44,7 @@ impl ScheduleEdit {
             start_hm: (n.time.hour(), n.time.minute()),
             end,
             end_hm: (end_time.hour(), end_time.minute()),
+            all_day: n.untimed,
             field: 0,
             month: start.with_day(1).unwrap(),
             kind: 0,
@@ -113,7 +116,7 @@ fn date_time_row(
     label: &str,
     selected: bool,
     date: NaiveDate,
-    hm: &mut (u32, u32),
+    hm: Option<&mut (u32, u32)>,
 ) -> bool {
     let mut picked = false;
     ui.horizontal(|ui| {
@@ -133,8 +136,10 @@ fn date_time_row(
         )
         .on_hover_text("달력에서 날짜 선택")
         .clicked();
-        ui.add_space(6.);
-        crate::ui::time_input(ui, label, &mut hm.0, &mut hm.1);
+        if let Some(hm) = hm {
+            ui.add_space(6.);
+            crate::ui::time_input(ui, label, &mut hm.0, &mut hm.1);
+        }
     });
     picked
 }
@@ -191,15 +196,19 @@ impl App {
                         });
                         ui.add_space(10.);
                         let times = (s.start_hm, s.end_hm);
-                        if date_time_row(ui, "시작", s.field == 0, s.start, &mut s.start_hm) {
+                        let hm = (!s.all_day).then_some(&mut s.start_hm);
+                        if date_time_row(ui, "시작", s.field == 0, s.start, hm) {
                             s.field = 0;
                             s.month = s.start.with_day(1).unwrap();
                         }
-                        if date_time_row(ui, "종료", s.field == 1, s.end, &mut s.end_hm) {
+                        let hm = (!s.all_day).then_some(&mut s.end_hm);
+                        if date_time_row(ui, "종료", s.field == 1, s.end, hm) {
                             s.field = 1;
                             s.month = s.end.with_day(1).unwrap();
                         }
                         s.keep_order(times);
+                        ui.add_space(2.);
+                        ui.checkbox(&mut s.all_day, "하루 종일 (시간 없음)");
                         ui.add_space(8.);
                         let before = s.start;
                         if s.field == 0 {
@@ -278,12 +287,16 @@ impl App {
                         crate::ui::hint(
                             ui,
                             format!(
-                                "{} · {:02}:{:02} – {:02}:{:02}{}",
+                                "{}{}{}",
                                 s.rule().describe(s.start),
-                                s.start_hm.0,
-                                s.start_hm.1,
-                                s.end_hm.0,
-                                s.end_hm.1,
+                                if s.all_day {
+                                    String::new()
+                                } else {
+                                    format!(
+                                        " · {:02}:{:02} – {:02}:{:02}",
+                                        s.start_hm.0, s.start_hm.1, s.end_hm.0, s.end_hm.1
+                                    )
+                                },
                                 if s.end > s.start {
                                     format!(" · {}일간", (s.end - s.start).num_days() + 1)
                                 } else {
@@ -315,17 +328,17 @@ impl App {
             if let (Some(first), Some(last)) = (at(s.start, s.start_hm), at(s.end, s.end_hm)) {
                 n.set_span(first, last);
             }
+            n.untimed = s.all_day;
+            if s.all_day {
+                n.end_time = None;
+            }
             n.repeat = s.rule();
             n.recurring = !n.repeat.is_none();
+            n.refresh_done();
             open = false;
         }
         if clear {
-            n.clear_schedule();
-            n.date = None;
-            n.duration = 1;
-            n.end_time = None;
-            n.repeat = Repeat::None;
-            n.recurring = false;
+            self.unschedule(s.note);
             open = false;
         }
         if open {

@@ -13,7 +13,8 @@ pub fn set(ctx: &eframe::egui::Context) {
 /// Run a frame soon.
 pub fn now() {
     if let Some(ctx) = CTX.get() {
-        ctx.request_repaint();
+        // The window being drawn right now is another one, or none.
+        ctx.request_repaint_of(eframe::egui::ViewportId::ROOT);
     }
 }
 

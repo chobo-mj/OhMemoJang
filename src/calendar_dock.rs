@@ -232,6 +232,8 @@ impl Dock {
         };
         s.cal_px = at.map(|(p, v)| [p.x, p.y, v.x, v.y]);
         s.cal_box_px = self.box_at.map(|p| [p.x, p.y]);
+        s.cal_horizontal = self.horizontal;
+        s.cal_split = self.split_frac;
         s.cal_standing =
             self.state == DockState::Window && (self.standing.is_some() || self.stand_on_start > 0);
     }
@@ -249,6 +251,10 @@ impl Dock {
             let at = (Pos2::new(x, y), Vec2::new(w, h));
             self.window_at = Some(at);
             self.open_at = Some(at);
+        }
+        self.horizontal = s.cal_horizontal;
+        if s.cal_split > 0. {
+            self.split_frac = s.cal_split.clamp(0.15, 0.75);
         }
         let at = s.cal_box_px.or(s.cal_box_at.map(|p| p.map(old)));
         if let Some([x, y]) = at.filter(|p| p.iter().all(|v| v.is_finite())) {

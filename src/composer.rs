@@ -751,6 +751,11 @@ impl Document {
             .iter()
             .any(|t| t.blocks.iter().any(|b| matches!(b, Block::Table(_))))
     }
+    /// Nothing but text: no tables, pictures, tabs or formatting.
+    pub fn is_plain(&self) -> bool {
+        let formatted = |t: &Tab| t.spans.iter().any(|s| s.format != Format::default());
+        self.tabs.len() == 1 && self.tabs[0].blocks.is_empty() && !formatted(&self.tabs[0])
+    }
     /// Number of steps that can still be undone.
     #[cfg(test)]
     pub fn undo_steps(&self) -> usize {

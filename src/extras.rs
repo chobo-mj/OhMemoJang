@@ -76,8 +76,6 @@ pub struct Extra {
     pub tree_selected: Option<usize>,
     pub drafts: HashMap<(usize, usize, Option<NaiveDate>), String>,
     pub draft_documents: HashMap<(usize, usize, Option<NaiveDate>), crate::composer::Document>,
-    pub comment_documents:
-        HashMap<(usize, usize, Option<NaiveDate>, usize), crate::composer::Document>,
     pub folder_open: HashSet<usize>,
     pub completion_scope: Option<(usize, NaiveDate, bool)>,
     pub comment_occurrence: Option<NaiveDate>,
@@ -123,6 +121,8 @@ pub struct Extra {
     pub deleted_wiki_tabs: HashSet<usize>,
     /// Usage guide version the guide memos were written for.
     pub guide_version: u32,
+    /// The wiki tab with the usage guide, whatever it is called now.
+    pub guide_tab: Option<usize>,
     /// First-run tutorial state (see `tutorial.rs`).
     pub tutorial: u32,
     /// The tutorial's example memos (see `tutorial.rs`).
@@ -178,7 +178,6 @@ impl Default for Extra {
             tree_selected: None,
             drafts: HashMap::new(),
             draft_documents: HashMap::new(),
-            comment_documents: HashMap::new(),
             folder_open: HashSet::from([0]),
             completion_scope: None,
             comment_occurrence: None,
@@ -214,6 +213,7 @@ impl Default for Extra {
             wiki_tab_colors: HashMap::new(),
             deleted_wiki_tabs: HashSet::new(),
             guide_version: 0,
+            guide_tab: None,
             tutorial: 0,
             tutorial_notes: vec![],
             my_holidays: vec![],
@@ -232,9 +232,50 @@ impl Extra {
             })
     }
 }
+/// A comment's first line, which names it, and what it says.
+pub fn comment_parts(comment: &str) -> (&str, &str) {
+    comment.split_once('\n').unwrap_or(("", comment))
+}
+/// "2026-12-27 14:05", without the seconds.
+fn shown_time(when: &str) -> &str {
+    when.get(..16).unwrap_or(when)
+}
+
+impl Extra {
+    /// Any condition of the detailed search is set.
+    pub fn search_conditions(&self) -> bool {
+        self.search_created
+            || self.search_scheduled
+            || self.search_project.is_some()
+            || self.image
+            || self.table
+            || self.link
+    }
+    pub fn clear_search_conditions(&mut self) {
+        self.search_created = false;
+        self.search_scheduled = false;
+        self.search_project = None;
+        self.image = false;
+        self.table = false;
+        self.link = false;
+        self.include_hidden = false;
+    }
+}
+/// The first day of a range was chosen: its last day stays unless it is
+/// before that.
+fn begin_range(day: NaiveDate, from: &mut Option<NaiveDate>, to: &mut Option<NaiveDate>) {
+    *from = Some(day);
+    if to.is_none_or(|t| t < day) {
+        *to = Some(day);
+    }
+}
+
 impl App {
     pub fn visible(&self, i: usize) -> bool {
-        self.extra.note_visible(&self.data.notes[i])
+        self.data
+            .notes
+            .get(i)
+            .is_some_and(|n| self.extra.note_visible(n))
     }
     pub fn matches_search(&self, i: usize) -> bool {
         let n = &self.data.notes[i];
@@ -439,6 +480,7 @@ impl App {
                     let n = &mut self.data.notes[self.active];
                     n.move_start(p.date);
                     n.time = chrono::NaiveTime::from_hms_opt(p.hour, p.minute, 0).unwrap();
+                    n.untimed = false;
                     if n.duration == 1 && n.end_time.is_some_and(|t| t < n.time) {
                         n.end_time = Some(n.time);
                     }
@@ -452,10 +494,11 @@ impl App {
                     n.set_span(current, chosen);
                 }
                 1 => self.journal_date = p.date.to_string(),
-                2 => {
-                    self.extra.created_from = Some(p.date);
-                    self.extra.created_to = Some(p.date);
-                }
+                2 => begin_range(
+                    p.date,
+                    &mut self.extra.created_from,
+                    &mut self.extra.created_to,
+                ),
                 3 => {
                     let (a, b) = crate::refinements::ordered_range(
                         self.extra.created_from.unwrap_or(p.date),
@@ -464,10 +507,11 @@ impl App {
                     self.extra.created_from = Some(a);
                     self.extra.created_to = Some(b);
                 }
-                4 => {
-                    self.extra.scheduled_from = Some(p.date);
-                    self.extra.scheduled_to = Some(p.date);
-                }
+                4 => begin_range(
+                    p.date,
+                    &mut self.extra.scheduled_from,
+                    &mut self.extra.scheduled_to,
+                ),
                 5 => {
                     let (a, b) = crate::refinements::ordered_range(
                         self.extra.scheduled_from.unwrap_or(p.date),
@@ -476,10 +520,7 @@ impl App {
                     self.extra.scheduled_from = Some(a);
                     self.extra.scheduled_to = Some(b);
                 }
-                6 => {
-                    self.extra.media_from = Some(p.date);
-                    self.extra.media_to = Some(p.date);
-                }
+                6 => begin_range(p.date, &mut self.extra.media_from, &mut self.extra.media_to),
                 7 => {
                     let (a, b) = crate::refinements::ordered_range(
                         self.extra.media_from.unwrap_or(p.date),
@@ -545,13 +586,9 @@ impl App {
         };
         for (index, c) in list.into_iter().enumerate() {
             ui.group(|ui| {
-                if let Some(doc) = self
-                    .extra
-                    .comment_documents
-                    .get(&(channel, i, scope, index))
-                {
-                    let (timestamp, body) = c.split_once('\n').unwrap_or(("", &c));
-                    ui.label(RichText::new(timestamp).small().color(MUTED));
+                let (timestamp, body) = comment_parts(&c);
+                if let Some(doc) = self.data.notes[i].comment_docs.get(timestamp) {
+                    ui.label(RichText::new(shown_time(timestamp)).small().color(MUTED));
                     crate::composer::view(
                         ui,
                         body,
@@ -559,7 +596,7 @@ impl App {
                         ("comment_view", channel, i, scope, index),
                     );
                 } else {
-                    ui.label(c);
+                    ui.label(format!("{}\n{body}", shown_time(timestamp)));
                 }
             });
         }
@@ -579,24 +616,20 @@ impl App {
                 || document.has_images()
                 || document.tabs.len() > 1)
         {
-            let c = format!("{}\n{}", Local::now().format("%Y-%m-%d %H:%M"), draft);
-            let index = if let Some(d) = scope {
-                let comments = self.data.notes[i].occurrence_comments.entry(d).or_default();
-                let index = comments.len();
-                comments.push(c);
-                index
+            // To the second: the first line names the comment.
+            let when = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            let c = format!("{when}\n{draft}");
+            let n = &mut self.data.notes[i];
+            if let Some(d) = scope {
+                n.occurrence_comments.entry(d).or_default().push(c);
             } else if channel == 0 {
-                let index = self.data.notes[i].wiki_comments.len();
-                self.data.notes[i].wiki_comments.push(c);
-                index
+                n.wiki_comments.push(c);
             } else {
-                let index = self.data.notes[i].journal_comments.len();
-                self.data.notes[i].journal_comments.push(c);
-                index
-            };
-            self.extra
-                .comment_documents
-                .insert((channel, i, scope, index), document);
+                n.journal_comments.push(c);
+            }
+            if !document.is_plain() {
+                n.comment_docs.insert(when, document);
+            }
             document = Default::default();
             draft.clear();
         }
@@ -606,28 +639,33 @@ impl App {
     pub fn relation_tree(&mut self, ui: &mut egui::Ui) {
         ui.columns(2, |cols| {
             let tree = self.relation_index();
-            for &i in &tree.roots {
-                crate::lists::lazy_row(&mut cols[0], ("tree_root", i), 22., false, |ui| {
-                    self.tree_branch(ui, i, &mut vec![], &tree)
-                });
-            }
-            if let Some(i) = self
-                .extra
-                .tree_selected
-                .filter(|&i| self.board_project_matches(i))
-            {
-                cols[1].heading(&self.data.notes[i].title);
-                cols[1].label(if self.data.notes[i].locked {
-                    "잠긴 메모"
-                } else {
-                    &self.data.notes[i].body
-                });
-                if cols[1].button("편집창 열기").clicked() {
+            let scroll = |id: &str| {
+                egui::ScrollArea::vertical()
+                    .id_salt(id.to_owned())
+                    .auto_shrink(false)
+            };
+            scroll("relation_tree").show(&mut cols[0], |ui| {
+                for &i in &tree.roots {
+                    crate::lists::lazy_row(ui, ("tree_root", i), 22., false, |ui| {
+                        self.tree_branch(ui, i, &mut vec![], &tree)
+                    });
+                }
+            });
+            let chosen = self.extra.tree_selected;
+            let chosen = chosen.filter(|&i| self.board_project_matches(i));
+            scroll("relation_memo").show(&mut cols[1], |ui| {
+                let Some(i) = chosen else {
+                    crate::ui::hint(ui, "제목을 누르면 여기에 내용이 나와요");
+                    return;
+                };
+                let n = &self.data.notes[i];
+                ui.heading(n.name());
+                let body = crate::composer::strip_pictures(&n.body);
+                ui.label(if n.locked { "잠긴 메모" } else { &body });
+                if ui.button("열기").clicked() {
                     self.open_note(i);
                 }
-            } else {
-                cols[1].label("제목을 선택하면 메모 내용이 표시됩니다.");
-            }
+            });
         });
     }
     /// Roots (connected memos first, then by creation) and children of the
@@ -682,14 +720,14 @@ impl App {
             if ui
                 .selectable_label(
                     self.extra.tree_selected == Some(i),
-                    &self.data.notes[i].title,
+                    self.data.notes[i].name(),
                 )
                 .clicked()
             {
                 self.extra.tree_selected = Some(i);
             }
         } else {
-            egui::CollapsingHeader::new(&self.data.notes[i].title)
+            egui::CollapsingHeader::new(self.data.notes[i].name())
                 .id_salt(("node", path.clone()))
                 .default_open(true)
                 .show(ui, |ui| {
@@ -725,7 +763,7 @@ impl App {
                     if ui
                         .selectable_label(
                             self.extra.tree_selected == Some(j),
-                            format!("연결: {}", self.data.notes[j].title),
+                            format!("연결: {}", self.data.notes[j].name()),
                         )
                         .clicked()
                     {
@@ -753,6 +791,7 @@ impl App {
         self.data.notes.get(id).is_some_and(|note| {
             !note.purged
                 && self.visible(id)
+                && !self.is_guide(id)
                 && crate::refinements::project_match(self.board_project_filter, note.project)
         })
     }
@@ -1124,9 +1163,7 @@ impl App {
                         )
                         .clicked()
                     {
-                        self.extra.search_mode = true;
-                        self.page = 0;
-                        self.project_filter = None;
+                        self.show_search();
                         self.split = true;
                     }
                 });

@@ -256,8 +256,19 @@ fn add_pages(a: &mut App, tab: usize) {
 pub fn install(a: &mut App) {
     let tab = a.extra.wiki_tabs.len();
     a.extra.wiki_tabs.push(TAB.into());
+    a.extra.guide_tab = Some(tab);
     add_pages(a, tab);
     a.extra.guide_version = GUIDE_VERSION;
+}
+
+/// Tells a page as it was written from one the user changed.
+fn print(title: &str, body: &str) -> u64 {
+    let pictures = |c: &char| !('\u{e000}'..='\u{f8ff}').contains(c);
+    let text = title.chars().chain(body.chars().filter(pictures));
+    text.filter(|c| !c.is_whitespace())
+        .fold(0xcbf2_9ce4_8422_2325, |h, c| {
+            (h ^ u64::from(u32::from(c))).wrapping_mul(0x0100_0000_01b3)
+        })
 }
 
 /// A guide page title starts with a circled number (① … ⑳).
@@ -270,14 +281,15 @@ fn is_guide_title(title: &str) -> bool {
 
 impl App {
     /// Bring the guide memos up to date when this version came with a newer
-    /// guide: the old guide pages (titles that start with a circled number)
-    /// are erased and the current ones added. Memos the user added to the
-    /// guide tab stay, and nothing happens if the tab was deleted.
+    /// guide: the old pages (titles that start with a circled number) go and
+    /// the current ones are added. Pages the user changed go to the trash,
+    /// where they can be had back; the user's own memos in the guide tab
+    /// stay, and nothing happens if the tab was deleted.
     pub fn refresh_guide(&mut self) {
         if self.extra.guide_version >= GUIDE_VERSION {
             return;
         }
-        let Some(tab) = self.extra.wiki_tabs.iter().position(|t| t == TAB) else {
+        let Some(tab) = self.extra.guide_tab else {
             return;
         };
         self.extra.guide_version = GUIDE_VERSION;
@@ -287,45 +299,102 @@ impl App {
         let old: Vec<usize> = (0..self.data.notes.len())
             .filter(|&i| {
                 let n = &self.data.notes[i];
-                n.wiki && !n.purged && n.wiki_tab == Some(tab) && is_guide_title(&n.title)
+                n.wiki
+                    && !n.purged
+                    && !n.deleted
+                    && n.wiki_tab == Some(tab)
+                    && is_guide_title(&n.title)
             })
             .collect();
+        let mut kept = 0;
         for i in old {
-            if let Some(w) = self.studio.windows.get_mut(&i) {
-                w.open = false;
+            let n = &self.data.notes[i];
+            let known = OLD.contains(&print(&n.title, &n.body));
+            if known && n.document.tabs.len() == 1 && n.wiki_comments.is_empty() {
+                if let Some(w) = self.studio.windows.get_mut(&i) {
+                    w.open = false;
+                }
+                self.purge_note(i);
+            } else {
+                self.trash_note(i);
+                kept += 1;
             }
-            self.purge_note(i);
             self.data.notes[i].wiki = false;
             self.data.notes[i].wiki_tab = None;
         }
+        self.toast = if kept > 0 {
+            format!("사용법이 새로워졌어요 · 예전 페이지 {kept}개는 휴지통에 있어요")
+        } else {
+            String::new()
+        };
         add_pages(self, tab);
     }
     /// Memos of the guide tab stay in the wiki: the to-do lists skip them.
     pub fn is_guide(&self, i: usize) -> bool {
-        self.data.notes[i]
-            .wiki_tab
-            .and_then(|t| self.extra.wiki_tabs.get(t))
-            .is_some_and(|t| t == TAB)
+        let tab = self.data.notes[i].wiki_tab;
+        tab.is_some() && tab == self.extra.guide_tab
     }
     /// Show the usage guide: My wiki, the guide tab, first page in area 1.
+    /// The tab and the menu entry come back if they were put away.
     pub fn open_guide(&mut self) {
         self.page = 1;
-        if let Some(tab) = self.extra.wiki_tabs.iter().position(|t| t == TAB) {
-            self.extra.wiki_tab = tab;
-            let first = self.data.notes.iter().position(|n| {
-                n.wiki && !n.deleted && n.wiki_tab == Some(tab) && n.folder.is_none()
-            });
-            if first.is_some() {
-                self.extra.wiki_panes[0] = first;
-                self.extra.wiki_focus = 0;
-            }
+        self.prefs.hidden_pages.remove(&1);
+        if self.extra.guide_tab.is_none() {
+            install(self);
         }
+        let Some(tab) = self.extra.guide_tab else {
+            return;
+        };
+        self.extra.deleted_wiki_tabs.remove(&tab);
+        let first = |a: &Self| {
+            a.data
+                .notes
+                .iter()
+                .position(|n| n.wiki && !n.deleted && n.wiki_tab == Some(tab) && n.folder.is_none())
+        };
+        if first(self).is_none() {
+            add_pages(self, tab);
+            self.extra.guide_version = GUIDE_VERSION;
+        }
+        self.extra.wiki_tab = tab;
+        self.extra.wiki_panes[0] = first(self);
+        self.extra.wiki_focus = 0;
     }
 }
+
+/// [`print`]s of the pages that came with 2.7.1.
+const OLD: [u64; 15] = [
+    0x4cce0abe6db5b27d,
+    0xe287bf862e3d1790,
+    0x5f82441ea399cc09,
+    0xe81275f17aed1b00,
+    0x85296c002901f529,
+    0x91c528a754319ac1,
+    0x27d7a42250a89ea6,
+    0x78d31a7f30700915,
+    0x739ea10c01767cd2,
+    0x09a367abd623b8c0,
+    0x0fcae3969978491e,
+    0x4b81cf57481c42e4,
+    0xedf21319e515f638,
+    0x5cb984c767925b2b,
+    0xb5908e572cf5b6d3,
+];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_page_reads_the_same_with_its_picture_and_after_saving() {
+        let mut a = App::sample(Local::now().date_naive());
+        a.start_fresh();
+        let tab = a.extra.guide_tab.unwrap();
+        for n in a.data.notes.iter().filter(|n| n.wiki_tab == Some(tab)) {
+            let page = PAGES.iter().find(|p| p.title == n.title).unwrap();
+            let plain = print(page.title, &format!("{}\n{}", page.intro, page.body));
+            assert_eq!(print(&n.title, &n.body), plain);
+        }
+    }
     #[test]
     fn a_new_workspace_holds_the_guide_and_opens_it() {
         let mut a = App::sample(Local::now().date_naive());
@@ -369,6 +438,12 @@ mod tests {
             .filter(|n| !n.purged && n.wiki_tab == Some(tab))
             .collect();
         assert_eq!(live.len(), PAGES.len() + 1);
+        // What the user had written into an old page is in the trash.
+        let old = &a.data.notes[0];
+        assert!(old.deleted && !old.purged && old.body == "예전 내용");
+        // A renamed tab is still the guide's.
+        a.extra.wiki_tabs[tab] = "도움".into();
+        assert!((0..a.data.notes.len()).filter(|&i| a.is_guide(i)).count() > PAGES.len());
         assert!(live.iter().any(|n| n.title == "내 메모"));
         assert!(live.iter().all(|n| n.body != "예전 내용"));
         // Up to date: nothing more happens.

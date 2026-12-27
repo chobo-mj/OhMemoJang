@@ -432,6 +432,7 @@ impl App {
             at += 1;
         }
         let name = self.extra.folders[f].title.clone();
+        let was = self.wiki_places();
         let mut count = 0;
         for i in 0..self.data.notes.len() {
             if self.data.notes[i]
@@ -447,7 +448,10 @@ impl App {
         for g in branch {
             self.delete_wiki_folder(g);
         }
-        self.toast = format!("‘{name}’ 폴더와 메모 {count}개를 휴지통으로 옮겼습니다");
+        self.say_undoable(
+            format!("‘{name}’ 폴더를 지우고 메모 {count}개를 휴지통으로 옮겼습니다"),
+            crate::message::Undo::Folders(Box::new(was)),
+        );
     }
     /// Take a memo out of the wiki.
     pub fn unwiki_note(&mut self, i: usize) {
@@ -1183,12 +1187,9 @@ impl App {
             if let Some(i) = self.extra.wiki_panes[k].take() {
                 // A blank memo left empty is not kept.
                 let n = &self.data.notes[i];
-                if k == 1
-                    && self.extra.wiki_blank
-                    && n.title.trim().is_empty()
-                    && n.body.trim().is_empty()
-                {
-                    self.data.notes[i].deleted = true;
+                let blank = n.title.trim().is_empty() && n.body.trim().is_empty();
+                if k == 1 && self.extra.wiki_blank && blank && n.document.is_plain() {
+                    self.purge_note(i);
                 }
             }
             if k == 1 {

@@ -186,6 +186,10 @@ struct App {
     shortcut_edit: shortcut_settings::Editing,
     /// The search box takes the keyboard on the next frame (search shortcut).
     focus_search: bool,
+    /// The page a search began on, to go back to.
+    search_from: Option<usize>,
+    /// The day as of the last frame: past midnight the calendar goes along.
+    today: NaiveDate,
     hotkey_status: String,
 }
 /// Side of an icon button in the icon-only sidebar.
@@ -370,6 +374,8 @@ impl App {
             ],
             shortcut_edit: Default::default(),
             focus_search: false,
+            search_from: None,
+            today,
             hotkey_status: String::new(),
         }
     }
@@ -572,6 +578,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
             return;
         }
+        self.follow_midnight();
         // A lock expiring while the app slept must precede hover and drop.
         self.auto_relock();
         self.finish_sticker_drag(ctx);
@@ -658,8 +665,8 @@ impl eframe::App for App {
             lists::release_textures(ctx);
             let before = now - lists::TEXTURE_KEEP;
             for n in self.data.notes.untracked_mut() {
-                let d = &mut n.document;
-                for tab in d.tabs.iter_mut().chain(d.trash.iter_mut()) {
+                let docs = n.documents_mut();
+                for tab in docs.flat_map(|d| d.tabs.iter_mut().chain(&mut d.trash)) {
                     for b in &mut tab.blocks {
                         if let composer::Block::Picture(p) = b {
                             p.release_texture(before);
@@ -677,6 +684,24 @@ impl eframe::App for App {
     }
 }
 impl App {
+    /// The program runs for days: what showed yesterday as today shows today.
+    fn follow_midnight(&mut self) {
+        let today = Local::now().date_naive();
+        let old = std::mem::replace(&mut self.today, today);
+        if old == today {
+            return;
+        }
+        if self.day == old {
+            self.day = today;
+            if self.month == old.with_day(1).unwrap_or(old) {
+                self.month = today.with_day(1).unwrap_or(today);
+            }
+        }
+        if self.journal_date == old.to_string() {
+            self.journal_date = today.to_string();
+        }
+        lists::CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     /// How long the program may sleep when nothing is going on.
     fn next_wake(&self, now: f64) -> std::time::Duration {
         let mut wait = 30.0_f64;
@@ -925,7 +950,8 @@ impl App {
         self.desktop.purge_target = None;
         self.desktop.purge_save = None;
     }
-    /// The top of the main window: the place to move it by, and its buttons.
+    /// The top of the main window: where one is and what can be done there,
+    /// the place to move the window by, and its buttons.
     fn window_bar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("window_bar")
             .exact_height(chrome::BAR)
@@ -934,7 +960,22 @@ impl App {
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
                 chrome::drag_area(ui, rect, true);
-                self.main_close |= chrome::main_buttons(ui, rect.right_top()).0;
+                let (close, left) = chrome::main_buttons(ui, rect.right_top());
+                self.main_close |= close;
+                if self.saving.problem.is_some() {
+                    return;
+                }
+                let bar = egui::Rect::from_min_max(
+                    egui::pos2(rect.left() + 28., rect.top() + 4.),
+                    egui::pos2(left - 12., rect.bottom()),
+                );
+                let mut ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("page_bar")
+                        .max_rect(bar)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                self.page_bar(&mut ui);
             });
     }
     fn main_ui(&mut self, ctx: &egui::Context) {
@@ -1021,7 +1062,7 @@ impl App {
                 .frame(egui::Frame::NONE.fill(tone.bg).inner_margin(egui::Margin {
                     left: 20,
                     right: 20,
-                    top: 18,
+                    top: 8,
                     bottom: 8,
                 }))
                 .show(ctx, |ui| self.calendar_main(ui, true));
@@ -1034,13 +1075,11 @@ impl App {
             .frame(egui::Frame::NONE.fill(tone.bg).inner_margin(egui::Margin {
                 left: 28,
                 right: 24,
-                top: 20,
+                top: 8,
                 bottom: 12,
             }))
             .show(ctx, |ui| {
                 self.save_banner(ui);
-                self.page_bar(ui);
-                ui.add_space(10.);
                 if self.settings {
                     self.ppt_settings(ui);
                 } else if self.page == 4 || (self.page == 0 && !self.split) {
@@ -1076,91 +1115,133 @@ impl App {
                 }
             });
     }
-    /// Page title on the left and global window actions on the right.
+    /// The page's title and what goes with it on the left, what is always at
+    /// hand on the right.
     fn page_bar(&mut self, ui: &mut egui::Ui) {
+        let searching = self.extra.search_mode && self.page == 0;
         let title = if self.settings {
             "설정"
-        } else if self.extra.search_mode && matches!(self.page, 0 | 2 | 3) {
+        } else if searching {
             "검색 결과"
         } else {
-            PAGES
-                .iter()
-                .find(|(p, _, _)| *p == self.page)
-                .map(|(_, name, _)| *name)
-                .unwrap_or("OhMemoJang")
+            page_name(self.page)
         };
-        ui.horizontal(|ui| {
-            ui.set_min_height(34.);
-            if !self.sidebar
-                && icons::icon_button(ui, icons::Icon::Sidebar, "사이드바 열기").clicked()
-            {
-                self.sidebar = true;
+        if !self.sidebar && icons::icon_button(ui, icons::Icon::Sidebar, "메뉴 열기").clicked()
+        {
+            self.sidebar = true;
+        }
+        let ink = ui::t(ui).ink;
+        ui.label(RichText::new(title).size(20.).strong().color(ink));
+        if matches!(self.page, 2 | 3) && !self.settings {
+            ui.add_space(8.);
+            let mut next = usize::from(self.page == 3);
+            if ui::segmented(ui, &mut next, &["오늘", "다음"]) {
+                self.open_page(2 + next);
             }
-            let tone = ui::t(ui);
-            let highlight = ui.painter().add(egui::Shape::Noop);
-            let title_rect = ui
-                .label(RichText::new(title).size(25.).strong().color(tone.ink))
-                .rect;
-            let underline = egui::Rect::from_min_max(
-                title_rect.left_bottom() - Vec2::new(1., 9.),
-                title_rect.right_bottom() + Vec2::new(4., -1.),
-            );
-            ui.painter().set(
-                highlight,
-                egui::Shape::rect_filled(underline, 1., ui::workspace_highlight(ui)),
-            );
-            if self.extra.search_mode {
-                ui.add_space(6.);
-                if ui::pill(
-                    ui,
-                    true,
-                    &format!("‘{}’ 검색 해제", shorten(&self.search, 12)),
-                )
-                .clicked()
-                {
-                    self.search.clear();
-                    self.extra.search_mode = false;
+        }
+        if self.extra.search_mode && !self.settings {
+            self.search_chips(ui);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if self.settings {
+                if icons::icon_button(ui, icons::Icon::Close, "설정 닫기").clicked() {
+                    self.settings = false;
+                }
+                return;
+            }
+            let detach = icons::icon_button(ui, icons::Icon::Detach, "캘린더를 따로 띄우기");
+            tutorial::mark(ui.ctx(), tutorial::Spot::Detach, detach.rect);
+            if detach.clicked() {
+                self.show_calendar();
+            }
+            let tip = format!("새 스티커 · {}", self.shortcut_label(2));
+            if icons::icon_button(ui, icons::Icon::StickyPlus, &tip).clicked() {
+                self.new_sticker();
+            }
+            if self.page == 0 {
+                let label = if self.split {
+                    "캘린더 닫고 메모를 크게 보기"
+                } else {
+                    "캘린더 함께 보기"
+                };
+                if icons::toggle_icon(ui, icons::Icon::Calendar, label, self.split).clicked() {
+                    self.split = !self.split;
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.settings {
-                    if icons::icon_button(ui, icons::Icon::Close, "설정 닫기").clicked() {
-                        self.settings = false;
-                    }
-                    return;
-                }
-                let detach = icons::icon_button(ui, icons::Icon::Detach, "캘린더 분리창");
-                tutorial::mark(ui.ctx(), tutorial::Spot::Detach, detach.rect);
-                if detach.clicked() {
-                    self.show_calendar();
-                }
-                if icons::icon_button(
-                    ui,
-                    icons::Icon::StickyPlus,
-                    &format!("새 스티커 · {}", self.shortcut_label(2)),
-                )
-                .clicked()
-                {
-                    self.new_sticker();
-                }
-                if self.page == 0 {
-                    let label = if self.split {
-                        "캘린더 닫기 · 자세히 보기"
-                    } else {
-                        "캘린더 함께 보기"
-                    };
-                    if icons::toggle_icon(ui, icons::Icon::Calendar, label, self.split).clicked() {
-                        self.split = !self.split;
-                    }
-                }
-            });
         });
+    }
+    /// What is searched for; a click takes a condition away.
+    fn search_chips(&mut self, ui: &mut egui::Ui) {
         ui.add_space(8.);
-        let line = ui.available_rect_before_wrap();
-        ui.painter().line_segment(
-            [line.left_top(), line.right_top()],
-            egui::Stroke::new(1.0_f32, ui::t(ui).line),
-        );
+        let mut chip = |text: &str| {
+            ui::pill(ui, true, &format!("{text}  ✕"))
+                .on_hover_text("누르면 이 조건을 뺍니다")
+                .clicked()
+        };
+        let x = &mut self.extra;
+        if !self.search.is_empty() && chip(&format!("‘{}’", shorten(&self.search, 12))) {
+            self.search.clear();
+        }
+        for (on, name) in [
+            (&mut x.search_created, "작성 기간"),
+            (&mut x.search_scheduled, "일정 기간"),
+            (&mut x.image, "그림 있음"),
+            (&mut x.table, "표 있음"),
+            (&mut x.link, "링크 있음"),
+        ] {
+            if *on && chip(name) {
+                *on = false;
+            }
+        }
+        if let Some(p) = x.search_project {
+            let name = refinements::project_label(Some(p), &self.data.projects);
+            if chip(&format!("# {name}")) {
+                x.search_project = None;
+            }
+        }
+        if self.search.is_empty() && !x.search_conditions() {
+            self.end_search();
+        }
+    }
+    /// Shows the memos found, whatever page is open. All of them: neither
+    /// the project chosen in the menu nor the page's days narrow it.
+    fn show_search(&mut self) {
+        self.settings = false;
+        if !self.extra.search_mode {
+            self.search_from = Some(self.page);
+        }
+        self.extra.search_mode = true;
+        self.project_filter = None;
+        self.page = 0;
+    }
+    /// Back to the page the search began on.
+    fn end_search(&mut self) {
+        self.search.clear();
+        self.extra.search_mode = false;
+        self.extra.clear_search_conditions();
+        if let Some(page) = self.search_from.take() {
+            self.page = page;
+        }
+    }
+    /// The search box was typed into.
+    fn search_typed(&mut self) {
+        if self.search.is_empty() && !self.extra.search_conditions() {
+            self.end_search();
+        } else {
+            self.show_search();
+        }
+    }
+    /// Shows the memos of a project in the to-do lists (again: all).
+    fn choose_project(&mut self, p: usize) {
+        self.settings = false;
+        self.project_filter = (self.project_filter != Some(p)).then_some(p);
+        if self.extra.search_mode {
+            self.search_from = None;
+            self.end_search();
+        }
+        if !matches!(self.page, 0 | 2 | 3) {
+            self.page = 0;
+        }
     }
     fn compact_sidebar(&mut self, ui: &mut egui::Ui) {
         let id = egui::Id::new("sidebar_app_icon");
@@ -1186,8 +1267,7 @@ impl App {
             let search = ui.menu_button("   ", |ui| {
                 let r = ui::search_field(ui, &mut self.search, "compact_search", "검색", 220.);
                 if r.changed() {
-                    self.extra.search_mode = !self.search.is_empty();
-                    self.page = 0;
+                    self.search_typed();
                 }
             });
             icons::paint_icon(
@@ -1208,7 +1288,7 @@ impl App {
                         ui,
                         icon,
                         name,
-                        self.page == page && !self.settings,
+                        page_shown(page, self.page) && !self.settings,
                         COMPACT_ICON,
                     )
                     .clicked()
@@ -1239,6 +1319,7 @@ impl App {
         let button = ui.menu_button("   ", |ui| {
             ui.set_min_width(180.);
             let mut any = false;
+            let mut chosen = None;
             for (i, p) in self.data.projects.iter().enumerate() {
                 if self.extra.hidden_projects.contains(&i)
                     || self.extra.deleted_projects.contains(&i)
@@ -1253,15 +1334,15 @@ impl App {
                 )
                 .clicked()
                 {
-                    self.project_filter = if selected { None } else { Some(i) };
-                    if !matches!(self.page, 0 | 2 | 3) {
-                        self.page = 0;
-                    }
+                    chosen = Some(i);
                     ui.close_menu();
                 }
             }
+            if let Some(p) = chosen {
+                self.choose_project(p);
+            }
             if !any {
-                ui::hint(ui, "본문 첫 줄에 #이름 을 입력하면 생성됩니다");
+                ui::hint(ui, "메모에서 프로젝트를 만들면 여기에 나와요");
             }
             ui.separator();
             if ui.button("프로젝트 관리").clicked() {
@@ -1292,6 +1373,12 @@ impl App {
             self.compact_sidebar(ui);
             return;
         }
+        // The window can be moved here as well.
+        let top = egui::Rect::from_min_size(
+            ui.clip_rect().min,
+            Vec2::new(ui.clip_rect().width() - 8., chrome::BAR),
+        );
+        chrome::drag_area(ui, top, true);
         // The original brand banner is present in every light theme.
         ui::banner(ui, ui.available_width().max(16.));
         ui.add_space(10.);
@@ -1304,10 +1391,7 @@ impl App {
             }
             let r = ui::search_field(ui, &mut self.search, "global_search", "검색", width);
             if r.changed() {
-                self.extra.search_mode = !self.search.is_empty();
-                if self.extra.search_mode && !matches!(self.page, 0 | 2 | 3) {
-                    self.page = 0;
-                }
+                self.search_typed();
             }
             if icons::toggle_icon(
                 ui,
@@ -1331,7 +1415,7 @@ impl App {
             if quick.on_hover_text("새 스티커 메모").clicked() {
                 self.new_sticker();
             }
-            if icons::icon_button(ui, icons::Icon::Sidebar, "사이드바 접기").clicked() {
+            if icons::icon_button(ui, icons::Icon::Sidebar, "메뉴 접기").clicked() {
                 self.sidebar = false;
             }
         });
@@ -1356,7 +1440,7 @@ impl App {
             let r = studio::nav_button(
                 ui,
                 name,
-                self.page == page && !self.settings,
+                page_shown(page, self.page) && !self.settings,
                 icon,
                 badge,
                 false,
@@ -1390,6 +1474,7 @@ impl App {
             .min_scrolled_height(0.)
             .show(ui, |ui| {
                 let mut any = false;
+                let mut chosen = None;
                 for (i, p) in self.data.projects.iter().enumerate() {
                     if self.extra.hidden_projects.contains(&i)
                         || self.extra.deleted_projects.contains(&i)
@@ -1404,16 +1489,16 @@ impl App {
                     )
                     .clicked()
                     {
-                        self.project_filter = if selected { None } else { Some(i) };
-                        if !matches!(self.page, 0 | 2 | 3) {
-                            self.page = 0;
-                        }
+                        chosen = Some(i);
                     }
+                }
+                if let Some(p) = chosen {
+                    self.choose_project(p);
                 }
                 if !any {
                     ui.horizontal(|ui| {
                         ui.add_space(8.);
-                        ui::hint(ui, "본문 첫 줄에 #이름 을 입력하면 생성됩니다");
+                        ui::hint(ui, "메모에서 프로젝트를 만들면 여기에 나와요");
                     });
                 }
             });
@@ -1539,7 +1624,11 @@ impl App {
         widths.wiki_detail = self.extra.wiki_detail_width;
         widths.catalog = self.catalog.panes;
         self.prefs.cal_theme = self.cal.theme;
-        if self.prefs.hidden_pages.contains(&self.page) || !PAGES.iter().any(|p| p.0 == self.page) {
+        let shown = |p: usize| !self.prefs.hidden_pages.contains(&p);
+        if !PAGES
+            .iter()
+            .any(|p| page_shown(p.0, self.page) && shown(p.0))
+        {
             self.page = 0;
         }
         if self.prefs != self.prefs_saved {
@@ -1565,17 +1654,27 @@ impl App {
         }
     }
 }
-/// Navigation pages: (page index, label, icon) in display order.
-pub const PAGES: [(usize, &str, icons::Icon); 8] = [
+/// Navigation pages: (page index, label, icon) in display order. Page 3 is
+/// the other half of 할 일: what is due after today.
+pub const PAGES: [(usize, &str, icons::Icon); 7] = [
     (0, "내 작업실", icons::Icon::Home),
-    (2, "오늘의 할일", icons::Icon::Today),
-    (3, "다음에 할일", icons::Icon::Upcoming),
+    (2, "할 일", icons::Icon::Today),
     (5, "캘린더", icons::Icon::Calendar),
-    (4, "전체메모", icons::Icon::Notes),
-    (1, "나만의 위키", icons::Icon::Book),
-    (6, "편의기능", icons::Icon::Grid),
-    (7, "클립보드 히스토리", icons::Icon::Menu),
+    (4, "전체 메모", icons::Icon::Notes),
+    (1, "위키", icons::Icon::Book),
+    (6, "모아보기", icons::Icon::Grid),
+    (7, "클립보드", icons::Icon::Copy),
 ];
+/// The menu entry `entry` stands for the open page.
+fn page_shown(entry: usize, open: usize) -> bool {
+    entry == open || (entry == 2 && open == 3)
+}
+fn page_name(page: usize) -> &'static str {
+    PAGES
+        .iter()
+        .find(|p| page_shown(p.0, page))
+        .map_or("OhMemoJang", |p| p.1)
+}
 fn shorten(s: &str, n: usize) -> String {
     let s = s.replace('\n', " ");
     if s.chars().count() > n {
@@ -1710,19 +1809,15 @@ mod workspace_layout_tests {
     #[test]
     fn themes_keep_workspace_controls_in_the_same_places() {
         let pages: &[(usize, bool, &[&str])] = &[
-            (2, false, &["+ 새 일정", "정기 일정 포함", "미리보기"]),
-            (3, false, &["+ 새 일정", "생성일 기준", "미리보기"]),
+            (2, false, &["+ 새 일정", "할 일", "다음", "미리보기"]),
+            (3, false, &["+ 새 일정", "할 일", "미리보기"]),
             (
                 4,
                 false,
                 &["프로젝트 보기", "관계 보드", "프로젝트 구조", "미리보기"],
             ),
             (1, false, &["+  새 폴더", "영역 1", "영역 2"]),
-            (
-                5,
-                false,
-                &["오늘", "근무자 보기", "화", "+ 이 날짜에 스티커"],
-            ),
+            (5, false, &["오늘", "작성일", "화", "+ 이 날짜에 스티커"]),
             (6, false, &["업무일지", "표 모아보기", "휴지통", "날짜별"]),
             (0, true, &["일반", "백업", "Windows 시작 시 자동 실행"]),
         ];

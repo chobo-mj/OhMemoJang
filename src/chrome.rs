@@ -6,8 +6,8 @@ use eframe::egui::{
     StrokeKind, Ui, Vec2, ViewportCommand, ViewportId, WidgetInfo, WidgetType,
 };
 
-/// Height of the bar with the main window's buttons.
-pub const BAR: f32 = 34.;
+/// Height of the bar with the main window's title and buttons.
+pub const BAR: f32 = 46.;
 const BUTTON: Vec2 = Vec2::new(44., BAR);
 
 /// The window moves with the pointer where nothing else is in `rect`. With
