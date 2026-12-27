@@ -46,7 +46,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
     GetMenu, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW,
     RegisterClassExW, RegisterWindowMessageA, SetCursor, SetWindowPos, TranslateMessage,
-    KillTimer, SetTimer, GWL_EXSTYLE, HTMAXBUTTON, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
+    GetForegroundWindow, GetWindow, IsWindowVisible, KillTimer, SetForegroundWindow, SetTimer,
+    GWL_EXSTYLE, GW_OWNER, HTMAXBUTTON, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
     WM_NCLBUTTONUP, WM_NCMOUSEMOVE, WM_NCPAINT, WM_TIMER,
     CREATESTRUCTW, GIDC_ARRIVAL, GIDC_REMOVAL, GWL_STYLE, GWL_USERDATA, HTCAPTION, HTCLIENT,
     MINMAXINFO, MNC_CLOSE, MSG, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_REMOVE, PT_PEN,
@@ -1032,6 +1033,25 @@ fn normalize_pointer_pressure(pressure: u32) -> Option<Force> {
     }
 }
 
+/// OhMemoJang: a pressed button says where the pointer is. Windows can report that the mouse left
+/// although it is there (a window came or went under it), and a press without a known place gets
+/// lost: the click would seem to do nothing.
+fn pointer_is_at(window: HWND, lparam: LPARAM, userdata: &WindowData) {
+    let x = super::get_x_lparam(lparam as u32) as i32;
+    let y = super::get_y_lparam(lparam as u32) as i32;
+    let position = PhysicalPosition::new(x as f64, y as f64);
+    let known = {
+        let mut w = userdata.window_state_lock();
+        w.mouse.last_position.replace(position) == Some(position)
+    };
+    if !known {
+        userdata.send_event(Event::WindowEvent {
+            window_id: RootWindowId(WindowId(window)),
+            event: WindowEvent::CursorMoved { device_id: DEVICE_ID, position },
+        });
+    }
+}
+
 /// Emit a `ModifiersChanged` event whenever modifiers have changed.
 /// Returns the current modifier state
 fn update_modifiers(window: HWND, userdata: &WindowData) {
@@ -1876,6 +1896,8 @@ unsafe fn public_window_callback_inner(
             {
                 let mut w = userdata.window_state_lock();
                 w.mouse.set_cursor_flags(window, |f| f.set(CursorFlags::IN_WINDOW, false)).ok();
+                // OhMemoJang: coming back to the very same place is a move.
+                w.mouse.last_position = None;
             }
 
             userdata.send_event(Event::WindowEvent {
@@ -1948,6 +1970,7 @@ unsafe fn public_window_callback_inner(
             unsafe { capture_mouse(window, &mut userdata.window_state_lock()) };
 
             update_modifiers(window, userdata);
+            pointer_is_at(window, lparam, userdata);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
@@ -1980,6 +2003,7 @@ unsafe fn public_window_callback_inner(
             unsafe { capture_mouse(window, &mut userdata.window_state_lock()) };
 
             update_modifiers(window, userdata);
+            pointer_is_at(window, lparam, userdata);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
@@ -2012,6 +2036,7 @@ unsafe fn public_window_callback_inner(
             unsafe { capture_mouse(window, &mut userdata.window_state_lock()) };
 
             update_modifiers(window, userdata);
+            pointer_is_at(window, lparam, userdata);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
@@ -2045,6 +2070,7 @@ unsafe fn public_window_callback_inner(
             unsafe { capture_mouse(window, &mut userdata.window_state_lock()) };
 
             update_modifiers(window, userdata);
+            pointer_is_at(window, lparam, userdata);
 
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
@@ -2642,6 +2668,17 @@ unsafe fn public_window_callback_inner(
 
         _ => {
             if msg == DESTROY_MSG_ID.get() {
+                // OhMemoJang: the keyboard goes back to the window this one belongs to. Left to
+                // itself Windows may pick any other window of the program.
+                unsafe {
+                    let owner = GetWindow(window, GW_OWNER);
+                    if owner != 0
+                        && GetForegroundWindow() == window
+                        && IsWindowVisible(owner) != 0
+                    {
+                        SetForegroundWindow(owner);
+                    }
+                }
                 unsafe { DestroyWindow(window) };
                 result = ProcResult::Value(0);
             } else if msg == SET_RETAIN_STATE_ON_SIZE_MSG_ID.get() {

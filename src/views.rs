@@ -13,6 +13,11 @@ fn dragged_sticker_bar(cell: Rect, pointer: egui::Pos2, height: f32) -> Rect {
         Vec2::new((cell.width() - 8.).clamp(28., 220.), height),
     )
 }
+/// The calendar's days stay readable down to this width (points).
+pub const GRID_MIN: f32 = 430.;
+/// From this width on the day's schedule has room beside the days.
+pub const SIDE_BY_SIDE: f32 = GRID_MIN + 232.;
+
 impl App {
     /// What the list shows, on one line: the project, the ways to look at it,
     /// and a new schedule.
@@ -27,7 +32,9 @@ impl App {
     }
     fn project_filter_combo(&mut self, ui: &mut egui::Ui) {
         let combo = egui::ComboBox::from_id_salt(ui.id().with("projects"))
-            .width(150_f32.min(ui.available_width()))
+            // Beside it the view menu and the button for a new schedule.
+            .width((ui.available_width() - 134.).clamp(90., 150.))
+            .truncate()
             .selected_text(format!(
                 "# {}",
                 crate::refinements::project_label(self.project_filter, &self.data.projects)
@@ -600,6 +607,8 @@ impl App {
         let tiles = ui::variant(ui) == 2;
         // The detached calendar keeps its own header spacing.
         let spaced_header = tiles && ui.ctx().viewport_id() != crate::main_viewport();
+        // Narrower than this the month and the choice below it share no line.
+        let roomy = ui.available_width() >= GRID_MIN;
         ui.horizontal(|ui| {
             ui.set_min_height(32.);
             if spaced_header {
@@ -658,13 +667,16 @@ impl App {
                         toggled = true;
                     }
                 }
-                ui::segmented(
-                    ui,
-                    &mut self.desktop.calendar_basis,
-                    &["작성일", "일정", "알람"],
-                );
+                if roomy {
+                    let basis = &mut self.desktop.calendar_basis;
+                    ui::segmented(ui, basis, &["작성일", "일정", "알람"]);
+                }
             });
         });
+        if !roomy {
+            let basis = &mut self.desktop.calendar_basis;
+            ui::segmented(ui, basis, &["작성일", "일정", "알람"]);
+        }
         ui.add_space(if spaced_header { 14. } else { 10. });
         let width = ui.available_width().max(280.);
         let col = width / 7.;
@@ -1017,14 +1029,16 @@ impl App {
         } else {
             self.prefs.cal_side_page
         };
-        let toggled = if side {
+        // On a small screen the day's schedule goes below by itself.
+        let fits = ui.available_width() >= SIDE_BY_SIDE;
+        let toggled = if side && fits {
             self.calendar_side_by_side(ui, work)
         } else {
             egui::ScrollArea::vertical()
                 .id_salt(("calendar_scroll", work))
                 .drag_to_scroll(false)
                 .show(ui, |ui| {
-                    let t = self.calendar_grid_with(ui, Some(false));
+                    let t = self.calendar_grid_with(ui, fits.then_some(false));
                     self.calendar_day_detail(ui);
                     t
                 })
@@ -1045,7 +1059,7 @@ impl App {
         let (height, total) = (rect.height(), rect.width());
         let handle_w = 12.;
         let min_right = 220.0_f32.min((total - handle_w) * 0.5);
-        let max_right = (total - handle_w - 320.).max(min_right);
+        let max_right = (total - handle_w - GRID_MIN).max(min_right);
         let page = usize::from(work);
         let saved = self.prefs.main_widths.calendar_detail[page];
         let width = if saved > 0. { saved } else { total * 0.38 };
@@ -1128,7 +1142,12 @@ impl App {
             );
             let new_memo = self.stand_allows(crate::calendar_dock::StandFeature::NewMemo);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if new_memo && ui.button("+ 이 날짜에 스티커").clicked() {
+                if new_memo
+                    && ui
+                        .button("+ 스티커")
+                        .on_hover_text("이 날짜로 새 스티커 메모")
+                        .clicked()
+                {
                     self.new_sticker_on(self.day);
                 }
             });
@@ -2658,7 +2677,7 @@ mod schedule_button_tests {
 mod calendar_side_tests {
     use super::*;
 
-    /// y of the "+ 이 날짜에 스티커" button in one frame of `calendar_main`.
+    /// y of the "+ 스티커" button in one frame of `calendar_main`.
     fn detail_y(app: &mut App, work: bool) -> Option<f32> {
         let ctx = egui::Context::default();
         let mut found = None;
@@ -2680,7 +2699,7 @@ mod calendar_side_tests {
                 while let Some(sh) = stack.pop() {
                     match sh {
                         egui::Shape::Vec(v) => stack.extend(v.iter()),
-                        egui::Shape::Text(t) if t.galley.job.text.contains("이 날짜에 스티커") => {
+                        egui::Shape::Text(t) if t.galley.job.text == "+ 스티커" => {
                             found = Some(t.pos.y)
                         }
                         _ => {}

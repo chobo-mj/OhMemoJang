@@ -118,7 +118,7 @@ impl App {
                     }
                     self.restore_note(i);
                     if let Some(w) = self.studio.windows.get_mut(&i).filter(|_| open) {
-                        w.open = true;
+                        w.bring_back();
                     }
                 }
             }

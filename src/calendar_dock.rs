@@ -857,9 +857,10 @@ mod standing_tests {
     }
 
     #[test]
-    fn nothing_dropped_on_a_standing_calendar_becomes_a_schedule() {
+    fn nothing_dropped_on_a_calendar_that_only_stands_there_becomes_a_schedule() {
         let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 17).unwrap();
         let mut app = App::sample(day);
+        app.prefs.stand_input = false;
         let cell = Rect::from_min_max(Pos2::new(200., 10.), Pos2::new(300., 100.));
         app.cal_cells.insert(
             egui::ViewportId::from_hash_of("calendar"),

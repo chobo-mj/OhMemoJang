@@ -1911,6 +1911,8 @@ fn content_impl(
         .max_height(body_height)
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            // Filled in once the text is laid out; it lies below the text.
+            let marks = ui.painter().add(egui::Shape::Noop);
             let text = &mut doc.tabs[doc.active].body;
             let output = egui::TextEdit::multiline(text)
                 .id(text_id)
@@ -1957,7 +1959,7 @@ fn content_impl(
                     }
                 }
             }
-            paint_found(ui, doc, &output);
+            paint_found(ui, doc, &output, marks);
             paint_pictures(ui, doc, id, &output, &pictures);
             paint_tables(ui, doc, id, &output, &tables, &font, &bold_font);
             show_links(ui, doc, id);
@@ -3641,8 +3643,14 @@ fn show_links(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
     });
 }
 /// Marks what the find bar found: every match, and the current one stronger.
-fn paint_found(ui: &egui::Ui, doc: &mut Document, output: &egui::text_edit::TextEditOutput) {
+fn paint_found(
+    ui: &egui::Ui,
+    doc: &mut Document,
+    output: &egui::text_edit::TextEditOutput,
+    below: egui::layers::ShapeIdx,
+) {
     let follow = std::mem::take(&mut doc.found.follow);
+    let mut shapes = vec![];
     let clip = ui.clip_rect();
     let place = |index, prefer_next_row| {
         let cursor = CCursor {
@@ -3662,21 +3670,24 @@ fn paint_found(ui: &egui::Ui, doc: &mut Document, output: &egui::text_edit::Text
             continue;
         }
         let color = if here {
-            Color32::from_rgba_unmultiplied(255, 140, 0, 120)
+            Color32::from_rgb(255, 176, 64)
         } else {
-            Color32::from_rgba_unmultiplied(255, 200, 40, 80)
+            Color32::from_rgba_unmultiplied(255, 205, 60, 130)
         };
         let mut line = first;
         for at in range.clone() {
             // A match may go on in the next line.
             let (from, to) = (place(at, true), place(at + 1, false));
             if (from.top() - line.top()).abs() > 1. {
-                ui.painter().rect_filled(line, 2., color);
+                shapes.push(egui::Shape::rect_filled(line, 2., color));
                 line = from;
             }
             line = line.union(to);
         }
-        ui.painter().rect_filled(line, 2., color);
+        shapes.push(egui::Shape::rect_filled(line, 2., color));
+    }
+    if !shapes.is_empty() {
+        ui.painter().set(below, egui::Shape::Vec(shapes));
     }
 }
 /// The image a Ctrl+V should insert: the clipboard's picture, but only when

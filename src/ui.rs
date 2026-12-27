@@ -1167,6 +1167,12 @@ pub fn dialog<R>(
     let mut close = false;
     let mut list_open = false;
     let raise = ctx.data_mut(|d| d.remove_temp::<bool>(raise_key(vid)).unwrap_or(false));
+    if first {
+        // Once more in the next frame: what opened it (a menu that closes)
+        // may still give the keyboard to another window in this one.
+        ctx.data_mut(|d| d.insert_temp(raise_key(vid), true));
+        ctx.request_repaint();
+    }
     ctx.show_viewport_immediate(vid, builder, |ctx, class| {
         in_program_look(ctx, || {
             crate::tutorial::mark(ctx, crate::tutorial::Spot::Popup, ctx.screen_rect());
@@ -1330,8 +1336,11 @@ pub fn search_field(
         c.muted,
     );
     let inner = Rect::from_min_max(rect.min + Vec2::new(26., 0.), rect.max - Vec2::new(6., 0.));
-    ui.put(
-        inner,
+    // In a child: what comes next goes beside the whole field, not beside
+    // the text in it.
+    let layout = egui::Layout::centered_and_justified(egui::Direction::TopDown);
+    let mut field = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
+    field.add(
         egui::TextEdit::singleline(text)
             .id(edit_id)
             .frame(false)

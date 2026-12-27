@@ -162,7 +162,6 @@ impl ClipboardHistory {
                     "기록 검색",
                     200.,
                 );
-                ui.add_space(4.);
                 if r.changed() {
                     self.search_edited = now;
                 }

@@ -393,10 +393,21 @@ impl App {
         }
         if !(done || shown.escape) {
             w.menu = Some(m);
-        } else if shown.focused && w.open {
+        } else if shown.focused && w.open && !self.dialog_waits() && !w.help {
             // The keyboard goes back to the memo.
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
+    }
+
+    /// A dialog was just asked for: it takes the keyboard, not the memo.
+    fn dialog_waits(&self) -> bool {
+        let d = &self.desktop;
+        d.schedule.is_some()
+            || d.reminder_target.is_some()
+            || d.lock_target.is_some()
+            || d.purge_target.is_some()
+            || d.settings_dialog.is_some()
+            || self.studio.font_dialog.is_some()
     }
 
     /// Everything a memo can do. Returns true once the panel should close.

@@ -1079,10 +1079,12 @@ impl App {
         self.settings_from = self.page;
         if self.split && self.page == 0 && !self.settings {
             // Side by side needs room for two panes; each layout keeps its own width.
-            let side = usize::from(self.prefs.cal_side_work);
-            let id = egui::Id::new(if side == 1 { "split_side" } else { "split" });
             let available = ctx.available_rect();
-            let max_width = (available.width() - 210.).max(380.);
+            // The list keeps room for its buttons, 40 are margins.
+            let max_width = (available.width() - 300.).max(380.);
+            let fits = max_width - 40. >= views::SIDE_BY_SIDE;
+            let side = usize::from(self.prefs.cal_side_work && fits);
+            let id = egui::Id::new(if side == 1 { "split_side" } else { "split" });
             let width = self.prefs.main_widths.work_calendar[side].clamp(380., max_width);
             // SidePanel remembers the last layout even when the window gets
             // narrower. Seed it from the saved user width, clamped for this frame.
@@ -1870,7 +1872,7 @@ mod workspace_layout_tests {
                 &["목록", "관계 보드", "프로젝트 구조", "미리보기"],
             ),
             (1, false, &["영역 1", "영역 2"]),
-            (5, false, &["오늘", "작성일", "화", "+ 이 날짜에 스티커"]),
+            (5, false, &["오늘", "작성일", "화", "+ 스티커"]),
             (6, false, &["업무일지", "즐겨찾기", "휴지통", "날짜별"]),
             (0, true, &["일반", "백업", "Windows 시작 시 자동 실행"]),
         ];

@@ -915,6 +915,17 @@ mod tests {
     }
 
     #[test]
+    fn a_window_place_is_written_and_read_back() {
+        let p = Placement {
+            normal: [-1900, 40, -300, 900],
+            maximized: true,
+        };
+        assert_eq!(Placement::from_text(&p.to_text()), Some(p));
+        for bad in ["", "1,2,3", "0,0,50,50,1", "a,b,c,d,e", "0,0,900,700"] {
+            assert_eq!(Placement::from_text(bad), None, "{bad}");
+        }
+    }
+    #[test]
     fn memos_stack_below_the_main_window_in_order() {
         let _alone = alone();
         let all @ [c, main, a, other, b] = stack::<5>(false);

@@ -678,7 +678,8 @@ impl App {
         self.desktop
             .deleted_at
             .insert(i, Local::now().naive_local());
-        let mut open = false;
+        // Asked for in its own window, that is closed by its own code.
+        let mut open = self.studio.building == Some(i);
         if let Some(w) = self.studio.windows.get_mut(&i) {
             open = std::mem::replace(&mut w.open, false);
         }
@@ -1014,10 +1015,6 @@ impl App {
                             &mut self.desktop.reminder_hour,
                             &mut self.desktop.reminder_minute,
                         );
-                        crate::ui::hint(
-                            ui,
-                            "시각이 되면 소리와 함께 화면 오른쪽 아래에 알림 창이 뜹니다",
-                        );
                         ui.add_space(6.);
                         let n = &mut self.data.notes[i];
                         ui.horizontal_wrapped(|ui| {
@@ -1064,11 +1061,10 @@ impl App {
                             n.alarm_more.remove(k);
                         }
                         add_extra = ui
-                            .add_enabled(
-                                !passed,
-                                egui::Button::new("고른 시각을 추가 알람으로 넣기"),
+                            .add_enabled(!passed, egui::Button::new("＋ 이 시각에도 알림"))
+                            .on_hover_text(
+                                "고른 날짜와 시각을 알람으로 하나 더 넣어요. 여러 개 둘 수 있어요",
                             )
-                            .on_hover_text("한 메모에 알람을 여러 개 둘 수 있어요")
                             .clicked();
                         ui.add_space(4.);
                         let repeats = n.alarm_repeat != 0;

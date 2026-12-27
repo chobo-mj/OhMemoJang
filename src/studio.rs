@@ -228,6 +228,19 @@ impl Window {
         self.reopening = false;
     }
 
+    /// Shows a closed window again just as it was (its memo was deleted, and
+    /// that is taken back).
+    pub(crate) fn bring_back(&mut self) {
+        self.open = true;
+        self.applied = None;
+        self.native.cancel();
+        self.place = self.place.or(self.last_pos);
+        if self.place.is_some() {
+            self.center = false;
+        }
+        self.focus = true;
+    }
+
     /// Whether the window has been somewhere on screen (reopening puts it
     /// back there).
     pub fn has_place(&self) -> bool {
@@ -377,6 +390,8 @@ pub struct Studio {
     pub(crate) edge: edge::Runtime,
     raw_date_drop: Option<(usize, f64)>,
     pub windows: BTreeMap<usize, Window>,
+    /// The memo whose window is being built: it is not in `windows` then.
+    pub(crate) building: Option<usize>,
     pub help: bool,
     pub drag: Option<StickerDrag>,
     /// When the main window was last built in full, and `lists::CHANGES` then.
@@ -1482,6 +1497,7 @@ impl App {
             let Some(mut w) = self.studio.windows.remove(&i) else {
                 continue;
             };
+            self.studio.building = Some(i);
             if self.data.notes[i].deleted
                 || (!self.visible(i) && !(self.extra.search_mode && self.extra.include_hidden))
             {
@@ -2131,6 +2147,7 @@ impl App {
             self.extra.edit_occurrence = previous_occurrence;
             self.studio.windows.insert(i, w);
         }
+        self.studio.building = None;
         if rested {
             // Once the pointer stops, every window is built once more.
             root.request_repaint_after(std::time::Duration::from_secs_f64(REST_MAX + 0.05));
