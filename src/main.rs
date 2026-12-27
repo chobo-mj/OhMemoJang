@@ -1103,6 +1103,7 @@ impl App {
                 } else {
                     egui::ScrollArea::vertical()
                         .id_salt(("page_scroll", self.page))
+                        .auto_shrink(false)
                         .show(ui, |ui| {
                             ui.set_width((ui.available_width() - 10.).max(200.));
                             match self.page {
@@ -1814,7 +1815,7 @@ mod workspace_layout_tests {
             (
                 4,
                 false,
-                &["프로젝트 보기", "관계 보드", "프로젝트 구조", "미리보기"],
+                &["목록", "관계 보드", "프로젝트 구조", "미리보기"],
             ),
             (1, false, &["+  새 폴더", "영역 1", "영역 2"]),
             (5, false, &["오늘", "작성일", "화", "+ 이 날짜에 스티커"]),

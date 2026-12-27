@@ -565,7 +565,7 @@ impl App {
     /// and folder views, each kept on its own.
     pub(crate) fn catalog_view_settings(&mut self, ui: &mut egui::Ui) {
         let mut tab = self.catalog.revamp.settings_view.min(FOLDER_TAB);
-        ui::segmented(ui, &mut tab, &["프로젝트 보기", "폴더 보기"]);
+        ui::segmented(ui, &mut tab, &["프로젝트", "폴더"]);
         self.catalog.revamp.settings_view = tab;
         ui::hint(
             ui,

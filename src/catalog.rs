@@ -776,9 +776,9 @@ impl App {
             ui,
             &mut self.catalog.tab,
             &[
-                ("프로젝트 보기", Icon::Grid),
-                ("폴더 보기", Icon::Folder),
-                ("전체 메모 보기", Icon::Notes),
+                ("프로젝트", Icon::Grid),
+                ("폴더", Icon::Folder),
+                ("목록", Icon::Notes),
                 ("관계 보드", Icon::Arrange),
             ],
         );

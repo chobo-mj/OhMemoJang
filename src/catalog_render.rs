@@ -204,6 +204,20 @@ pub(super) struct Spec {
 }
 
 impl Spec {
+    /// Used often enough to be a button of its own.
+    fn at_hand(&self) -> bool {
+        match self.tool {
+            Tool::NewMemo
+            | Tool::NewFolder
+            | Tool::Sort
+            | Tool::Filter
+            | Tool::View
+            | Tool::Select => true,
+            // Only when there is something to undo.
+            Tool::Undo => self.enabled,
+            _ => false,
+        }
+    }
     fn new(tool: Tool, icon: Icon, name: impl Into<String>, tip: impl Into<String>) -> Self {
         Self {
             tool,
@@ -1089,9 +1103,15 @@ impl App {
                 self.revamp_search_field(ui, &mut edits, w);
             });
         } else {
-            let tools = self.revamp_tools();
+            let mut tools = self.revamp_tools();
+            // A few at hand, the rest by name behind one button. While memos
+            // are being selected all of them are about the selection.
+            let first = |s: &Spec| self.catalog.selection.active || s.at_hand();
+            tools.sort_by_key(|s| !first(s));
+            let at_hand = tools.iter().filter(|s| first(s)).count();
             let widths: Vec<f32> = tools.iter().map(|spec| spec.width(ui)).collect();
-            let shown = Self::revamp_tools_fit(&widths, total - eye_w - search_w - TOOL_SPACING);
+            let shown = Self::revamp_tools_fit(&widths, total - eye_w - search_w - TOOL_SPACING)
+                .min(at_hand);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = TOOL_SPACING;
                 for spec in &tools[..shown] {
@@ -1156,13 +1176,8 @@ impl App {
                     }
                     if shown < tools.len() {
                         let rest = &tools[shown..];
-                        let (_, inner) = icons::icon_menu_button(
-                            ui,
-                            Icon::More,
-                            &format!("추가 작업 — {}개", rest.len()),
-                            true,
-                            "",
-                            |ui| {
+                        let (_, inner) =
+                            icons::icon_menu_button(ui, Icon::More, "더 보기", true, "", |ui| {
                                 let mut picked = None;
                                 for spec in rest {
                                     if let Some(a) = self.revamp_tool_overflow(ui, spec, &mut edits)
@@ -1174,8 +1189,7 @@ impl App {
                                     ui.close_menu();
                                 }
                                 picked
-                            },
-                        );
+                            });
                         if let Some(Some(a)) = inner {
                             act = Some(a);
                         }
@@ -2126,7 +2140,7 @@ mod tests {
     }
 
     /// Buttons that are tabs: text is their meaning (SPEC 3.5).
-    const TABS: [&str; 4] = ["프로젝트 보기", "폴더 보기", "전체 메모 보기", "관계 보드"];
+    const TABS: [&str; 4] = ["프로젝트", "폴더", "목록", "관계 보드"];
 
     /// Every button has a name and shows no text of its own.
     fn icon_only(out: &egui::FullOutput) -> HashMap<u64, Node> {
@@ -2204,13 +2218,9 @@ mod tests {
         let buttons = icon_only(&out);
         for (label, toggled, disabled) in [
             ("새 폴더 — 최상위에 만듭니다", None, false),
-            ("최상위 — ", Some(Toggled::True), false),
-            ("수동 정렬 — 꺼짐", Some(Toggled::False), false),
-            ("색상 및 스타일", None, true),
             ("정렬 — 최근순", None, false),
             ("여러 개 선택 — 꺼짐", Some(Toggled::False), false),
-            ("실행 취소 (Ctrl+Z)", None, true),
-            ("다시 실행 (Ctrl+Shift+Z)", None, true),
+            ("더 보기", None, false),
             ("보기 설정 — ", None, false),
             ("숨긴 폴더 관리 — 0개 숨김", None, false),
         ] {
@@ -2221,6 +2231,27 @@ mod tests {
                 "{label}"
             );
         }
+        // What is used less often is in the menu, by name.
+        let more = by_label(&buttons, "더 보기").rect;
+        click_at(&mut app, &ctx, 1200., more.center());
+        let menu = nodes(&run(&mut app, &ctx, 1200., Vec::new()), Role::Button);
+        for (label, toggled, disabled) in [
+            ("최상위", Some(Toggled::True), false),
+            ("수동 정렬", Some(Toggled::False), false),
+            ("색상 및 스타일", None, true),
+            ("즐겨찾기", Some(Toggled::False), true),
+            ("모두 펼치기", None, false),
+            ("실행 취소", None, true),
+            ("다시 실행", None, true),
+        ] {
+            let node = by_label(&menu, label);
+            assert_eq!(
+                (node.toggled, node.disabled),
+                (toggled, disabled),
+                "{label}"
+            );
+        }
+        click_at(&mut app, &ctx, 1200., egui::pos2(700., 700.));
         // 완료·위키 그룹 펼치기 moved from the toolbar into the view menu
         // (M5.6), with their icons (VIEW_TOGGLES) and on states.
         assert!(!buttons
@@ -2532,9 +2563,9 @@ mod tests {
         }
         let expected = [
             "새 폴더 — 최상위에 만듭니다",
-            "최상위 — 폴더 선택을 풀고 새 폴더를 최상위에 만듭니다",
-            "수동 정렬 — 꺼짐 (켜면 메모를 끌어 순서를 바꿉니다)",
             "정렬 — 최근순",
+            "필터 — 꺼짐",
+            "여러 개 선택 — 꺼짐",
         ];
         let toolbar: Vec<&str> = order
             .iter()
@@ -2548,8 +2579,8 @@ mod tests {
                 "{disabled} is skipped: {order:?}"
             );
         }
-        // Back to 수동 정렬 with Shift+Tab, then Space switches it.
-        let manual = "수동 정렬 — 꺼짐 (켜면 메모를 끌어 순서를 바꿉니다)";
+        // Back to 여러 개 선택 with Shift+Tab, then Space switches it.
+        let manual = "여러 개 선택 — 꺼짐";
         for _ in 0..24 {
             let out = run(&mut app, &ctx, 1200., Vec::new());
             if focused_label(&ctx, &out) == manual {
@@ -2568,17 +2599,18 @@ mod tests {
             1200.,
             key(egui::Key::Space, egui::Modifiers::NONE),
         );
-        assert!(app.catalog.folder_manual, "Space toggles");
+        assert!(app.catalog.selection.active, "Space toggles");
         let out = run(&mut app, &ctx, 1200., Vec::new());
         assert_eq!(
             nodes(&out, Role::Button)
                 .values()
-                .find(|n| n.label.starts_with("수동 정렬"))
+                .find(|n| n.label.starts_with("여러 개 선택"))
                 .and_then(|n| n.toggled),
             Some(Toggled::True),
             "the on state is told"
         );
-        // Shift+Tab twice reaches 새 폴더; Enter makes exactly one folder.
+        app.revamp_tool(Tool::Select);
+        // Shift+Tab reaches 새 폴더; Enter makes exactly one folder.
         let folders = app.catalog.folders.len();
         for _ in 0..24 {
             let out = run(&mut app, &ctx, 1200., Vec::new());
@@ -2643,11 +2675,11 @@ mod tests {
             );
             by_label(&buttons, "숨긴 폴더 관리 — ");
             if width < 600. {
-                let more = by_label(&buttons, "추가 작업 — ");
+                let more = by_label(&buttons, "더 보기");
                 assert!(more.rect.right() <= width);
             } else {
                 assert!(
-                    !buttons.values().any(|n| n.label.starts_with("추가 작업")),
+                    !buttons.values().any(|n| n.label.starts_with("더 보기")),
                     "everything fits at {width}"
                 );
                 by_label(&buttons, "다시 실행");
@@ -2668,7 +2700,7 @@ mod tests {
         }
         // More shows the rest as icon + name commands, and they work.
         let out = settle(&mut app, &ctx, 300.);
-        let more = by_label(&nodes(&out, Role::Button), "추가 작업 — ").rect;
+        let more = by_label(&nodes(&out, Role::Button), "더 보기").rect;
         let click = |pressed| egui::Event::PointerButton {
             pos: more.center(),
             button: egui::PointerButton::Primary,

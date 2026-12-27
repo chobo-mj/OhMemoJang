@@ -2877,28 +2877,19 @@ pub(super) mod tests {
             [NodeKey::Folder(1)]
         );
         let out = run(&mut app, &ctx, 1200., vec![]);
-        click(
-            &mut app,
-            &ctx,
-            1200.,
-            button(&out, "즐겨찾기 — ‘B’ 추가").center(),
-        );
+        button(&out, "더 보기");
+        app.revamp_tool(super::super::render::Tool::Favorite);
         assert!(app.catalog.nav.is_favorite(FOLDER_TAB, NodeKey::Folder(1)));
         let out = run(&mut app, &ctx, 1200., vec![]);
         assert!(texts(&out).iter().any(|(t, _)| t == "즐겨찾기"));
-        click(&mut app, &ctx, 1200., button(&out, "모두 접기 — ").center());
+        app.revamp_tool(super::super::render::Tool::CollapseAll);
         assert!(app.catalog.folders.iter().all(|f| !f.open));
         app.revamp_nav_act(super::super::render::NavAct::Empty);
         // The project view: expand everything with the toolbar.
         app.catalog.tab = PROJECT_TAB;
         run(&mut app, &ctx, 1200., vec![]);
-        let out = run(&mut app, &ctx, 1200., vec![]);
-        click(
-            &mut app,
-            &ctx,
-            1200.,
-            button(&out, "모두 펼치기 — ").center(),
-        );
+        app.revamp_tool(super::super::render::Tool::ExpandAll);
+        run(&mut app, &ctx, 1200., vec![]);
         assert!(app
             .catalog
             .project_expanded
