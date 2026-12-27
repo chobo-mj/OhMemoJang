@@ -460,11 +460,7 @@ impl App {
             self.revamp_touch_access(i, now);
         }
         self.active = i;
-        self.extra.edit_occurrence = self.data.notes[i]
-            .occurrence_completed
-            .keys()
-            .next_back()
-            .copied();
+        self.extra.edit_occurrence = self.completion_day(i, None);
         self.editor = true;
         self.sticky = true;
         let new_window = !self.studio.windows.contains_key(&i);

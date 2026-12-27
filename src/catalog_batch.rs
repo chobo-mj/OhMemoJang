@@ -242,7 +242,10 @@ impl App {
             .collect();
         let now = Local::now();
         for &id in ids {
-            if let Some(day) = self.completion_day(id, self.data.notes[id].date) {
+            // All days of a schedule, or the one a repeating memo is due.
+            let n = &self.data.notes[id];
+            let first = n.date.filter(|_| n.repeat.is_none());
+            if let Some(day) = self.completion_day(id, first) {
                 self.complete_span(id, day, value, future, now.naive_local());
             } else {
                 self.done(id, value);

@@ -26,6 +26,9 @@ mod deadline_tests {
         assert!(w.notes[0].done);
     }
 }
+/// A repeating memo is due again within this many days.
+const YEAR: i64 = 370;
+
 #[derive(Clone)]
 pub struct Note {
     pub title: String,
@@ -205,7 +208,7 @@ impl Note {
         } else {
             (last, first)
         };
-        let was_single = self.duration <= 1;
+        let was_single = self.duration <= 1 && self.repeat.is_none();
         let single_completed = if was_single && self.done {
             self.completed
         } else {
@@ -276,14 +279,104 @@ impl Note {
                     && (0..len).any(|k| self.repeat.matches(start, d - Duration::days(k))))
         })
     }
+    /// It is completed day by day: a schedule of several days, or a
+    /// repeating one. A 이날까지 업무 is one task, however long it is.
+    pub fn per_day(&self) -> bool {
+        self.date.is_some() && (!self.repeat.is_none() || (self.duration > 1 && !self.deadline))
+    }
+    /// The first day from `from` on that it is due.
+    pub fn next_on(&self, from: NaiveDate) -> Option<NaiveDate> {
+        if self.repeat.is_none() {
+            return self.days().into_iter().find(|d| *d >= from);
+        }
+        let from = from.max(self.days().first().copied()?);
+        (0..YEAR)
+            .map(|k| from + Duration::days(k))
+            .find(|d| self.occurs(*d))
+    }
+    /// The last day up to `until` that it was due.
+    fn last_on(&self, until: NaiveDate) -> Option<NaiveDate> {
+        let start = self.date?;
+        (0..YEAR)
+            .map(|k| until - Duration::days(k))
+            .take_while(|d| *d >= start)
+            .find(|d| self.occurs(*d))
+    }
+    /// The day that is meant when no day is said: today's, else the last one
+    /// before it that is still open, else the next.
+    pub fn due_day(&self, today: NaiveDate) -> Option<NaiveDate> {
+        let start = self.date?;
+        if self.occurs(today) {
+            return Some(today);
+        }
+        let open = |d: &NaiveDate| !self.occurrence_completed.contains_key(d);
+        if self.repeat.is_none() {
+            return self.days().into_iter().find(open).or(Some(start));
+        }
+        let last = self.last_on(today);
+        last.filter(open).or_else(|| self.next_on(today)).or(last)
+    }
+    /// The run of days (`first`, `last`) that `d` belongs to.
+    pub fn run_of(&self, d: NaiveDate) -> (NaiveDate, NaiveDate) {
+        let len = i64::from(self.duration.max(1));
+        let start = self.date.unwrap_or(d);
+        if self.deadline {
+            return (d, d);
+        }
+        let first = if self.repeat.is_none() {
+            start
+        } else {
+            (0..len)
+                .map(|k| d - Duration::days(k))
+                .find(|s| self.repeat.matches(start, *s))
+                .unwrap_or(d)
+        };
+        (first, first + Duration::days(len - 1))
+    }
+    /// The days for which a list shows a row. A repeating memo is shown once,
+    /// for the day it is due next.
+    pub fn listed(&self, mode: usize, today: NaiveDate) -> Vec<Option<NaiveDate>> {
+        if self.date.is_none() {
+            return vec![None];
+        }
+        if self.repeat.is_none() {
+            return self.days().into_iter().map(Some).collect();
+        }
+        let day = match mode {
+            2 => Some(today).filter(|d| self.occurs(*d)),
+            3 => self.next_on(today + Duration::days(1)),
+            _ => self.due_day(today),
+        };
+        day.into_iter().map(Some).collect()
+    }
+    /// It is due on a day from `from` to `to`.
+    pub fn due_between(&self, from: Option<NaiveDate>, to: Option<NaiveDate>) -> bool {
+        let Some(start) = self.date else {
+            return false;
+        };
+        let next = self.next_on(from.unwrap_or(start));
+        next.is_some_and(|d| to.is_none_or(|to| d <= to))
+    }
     pub fn done_on(&self, d: Option<NaiveDate>) -> bool {
-        if self.duration > 1 && self.date.is_some() && !self.deadline {
+        if self.per_day() {
             d.is_some_and(|d| self.occurrence_completed.contains_key(&d))
         } else {
             self.done
         }
     }
     pub fn refresh_done(&mut self) {
+        if !self.repeat.is_none() && self.date.is_some() {
+            // It has no end, so it is never done as a whole. One that was
+            // (before 2.8 a tick completed all of it) was done that day.
+            if std::mem::take(&mut self.done) && self.occurrence_completed.is_empty() {
+                let at = self.completed.unwrap_or_else(|| Local::now().naive_local());
+                if let Some(day) = self.last_on(at.date()).or(self.date) {
+                    self.occurrence_completed.insert(day, at);
+                }
+            }
+            self.completed = self.occurrence_completed.values().max().copied();
+            return;
+        }
         if self.deadline {
             return;
         }
@@ -432,7 +525,17 @@ impl Workspace {
     }
     pub fn complete(&mut self, i: usize, done: bool, now: DateTime<Local>) {
         let n = &mut self.notes[i];
-        if n.duration > 1 && n.date.is_some() && !n.deadline {
+        if !n.repeat.is_none() && n.date.is_some() {
+            let Some(day) = n.due_day(now.date_naive()) else {
+                return;
+            };
+            if done {
+                n.occurrence_completed.insert(day, now.naive_local());
+            } else {
+                n.occurrence_completed.remove(&day);
+            }
+            n.refresh_done();
+        } else if n.duration > 1 && n.date.is_some() && !n.deadline {
             for d in n.days() {
                 if done {
                     n.occurrence_completed.entry(d).or_insert(now.naive_local());
@@ -514,6 +617,47 @@ mod tests {
         n.set_days(d(5), d(5));
         assert_eq!(n.span(), Some((d(5), d(5))));
         assert!(!n.deadline);
+    }
+    #[test]
+    fn a_repeating_memo_is_completed_day_by_day_and_comes_back() {
+        let d = |n: u32| NaiveDate::from_ymd_opt(2026, 11, n).unwrap();
+        let at = |n: u32| {
+            d(n).and_hms_opt(9, 0, 0)
+                .unwrap()
+                .and_local_timezone(Local)
+                .unwrap()
+        };
+        let mut w = Workspace::sample(d(11));
+        let n = &mut w.notes[0];
+        // Every Friday from the 6th.
+        n.date = Some(d(6));
+        n.repeat = crate::repeat::Repeat::Weekly { every: 1, days: 16 };
+        // This Friday's is done; the last one was not.
+        w.complete(0, true, at(13));
+        let n = &w.notes[0];
+        assert!(n.done_on(Some(d(13))) && !n.done_on(Some(d(6))) && !n.done_on(Some(d(20))));
+        assert!(!n.done, "it goes on");
+        // The day meant without saying one: today's, a missed one, the next.
+        assert_eq!(n.due_day(d(20)), Some(d(20)));
+        assert_eq!(n.due_day(d(21)), Some(d(20)));
+        assert_eq!(n.due_day(d(15)), Some(d(20)));
+        // One row in each list, on the day it is due next.
+        assert_eq!(n.listed(2, d(20)), vec![Some(d(20))]);
+        assert!(n.listed(2, d(19)).is_empty());
+        assert_eq!(n.listed(3, d(20)), vec![Some(d(27))]);
+        assert!(n.due_between(Some(d(24)), Some(d(28))));
+        assert!(!n.due_between(Some(d(21)), Some(d(26))));
+        w.complete(0, false, at(13));
+        assert!(!w.notes[0].done_on(Some(d(13))));
+        // Completed as a whole by an older version: done that day only.
+        let n = &mut w.notes[0];
+        (n.done, n.completed) = (true, Some(d(14).and_hms_opt(8, 0, 0).unwrap()));
+        n.refresh_done();
+        assert!(!n.done && n.done_on(Some(d(13))) && !n.done_on(Some(d(20))));
+        // Three days every other week: the run a day belongs to.
+        n.duration = 3;
+        n.repeat = crate::repeat::Repeat::Weekly { every: 2, days: 16 };
+        assert_eq!(n.run_of(d(21)), (d(20), d(22)));
     }
     #[test]
     fn a_done_memo_stays_done_when_its_days_change() {

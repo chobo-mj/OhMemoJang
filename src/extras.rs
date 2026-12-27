@@ -264,9 +264,7 @@ impl App {
                     self.extra.created_to,
                 ))
             && (!self.extra.search_scheduled
-                || n.days().into_iter().any(|d| {
-                    date_matches(Some(d), self.extra.scheduled_from, self.extra.scheduled_to)
-                }))
+                || n.due_between(self.extra.scheduled_from, self.extra.scheduled_to))
             && crate::refinements::project_match(self.extra.search_project, n.project)
             && (!self.extra.image || (!n.locked && (n.has_image || n.document.has_images())))
             && (!self.extra.table || (!n.locked && (n.has_table || n.document.has_tables())))

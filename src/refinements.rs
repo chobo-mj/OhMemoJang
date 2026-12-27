@@ -118,24 +118,17 @@ fn scope_card(
 impl App {
     pub fn completion_day(&self, i: usize, day: Option<NaiveDate>) -> Option<NaiveDate> {
         let n = &self.data.notes[i];
-        if n.duration > 1 && n.date.is_some() && !n.deadline {
-            let today = Local::now().date_naive();
-            Some(day.unwrap_or_else(|| {
-                if n.occurs(today) {
-                    today
-                } else {
-                    n.days()
-                        .into_iter()
-                        .find(|d| !n.occurrence_completed.contains_key(d))
-                        .unwrap_or(n.date.unwrap())
-                }
-            }))
-        } else {
-            None
+        if !n.per_day() {
+            return None;
         }
+        day.or_else(|| n.due_day(Local::now().date_naive()))
     }
     pub fn done_at(&mut self, i: usize, day: Option<NaiveDate>, value: bool) {
-        if let Some(day) = self.completion_day(i, day) {
+        let n = &self.data.notes[i];
+        let days = n.duration > 1 && !n.deadline;
+        if let Some(day) = self.completion_day(i, day).filter(|_| !days) {
+            self.complete_span(i, day, value, false, Local::now().naive_local());
+        } else if let Some(day) = self.completion_day(i, day) {
             self.extra.completion_scope = Some((i, day, value));
             self.extra.scope_owner = main_viewport();
         } else {
@@ -154,7 +147,8 @@ impl App {
         now: NaiveDateTime,
     ) {
         let n = &mut self.data.notes[i];
-        for d in n.days() {
+        let (first, last) = n.run_of(date);
+        for d in first.iter_days().take_while(|d| *d <= last) {
             if d == date || (future && d >= date) {
                 if value {
                     n.occurrence_completed.entry(d).or_insert(now);
@@ -183,8 +177,7 @@ impl App {
         if let Some((i, d, value)) = self.extra.completion_scope {
             let mut open = true;
             let n = &self.data.notes[i];
-            let first = n.date.unwrap_or(d);
-            let last = first + chrono::Duration::days(i64::from(n.duration.max(1)) - 1);
+            let (first, last) = n.run_of(d);
             let title = n.title.clone();
             let color = n.color;
             let (verb, heading) = if value {
@@ -261,7 +254,7 @@ impl App {
             return;
         }
         let i = self.active;
-        if self.data.notes[i].duration > 1 {
+        if self.data.notes[i].per_day() {
             if let Some(completed) = self
                 .extra
                 .edit_occurrence
@@ -277,7 +270,9 @@ impl App {
     }
     pub fn open_note_on(&mut self, i: usize, d: Option<NaiveDate>) {
         self.open_note(i);
-        self.extra.edit_occurrence = d.filter(|_| self.data.notes[i].duration > 1);
+        if self.data.notes[i].per_day() && d.is_some() {
+            self.extra.edit_occurrence = d;
+        }
         if let Some(w) = self.studio.windows.get_mut(&i) {
             w.occurrence = self.extra.edit_occurrence;
         }
@@ -1371,7 +1366,7 @@ impl App {
                 if !self.visible(i) {
                     continue;
                 }
-                if n.duration > 1 {
+                if n.per_day() {
                     for (&d, &t) in &n.occurrence_completed {
                         if matches(t) {
                             rows.push((i, Some(d), t));
@@ -1721,7 +1716,7 @@ mod tests {
 impl App {
     pub fn editor_completion(&self) -> Option<NaiveDateTime> {
         let n = &self.data.notes[self.active];
-        if n.duration > 1 {
+        if n.per_day() {
             self.extra
                 .edit_occurrence
                 .and_then(|d| n.occurrence_completed.get(&d).copied())

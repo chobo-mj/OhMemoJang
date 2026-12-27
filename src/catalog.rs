@@ -870,12 +870,7 @@ impl App {
             {
                 continue;
             }
-            let days: Vec<_> = if n.date.is_some() {
-                n.days().into_iter().map(Some).collect()
-            } else {
-                vec![None]
-            };
-            for d in days {
+            for d in n.listed(mode, today) {
                 if (self.desktop.hide_completed && !self.extra.show_done && n.done_on(d))
                     || !match mode {
                         2 => d == Some(today),

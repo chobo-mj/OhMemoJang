@@ -272,7 +272,9 @@ impl Window {
             }
         }
         self.schedule_start = n.date;
-        if n.duration > 1 {
+        if !n.per_day() {
+            self.occurrence = None;
+        } else if n.repeat.is_none() {
             if let (Some(d), Some(start)) = (self.occurrence, n.date) {
                 let end = start + chrono::Duration::days(n.duration.max(1) as i64 - 1);
                 self.occurrence = Some(d.clamp(start, end));
@@ -854,11 +856,13 @@ impl App {
             .filter(|(i, n)| {
                 self.visible(*i)
                     && !n.locked
-                    && ((n.deadline_date().is_some() && !n.done)
-                        || n.date.is_some_and(|d| {
-                            (d < today && !n.done_on(Some(d)))
-                                || n.occurs(today) && !n.done_on(Some(today))
-                        }))
+                    && ((n.occurs(today) && !n.done_on(Some(today)))
+                        // Left over from earlier. One that repeats comes
+                        // back by itself.
+                        || (n.repeat.is_none()
+                            && ((n.deadline_date().is_some() && !n.done)
+                                || n.date
+                                    .is_some_and(|d| d < today && !n.done_on(Some(d))))))
             })
             .map(|(i, _)| i)
             .collect()
@@ -1452,13 +1456,8 @@ impl App {
             if locked {
                 w.mode = Mode::Swatch;
             }
-            if self.data.notes[i].duration > 1 && w.occurrence.is_none() {
-                let today = Local::now().date_naive();
-                w.occurrence = if self.data.notes[i].occurs(today) {
-                    Some(today)
-                } else {
-                    self.data.notes[i].date
-                };
+            if w.occurrence.is_none() {
+                w.occurrence = self.completion_day(i, None);
             }
             let previous_active = self.active;
             let previous_occurrence = self.extra.edit_occurrence;

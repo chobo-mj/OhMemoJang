@@ -77,8 +77,11 @@ impl App {
             2 => 54.,
             _ => 46.,
         };
-        // In search results the row also holds a "달력에서 보기" line.
-        let jump = self.extra.search_mode.then(|| {
+        // In search results the row also holds a "달력에서 보기" line. The
+        // calendar window's own list has nothing to do with the page and the
+        // search of the main window.
+        let main = !self.cal.painting;
+        let jump = (main && self.extra.search_mode).then(|| {
             if self.extra.created_basis {
                 Some(self.data.notes[i].created.date())
             } else {
@@ -89,7 +92,7 @@ impl App {
         let height = base + if jump.is_some() { 18. } else { 0. };
         // On 오늘의 할일 / 다음에 할일 a click shows the memo in the preview
         // pane; the eye button beside the check opens it as a sticker.
-        let preview = matches!(self.page, 2 | 3);
+        let preview = main && matches!(self.page, 2 | 3);
         let lead = if preview { 26. } else { 0. };
         ui.push_id((i, occurrence), |ui| {
             let (rect, row) = ui.allocate_exact_size(
@@ -136,7 +139,7 @@ impl App {
             row.dnd_set_drag_payload(NoteDrag);
             self.drag_source_on(ui, &row, i, occurrence);
             if let Some(source) = self.sources.last_mut() {
-                source.clear_on_miss = occurrence.is_some() || matches!(self.page, 2 | 3);
+                source.clear_on_miss = occurrence.is_some() || preview;
             }
             if hovered {
                 for (dx, dy) in [(0., -4.), (0., 0.), (0., 4.), (4., -4.), (4., 0.), (4., 4.)] {
@@ -427,12 +430,15 @@ impl App {
             {
                 continue;
             }
-            let days = if n.date.is_some() {
-                n.days().into_iter().map(Some).collect()
-            } else {
-                vec![None]
-            };
-            for d in days {
+            for d in n.listed(mode, today) {
+                if !n.repeat.is_none()
+                    && self.desktop.hide_completed
+                    && !self.extra.search_mode
+                    && !self.extra.show_done
+                    && n.done_on(d)
+                {
+                    continue;
+                }
                 if match mode {
                     2 => d == Some(today),
                     3 => d.is_some_and(|d| d > today),
@@ -1799,13 +1805,7 @@ impl App {
             self.note_options(ui, i);
             let n = &self.data.notes[i];
             let today = Local::now().date_naive();
-            let occurrence = self.extra.edit_occurrence.or_else(|| {
-                if n.occurs(today) {
-                    Some(today)
-                } else {
-                    n.date
-                }
-            });
+            let occurrence = self.extra.edit_occurrence.or_else(|| n.due_day(today));
             let mut done = n.done_on(occurrence);
             if ui
                 .add_sized([24., 32.], |ui: &mut egui::Ui| {

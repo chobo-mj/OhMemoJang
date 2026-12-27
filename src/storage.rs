@@ -1095,6 +1095,10 @@ fn note_from(r: &NoteRec, i: usize) -> Note {
     n.has_table = r.has_table;
     n.has_link = r.has_link;
     n.pos = Vec2::new(r.pos[0], r.pos[1]);
+    if !n.repeat.is_none() && n.done {
+        // Saved before 2.8: one tick completed every day to come.
+        n.refresh_done();
+    }
     n
 }
 
