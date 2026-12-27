@@ -401,7 +401,7 @@
 //! ```
 //!
 
-#![allow(unknown_lints, float_literal_f32_fallback)] // OhMemoJang: newer compilers
+#![allow(unknown_lints, float_literal_f32_fallback, deprecated)] // OhMemoJang: newer compilers
 #![allow(clippy::float_cmp)]
 #![allow(clippy::manual_range_contains)]
 

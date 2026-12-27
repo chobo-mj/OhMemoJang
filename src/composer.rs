@@ -630,7 +630,7 @@ pub struct Document {
     pub editing: bool,
     selection: Range<usize>,
     selected_cell: Option<(usize, usize, usize)>,
-    rename: Option<usize>,
+    pub(crate) rename: Option<usize>,
     tab_scroll: usize,
     ime: bool,
     zoom_until: f64,
@@ -2303,25 +2303,27 @@ fn sticker_selection_popup(
     if selected.height() <= 0. {
         return;
     }
-    let native_sticker = ctx
-        .input(|i| i.viewport().inner_rect)
-        .filter(|_| !ctx.embed_viewports());
+    // In a window of its own, places are pixels of the whole desktop.
+    let native_sticker = crate::win_style::window_rect(ctx).filter(|_| !ctx.embed_viewports());
     let embedded = native_sticker.is_none();
     let sticker = native_sticker.unwrap_or_else(|| ctx.screen_rect());
-    let origin = native_sticker.map_or(Vec2::ZERO, |r| r.min.to_vec2());
+    let (origin, scale) = native_sticker.map_or((Vec2::ZERO, 1.), |r| {
+        (r.min.to_vec2(), ctx.pixels_per_point())
+    });
     let work = if embedded {
         sticker
     } else {
-        crate::native_window::work_area(ctx).unwrap_or(sticker)
+        crate::native_window::work_screen(ctx).map_or(sticker, |s| s.work)
     };
+    let place = |r: egui::Rect| (r * scale).translate(origin);
     let size = Vec2::new(236., 106.);
     let Some(at) = selection_popup_position(
         sticker,
-        clip.translate(origin),
-        selected.translate(origin),
-        caret.center() + origin,
-        work.shrink(4.),
-        size,
+        place(clip),
+        place(selected),
+        (caret.center().to_vec2() * scale + origin).to_pos2(),
+        work.shrink(4. * scale),
+        size * scale,
     ) else {
         return;
     };
@@ -2381,13 +2383,12 @@ fn sticker_selection_popup(
     } else {
         let builder = egui::ViewportBuilder::default()
             .with_title("선택한 글 서식")
-            .with_position(at)
-            .with_inner_size(size)
             .with_active(false)
             .with_decorations(false)
             .with_resizable(false)
             .with_taskbar(false)
             .with_window_level(egui::WindowLevel::AlwaysOnTop);
+        crate::native_window::keep_at(ctx, popup_id, at, size);
         let mut draw = Some(draw);
         ctx.show_viewport_immediate(popup_id, builder, |popup_ctx, _| {
             crate::win_style::shape(popup_ctx, 1.);

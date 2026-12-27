@@ -6,11 +6,12 @@ use eframe::egui::{self, Id, Pos2, Rect, Vec2};
 /// An open floating menu, kept in the context's temporary data.
 #[derive(Clone, Copy, Debug)]
 struct Open {
-    /// Screen rect it hangs from (a point for a right click).
+    /// What it hangs from, in pixels of the whole desktop (a point for a
+    /// right click).
     anchor: Rect,
     /// Open above the anchor (a toolbar at the bottom of its window).
     above: bool,
-    size: Vec2,
+    width: f32,
     seen_focus: bool,
     away_since: Option<f64>,
     /// Opened this frame: the click that opened it may still read as a press.
@@ -21,15 +22,16 @@ fn state(id: Id) -> Id {
     id.with("float_menu")
 }
 
-/// The top-left of the current window on the screen (points).
-pub fn screen_origin(ctx: &egui::Context) -> Pos2 {
-    ctx.input(|v| v.viewport().inner_rect.map(|r| r.min))
-        .unwrap_or_default()
+/// A point of the current window (points) on the desktop (pixels).
+pub fn to_screen(ctx: &egui::Context, p: Pos2) -> Pos2 {
+    let origin = crate::win_style::window_rect(ctx).map_or(Pos2::ZERO, |r| r.min);
+    origin + p.to_vec2() * ctx.pixels_per_point()
 }
 
-/// Open the menu `id` at screen point `at`, `width` wide.
+/// Open the menu `id` at a point of the current window, `width` wide.
 pub fn open_at(ctx: &egui::Context, id: Id, at: Pos2, width: f32) {
-    open(ctx, id, Rect::from_min_size(at, Vec2::ZERO), false, width);
+    let at = Rect::from_min_size(to_screen(ctx, at), Vec2::ZERO);
+    open(ctx, id, at, false, width);
 }
 
 fn open(ctx: &egui::Context, id: Id, anchor: Rect, above: bool, width: f32) {
@@ -39,7 +41,7 @@ fn open(ctx: &egui::Context, id: Id, anchor: Rect, above: bool, width: f32) {
             Open {
                 anchor,
                 above,
-                size: Vec2::new(width, 120.),
+                width,
                 seen_focus: false,
                 away_since: None,
                 fresh: true,
@@ -120,20 +122,14 @@ fn show(
             return;
         }
     }
-    let at = if o.above {
-        Pos2::new(o.anchor.left(), o.anchor.top() - o.size.y - 2.)
-    } else if o.anchor.area() > 0. {
-        Pos2::new(o.anchor.left(), o.anchor.bottom() + 2.)
-    } else {
-        o.anchor.min
-    };
     let keep = Id::new("float_keep_open");
     let mut done = false;
     let shown = crate::studio::menu_window(
         ctx,
         egui::ViewportId::from_hash_of(state(id)),
-        at,
-        o.size,
+        o.anchor,
+        o.above,
+        o.width,
         None,
         |ui| {
             if let Some(p) = popup {
@@ -157,7 +153,6 @@ fn show(
             }
         },
     );
-    o.size = shown.size;
     let now = ctx.input(|v| v.time);
     if shown.focused {
         o.seen_focus = true;
@@ -165,9 +160,15 @@ fn show(
     } else if o.seen_focus {
         let since = *o.away_since.get_or_insert(now);
         done |= now - since > 0.3;
+        // Nothing else may wake the program for it.
+        ctx.request_repaint_after(std::time::Duration::from_millis(120));
     }
     if done || shown.escape {
         close(ctx, id);
+        if shown.focused {
+            // The keyboard goes back to the window it belongs to.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
     } else {
         ctx.data_mut(|d| d.insert_temp(state(id), o));
     }
@@ -179,7 +180,7 @@ pub fn context_menu(response: &egui::Response, width: f32, add: impl FnOnce(&mut
     let id = response.id;
     if response.secondary_clicked() {
         if let Some(p) = ctx.input(|v| v.pointer.interact_pos()) {
-            open_at(ctx, id, screen_origin(ctx) + p.to_vec2(), width);
+            open_at(ctx, id, p, width);
             let key = claimed_key(ctx);
             let pass = ctx.cumulative_pass_nr();
             ctx.data_mut(|d| d.insert_temp(key, pass));
@@ -222,15 +223,12 @@ pub fn popup(
         if is_open(ctx, popup_id) {
             close(ctx, popup_id);
         } else {
-            let origin = screen_origin(ctx);
             let above = anchor.rect.center().y > ctx.screen_rect().center().y;
-            open(
-                ctx,
-                popup_id,
-                anchor.rect.translate(origin.to_vec2()),
-                above,
-                width,
+            let rect = Rect::from_min_max(
+                to_screen(ctx, anchor.rect.min),
+                to_screen(ctx, anchor.rect.max),
             );
+            open(ctx, popup_id, rect, above, width);
         }
     }
     show(ctx, popup_id, false, Some(popup_id), Some(anchor.rect), add);

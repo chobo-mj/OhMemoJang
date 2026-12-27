@@ -388,9 +388,21 @@ pub fn cursor_pos() -> Option<(i32, i32)> {
 pub fn left_button_down() -> bool {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
-        // SAFETY: reads the key state only.
-        unsafe { (GetAsyncKeyState(i32::from(VK_LBUTTON)) as u16 & 0x8000) != 0 }
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+        // The state is that of the button on the mouse; which one is the
+        // main one can be swapped in Windows (left-handed use).
+        // SAFETY: reads a setting and the key state only.
+        unsafe {
+            let main = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+                VK_RBUTTON
+            } else {
+                VK_LBUTTON
+            };
+            (GetAsyncKeyState(i32::from(main)) as u16 & 0x8000) != 0
+        }
     }
     #[cfg(not(windows))]
     {

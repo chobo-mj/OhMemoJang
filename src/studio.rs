@@ -1,7 +1,10 @@
 pub(crate) mod edge;
+mod menu;
 use crate::icons::{icon_button, Icon};
 use crate::*;
 use egui::{Pos2, Rect, Sense};
+pub(crate) use menu::menu_window;
+use menu::{open_menu, toggle_menu, Menu, MenuKind};
 use std::collections::BTreeMap;
 
 /// The color of the "중요 메모" star shown before titles.
@@ -31,7 +34,6 @@ pub struct Window {
     // A hover expands the view, without changing the saved fold state.
     edge_preview: Option<(Mode, bool)>,
     edge_busy: bool,
-    edge_placement: Option<Rect>,
     pub mode: Mode,
     pub sticker_preferred: bool,
     pub open: bool,
@@ -55,10 +57,22 @@ pub struct Window {
     reopening: bool,
     help: bool,
     native: crate::native_window::State,
+    /// Where the window goes the next time it is drawn. All places are in
+    /// pixels of the whole desktop, all sizes in points.
     pub(crate) place: Option<Pos2>,
+    /// A folded memo that had to move to be seen whole when it was opened:
+    /// where it was, and where it went.
+    home: Option<(Pos2, Pos2)>,
+    /// Whether the window was made with a button in the taskbar.
+    in_taskbar: bool,
+    shown_in_taskbar: Option<bool>,
+    /// The title was cleared by hand: the first line does not fill it again.
+    title_cleared: bool,
     swatch_drag: Option<(Vec2, Pos2, Vec2)>,
     calendar_bar: bool,
     menu: Option<Menu>,
+    /// The menu that a press on this window has just closed, and when.
+    menu_closed: Option<(MenuKind, f64)>,
     /// Where the window was last seen on screen, for reopening it there.
     pub(crate) last_pos: Option<Pos2>,
     /// `place` is where a closed window was last seen: kept on that
@@ -122,12 +136,12 @@ pub enum Layout {
     Left,
     Cascade,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Arrange {
     pub preserve_sticker_order: bool,
     pub layout: Layout,
     pub fold: Option<Mode>,
-    pub area: Rect,
+    pub screen: edge::Screen,
 }
 impl Window {
     pub(crate) fn new(mode: Mode) -> Self {
@@ -136,7 +150,6 @@ impl Window {
             dock: None,
             edge_preview: None,
             edge_busy: false,
-            edge_placement: None,
             sticker_preferred: mode == Mode::Sticker,
             open: true,
             occurrence: None,
@@ -157,9 +170,14 @@ impl Window {
             help: false,
             native: Default::default(),
             place: None,
+            home: None,
+            in_taskbar: false,
+            shown_in_taskbar: None,
+            title_cleared: false,
             swatch_drag: None,
             calendar_bar: false,
             menu: None,
+            menu_closed: None,
             last_pos: None,
             fit_place: false,
             hwnd: None,
@@ -184,7 +202,8 @@ impl Window {
                 Mode::Sticker => 3,
             },
             sticker_preferred: preferred,
-            pos: restore
+            pos: None,
+            px: restore
                 .map(|[x, y]| [x as f32, y as f32])
                 .or_else(|| self.last_pos.map(|p| [p.x, p.y])),
             full_size: self.full_size.into(),
@@ -236,7 +255,10 @@ impl Window {
             w.swatch_size = s;
         }
         w.focus = false;
-        if let Some(p) = r.pos {
+        // Places saved before 2.8 are in points of the monitor they were on,
+        // which is not known any more: taken for the main monitor's.
+        let old = r.pos.map(|p| p.map(|v| v * edge::main_scale()));
+        if let Some(p) = r.px.or(old) {
             w.center = false;
             w.place = Some(Pos2::new(p[0], p[1]));
             w.last_pos = w.place;
@@ -324,9 +346,21 @@ pub struct StickerDrag {
 
 pub(crate) struct CarriedSticker {
     hwnd: isize,
+    /// Where on the sticker it is held, in points.
     grab: Vec2,
     pub(crate) pointer: Option<Pos2>,
     pub(crate) preview: Option<crate::dragging::ScheduleHit>,
+}
+
+impl CarriedSticker {
+    /// Moves the window along with the pointer, held where it was taken. A
+    /// folded one is drawn to other folded ones it comes near.
+    fn follow(&self, pointer: Pos2, zoom: f32) {
+        let scale = crate::win_style::scale_of(self.hwnd) * zoom;
+        let at = pointer - self.grab * scale;
+        let at = crate::magnet::pull(self.hwnd, at);
+        crate::win_style::move_carried_sticker(self.hwnd, at);
+    }
 }
 
 #[derive(Default)]
@@ -692,16 +726,16 @@ impl App {
             }
         }
         if rearrange && self.prefs.rearrange_completed_stickers {
-            self.arrange = Some(Arrange {
+            self.arrange = self.arrange_screen(ctx).map(|screen| Arrange {
                 preserve_sticker_order: true,
                 layout: Layout::Right,
                 fold: Some(Mode::Title),
-                area: self.arrange_area(ctx),
+                screen,
             });
         }
     }
     /// Apply a pending desktop arrangement to every open sticker window.
-    pub fn apply_arrangement(&mut self, _ctx: &egui::Context) {
+    pub fn apply_arrangement(&mut self, ctx: &egui::Context) {
         let Some(a) = self.arrange.take() else {
             return;
         };
@@ -755,22 +789,23 @@ impl App {
             }
             sizes.push(w.outer_size(locked));
         }
-        for (i, p) in ids.iter().zip(plan(a.layout, a.area, &sizes)) {
+        let scale = a.screen.scale * ctx.zoom_factor();
+        let area = a.screen.work / scale;
+        for (i, p) in ids.iter().zip(plan(a.layout, area, &sizes)) {
             let w = self.studio.windows.get_mut(i).unwrap();
-            w.place = Some(p);
+            w.place = Some(p * scale);
+            w.home = None;
             w.center = false;
         }
         self.toast = format!("스티커 {}개를 정렬했습니다", ids.len());
     }
-    /// Arrangement and window actions. Returns true once an item was used.
     /// Where stickers are arranged: the monitor chosen in the settings, or
-    /// the one the current window is on.
-    pub fn arrange_area(&self, ctx: &egui::Context) -> Rect {
+    /// the one the user is working on.
+    pub(crate) fn arrange_screen(&self, ctx: &egui::Context) -> Option<edge::Screen> {
         self.desktop
             .arrange_monitor
-            .and_then(|m| crate::native_window::monitors(ctx).get(m).copied())
-            .or_else(|| crate::native_window::work_area(ctx))
-            .unwrap_or_else(|| ctx.screen_rect())
+            .and_then(|m| edge::screens().get(m).cloned())
+            .or_else(|| crate::native_window::work_screen(ctx))
     }
     /// Once a day from 05:00, open unfinished past memos and today's memos as
     /// titles stacked on the right of the arrange monitor.
@@ -803,11 +838,11 @@ impl App {
         if !opened {
             return;
         }
-        self.arrange = Some(Arrange {
+        self.arrange = self.arrange_screen(ctx).map(|screen| Arrange {
             preserve_sticker_order: false,
             layout: Layout::Right,
             fold: Some(Mode::Title),
-            area: self.arrange_area(ctx),
+            screen,
         });
     }
     /// Uncompleted memos of earlier days plus the memos of `today`.
@@ -834,59 +869,55 @@ impl App {
         if !self.desktop.monitor_pick {
             return;
         }
-        let monitors = crate::native_window::monitors(ctx);
+        let monitors = edge::screens();
         if monitors.len() < 2 {
             self.desktop.monitor_pick = false;
             return;
         }
         let mut picked = None;
         let mut cancel = false;
-        for (k, area) in monitors.iter().enumerate() {
+        for (k, screen) in monitors.iter().enumerate() {
             let size = Vec2::new(360., 300.);
+            let id = egui::ViewportId::from_hash_of(("monitor_pick", k));
             let builder = egui::ViewportBuilder::default()
                 .with_title(format!("모니터 {}", k + 1))
-                .with_position(area.center() - size / 2.)
-                .with_inner_size(size)
                 .with_decorations(false)
                 .with_resizable(false)
                 .with_taskbar(false)
-                .with_transparent(true)
                 .with_window_level(egui::WindowLevel::AlwaysOnTop);
-            ctx.show_viewport_immediate(
-                egui::ViewportId::from_hash_of(("monitor_pick", k)),
-                builder,
-                |ctx, _| {
-                    crate::win_style::shape(ctx, 0.78);
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::NONE.fill(Color32::WHITE))
-                        .show(ctx, |ui| {
-                            let rect = ui.max_rect();
-                            let r = ui
-                                .interact(rect, ui.id().with("pick"), Sense::click())
-                                .on_hover_cursor(egui::CursorIcon::PointingHand);
-                            ui.painter().text(
-                                rect.center() - Vec2::new(0., 18.),
-                                egui::Align2::CENTER_CENTER,
-                                (k + 1).to_string(),
-                                egui::FontId::proportional(170.),
-                                if r.hovered() { ACCENT } else { INK },
-                            );
-                            ui.painter().text(
-                                Pos2::new(rect.center().x, rect.bottom() - 34.),
-                                egui::Align2::CENTER_CENTER,
-                                "이 모니터에 스티커를 정렬하려면 누르세요",
-                                egui::FontId::proportional(14.),
-                                MUTED,
-                            );
-                            if r.clicked() {
-                                picked = Some(k);
-                            }
-                            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                                cancel = true;
-                            }
-                        });
-                },
-            );
+            let at = screen.work.center() - size * screen.scale * ctx.zoom_factor() / 2.;
+            crate::native_window::put(ctx, id, at, Some(size));
+            ctx.show_viewport_immediate(id, builder, |ctx, _| {
+                crate::win_style::shape(ctx, 1.);
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE.fill(Color32::WHITE))
+                    .show(ctx, |ui| {
+                        let rect = ui.max_rect();
+                        let r = ui
+                            .interact(rect, ui.id().with("pick"), Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        ui.painter().text(
+                            rect.center() - Vec2::new(0., 18.),
+                            egui::Align2::CENTER_CENTER,
+                            (k + 1).to_string(),
+                            egui::FontId::proportional(170.),
+                            if r.hovered() { ACCENT } else { INK },
+                        );
+                        ui.painter().text(
+                            Pos2::new(rect.center().x, rect.bottom() - 34.),
+                            egui::Align2::CENTER_CENTER,
+                            "이 모니터에 스티커를 정렬하려면 누르세요",
+                            egui::FontId::proportional(14.),
+                            MUTED,
+                        );
+                        if r.clicked() {
+                            picked = Some(k);
+                        }
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            cancel = true;
+                        }
+                    });
+            });
         }
         if let Some(k) = picked {
             self.desktop.arrange_monitor = Some(k);
@@ -896,230 +927,12 @@ impl App {
             self.desktop.monitor_pick = false;
         }
     }
-    fn sticker_menu(
-        &mut self,
-        ui: &mut egui::Ui,
-        i: usize,
-        w: &mut Window,
-        own: bool,
-        sub2: &mut Option<(Layout, f32)>,
-    ) -> bool {
-        let ctx = ui.ctx().clone();
-        let area = self.arrange_area(&ctx);
-        let locked = self.data.notes[i].locked;
-        ui.set_min_width(210.);
-        let mut done = false;
-        if own && w.mode != Mode::Sticker && w.mode != Mode::Editor {
-            if locked {
-                if ui.button("잠금 해제…").clicked() {
-                    self.ask_unlock(i, true);
-                    done = true;
-                }
-            } else if ui.button("스티커로 펼치기").clicked() {
-                w.sticker();
-                done = true;
-            }
-            ui.separator();
-        }
-        if own && !locked {
-            if ui.button("글꼴…").clicked() {
-                self.open_font_dialog(&ctx, i);
-                done = true;
-            }
-            let mut opacity = self.data.notes[i].document.opacity;
-            crate::composer::opacity_row(ui, &mut opacity);
-            if opacity != self.data.notes[i].document.opacity {
-                self.data.notes[i].document.opacity = opacity;
-            }
-            ui.separator();
-        }
-        crate::ui::caption(ui, "스티커 정렬");
-        // "화면 오른쪽/왼쪽에 정렬" each open their own popup (모두 제목만
-        // 보이게 / 모두 상자로 접기 / 모두펼치기, specific to that side)
-        // instead of arranging immediately, mirroring how "스티커 정렬"
-        // itself opens beside the 더보기 메뉴.
-        let origin = ctx
-            .input(|v| v.viewport().inner_rect.map(|r| r.min))
-            .unwrap_or_default();
-        for (label, layout) in [
-            ("화면 오른쪽에 정렬", Layout::Right),
-            ("화면 왼쪽에 정렬", Layout::Left),
-        ] {
-            let open = sub2.is_some_and(|(l, _)| l == layout);
-            let r = submenu_row(ui, label, open);
-            if r.hovered() || r.clicked() {
-                *sub2 = Some((layout, origin.y + r.rect.top() - 6.));
-            }
-        }
-        if ui.button("계단식으로 정렬").clicked() {
-            self.arrange = Some(Arrange {
-                preserve_sticker_order: false,
-                layout: Layout::Cascade,
-                fold: None,
-                area,
-            });
-            done = true;
-        }
-        // "닫기" belongs to the sticker's own right-click menu, not to the
-        // "더보기 › 스티커 정렬" submenu: that submenu is specifically about
-        // arranging stickers, and repeating the close actions there just
-        // duplicated what the main context menu already offers.
-        if own {
-            ui.separator();
-            let mut close_locked = self.data.notes[i].close_locked;
-            if menu_check(ui, &mut close_locked, "닫기 버튼 잠금")
-                .on_hover_text(
-                    "켜면 X 버튼으로 닫히지 않아요. 이 메뉴의 ‘이 스티커 닫기’로 닫아요.",
-                )
-                .changed()
-            {
-                self.data.notes[i].close_locked = close_locked;
-            }
-            if ui.button("이 스티커 닫기").clicked() {
-                w.open = false;
-                done = true;
-            }
-            if ui.button("모든 스티커 닫기  Ctrl+Shift+H").clicked() {
-                w.open = false;
-                for other in self.studio.windows.values_mut() {
-                    other.open = false;
-                }
-                done = true;
-            }
-        }
-        done
-    }
-    /// The popup beside "화면 오른쪽/왼쪽에 정렬": fold-mode options specific
-    /// to that arrangement side.
-    fn arrange_side_menu(&mut self, ui: &mut egui::Ui, layout: Layout) -> bool {
-        let ctx = ui.ctx().clone();
-        let area = self.arrange_area(&ctx);
-        let mut done = false;
-        for (label, fold) in [
-            ("모두 제목만 보이게", Mode::Title),
-            ("모두 상자로 접기", Mode::Swatch),
-            ("모두펼치기", Mode::Sticker),
-        ] {
-            if ui.button(label).clicked() {
-                self.arrange = Some(Arrange {
-                    preserve_sticker_order: false,
-                    layout,
-                    fold: Some(fold),
-                    area,
-                });
-                done = true;
-            }
-        }
-        done
-    }
-    /// Shows the sticker menu as its own small window at the pointer, so it
-    /// is never clipped by a title bar or a tiny color box.
-    fn sticker_menu_window(&mut self, ctx: &egui::Context, i: usize, w: &mut Window) {
-        let Some(mut m) = w.menu.take() else {
-            return;
-        };
-        // A click back on the sticker itself dismisses the menu.
-        if !std::mem::take(&mut m.fresh) && ctx.input(|v| v.pointer.any_pressed()) {
-            return;
-        }
-        let area = crate::native_window::work_area(ctx).unwrap_or_else(|| ctx.screen_rect());
-        let pos = fit_in(m.at, m.size, area);
-        let mut sub = m.sub;
-        let mut sub2 = m.sub2;
-        let mut done = false;
-        let paper = (m.kind == MenuKind::Linked).then_some(self.data.notes[i].color);
-        let shown = menu_window(
-            ctx,
-            egui::ViewportId::from_hash_of(("sticker_menu", i)),
-            pos,
-            m.size,
-            paper,
-            |ui| match m.kind {
-                MenuKind::Context => self.sticker_menu(ui, i, w, true, &mut sub2),
-                MenuKind::More => self.more_items(ui, i, w, pos, &mut sub),
-                MenuKind::Project => self.project_items(ui, i),
-                MenuKind::Linked => self.linked_items(ui, i),
-            },
-        );
-        m.size = shown.size;
-        done |= shown.result == Some(true);
-        let mut focused = shown.focused;
-        let mut escape = shown.escape;
-        // Rect of whichever window's "스티커 정렬" section is active, so the
-        // level-3 arrange-side popup below can anchor beside the right one:
-        // the Context menu's own window, or the 더보기 › 스티커 정렬 submenu.
-        let mut arrange_host =
-            (m.kind == MenuKind::Context).then(|| Rect::from_min_size(pos, m.size));
-        if let Some((kind, top)) = sub {
-            let parent = Rect::from_min_size(pos, m.size);
-            let spos = submenu_pos(parent, m.sub_size, top, area);
-            let shown = menu_window(
-                ctx,
-                egui::ViewportId::from_hash_of(("sticker_submenu", i)),
-                spos,
-                m.sub_size,
-                None,
-                |ui| match kind {
-                    SubMenu::Project => self.project_items(ui, i),
-                    SubMenu::Arrange => self.sticker_menu(ui, i, w, false, &mut sub2),
-                },
-            );
-            m.sub_size = shown.size;
-            done |= shown.result == Some(true);
-            focused |= shown.focused;
-            escape |= shown.escape;
-            if kind == SubMenu::Arrange {
-                arrange_host = Some(Rect::from_min_size(spos, m.sub_size));
-            }
-        }
-        m.sub = sub;
-        if let Some((layout, top)) = sub2 {
-            if let Some(parent) = arrange_host {
-                let spos = submenu_pos(parent, m.sub2_size, top, area);
-                let shown = menu_window(
-                    ctx,
-                    egui::ViewportId::from_hash_of(("sticker_arrange_side", i)),
-                    spos,
-                    m.sub2_size,
-                    None,
-                    |ui| self.arrange_side_menu(ui, layout),
-                );
-                m.sub2_size = shown.size;
-                done |= shown.result == Some(true);
-                focused |= shown.focused;
-                escape |= shown.escape;
-            } else {
-                sub2 = None;
-            }
-        }
-        m.sub2 = sub2;
-        // Focus moves between the menu and its submenu window; only close when
-        // neither has had it for a moment.
-        let now = ctx.input(|v| v.time);
-        if focused {
-            m.seen_focus = true;
-            m.away_since = None;
-        } else if m.seen_focus {
-            let since = *m.away_since.get_or_insert(now);
-            done |= now - since > 0.3;
-        }
-        if !(done || escape) {
-            w.menu = Some(m);
-        }
-    }
     /// Opens the "글꼴" dialog for memo `i`, near the pointer, on what is
     /// selected in it now.
     pub fn open_font_dialog(&mut self, ctx: &egui::Context, i: usize) {
         let doc = &self.data.notes[i].document;
         let choice = doc.font_choice();
         let sample = choice.sample(doc);
-        let pointer = ctx.input(|v| v.pointer.latest_pos()).unwrap_or_default();
-        let at = crate::float::screen_origin(ctx) + pointer.to_vec2() + Vec2::new(12., 12.);
-        let area = crate::native_window::work_area(ctx).unwrap_or_else(|| ctx.screen_rect());
-        let at = fit_in(at, Vec2::from(FONT_DIALOG_SIZE) + Vec2::new(16., 40.), area);
-        // Where `crate::ui::dialog` looks for the window's place.
-        let vid = egui::ViewportId::from_hash_of(("dialog", FONT_DIALOG));
-        ctx.data_mut(|d| d.insert_temp(egui::Id::new(("dialog_position", vid)), at));
         crate::ui::raise(ctx, FONT_DIALOG);
         self.studio.font_dialog = Some(FontDialog {
             note: i,
@@ -1161,215 +974,6 @@ impl App {
             self.studio.font_dialog = Some(d);
         }
     }
-    /// The memo's "더보기" items. Rows with a submenu open it beside this
-    /// menu window instead of inside it.
-    fn more_items(
-        &mut self,
-        ui: &mut egui::Ui,
-        i: usize,
-        w: &mut Window,
-        origin: Pos2,
-        sub: &mut Option<(SubMenu, f32)>,
-    ) -> bool {
-        let ctx = ui.ctx().clone();
-        let mut done = false;
-        let mut hovered_plain = false;
-        let mut plain = |r: &egui::Response| {
-            hovered_plain |= r.hovered();
-            r.clicked()
-        };
-        if self.desktop.edge.enabled && w.mode == Mode::Sticker && !self.data.notes[i].topmost {
-            if w.dock.is_some() {
-                if plain(&ui.button("가장자리에서 꺼내기")) {
-                    w.leave_edge(false);
-                    done = true;
-                }
-            } else if plain(&ui.button("가장자리로 숨기기")) {
-                self.dock_on_arrange_monitor(w, &ctx);
-                done = true;
-            }
-        }
-        if plain(&ui.button("일정 설정…")) {
-            self.open_schedule(i);
-            done = true;
-        }
-        if plain(&ui.button("알람 설정…")) {
-            self.open_reminder(i);
-            done = true;
-        }
-        if w.mode == Mode::Sticker && plain(&ui.button("메모 편집 창 열기")) {
-            w.edit();
-            done = true;
-        }
-        if plain(&ui.button("메모 잠금")) {
-            self.ask_lock(i);
-            done = true;
-        }
-        let mut wiki = self.data.notes[i].wiki;
-        let r = menu_check(ui, &mut wiki, "위키에 보관");
-        plain(&r);
-        if r.changed() {
-            self.data.notes[i].wiki = wiki;
-        }
-        for (label, kind) in [
-            ("프로젝트 설정", SubMenu::Project),
-            ("스티커 정렬", SubMenu::Arrange),
-        ] {
-            let open = sub.is_some_and(|(k, _)| k == kind);
-            let r = submenu_row(ui, label, open);
-            if r.hovered() || r.clicked() {
-                *sub = Some((kind, origin.y + r.rect.top() - 6.));
-            }
-        }
-        if plain(&ui.button("동일 프로젝트 보기")) {
-            self.project_filter = Some(self.data.notes[i].project.unwrap_or(NO_PROJECT));
-            self.page = 0;
-            self.main_open = true;
-            ctx.send_viewport_cmd_to(main_viewport(), egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd_to(main_viewport(), egui::ViewportCommand::Focus);
-            done = true;
-        }
-        if plain(&ui.button("메모 복제본 생성")) {
-            self.duplicate_note(i);
-            done = true;
-        }
-        ui.separator();
-        if plain(&ui.button("메모 삭제 · 휴지통")) {
-            self.trash_note(i);
-            w.open = false;
-            done = true;
-        }
-        if plain(&ui.button(RichText::new("메모 영구삭제…").color(ACCENT))) {
-            self.request_purge(i);
-            done = true;
-        }
-        ui.separator();
-        if plain(&ui.button("도움말")) {
-            w.help = true;
-            done = true;
-        }
-        if plain(&ui.button("메모창 설정")) {
-            // The settings are a part of the main window: bring it forward.
-            self.settings = true;
-            self.desktop.settings_tab = 2;
-            self.main_open = true;
-            ctx.send_viewport_cmd_to(main_viewport(), egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd_to(main_viewport(), egui::ViewportCommand::Focus);
-            done = true;
-        }
-        if hovered_plain {
-            *sub = None;
-        }
-        done
-    }
-    /// Memos linked to `i`, each in a bar of its own color; a click opens it
-    /// as a sticker.
-    pub(crate) fn linked_items(&mut self, ui: &mut egui::Ui, i: usize) -> bool {
-        let linked: Vec<_> = self
-            .data
-            .notes
-            .iter()
-            .enumerate()
-            .filter(|(j, n)| {
-                self.visible(*j)
-                    && *j != i
-                    && (n.parents.contains(&i)
-                        || self.data.notes[i].parents.contains(j)
-                        || self.data.links.contains(&(i.min(*j), i.max(*j))))
-            })
-            .map(|(j, _)| j)
-            .collect();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("연결된 메모").strong().size(13.).color(INK));
-            ui.label(
-                RichText::new(linked.len().to_string())
-                    .size(12.)
-                    .color(MUTED),
-            );
-        });
-        ui.add_space(4.);
-        if linked.is_empty() {
-            crate::ui::hint(ui, "연결된 메모가 없습니다");
-            crate::ui::hint(ui, "전체메모 › 관계 보드에서 연결할 수 있습니다");
-            ui.add_space(4.);
-            return false;
-        }
-        let mut open = None;
-        ui.spacing_mut().item_spacing.y = 6.;
-        for j in linked {
-            let n = &self.data.notes[j];
-            let (rect, r) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.), Sense::click());
-            let fill = if r.hovered() {
-                mix(n.color, Color32::BLACK, 0.1)
-            } else {
-                n.color
-            };
-            ui.painter().rect(
-                rect,
-                8.,
-                fill,
-                egui::Stroke::new(
-                    1.0_f32,
-                    Color32::from_black_alpha(if r.hovered() { 40 } else { 22 }),
-                ),
-                egui::StrokeKind::Inside,
-            );
-            let title = if n.title.is_empty() {
-                "새 메모"
-            } else {
-                &n.title
-            };
-            let text = if n.starred {
-                format!("★  {title}")
-            } else {
-                title.to_string()
-            };
-            let painter = ui.painter().with_clip_rect(rect.shrink(4.));
-            painter.text(
-                Pos2::new(rect.left() + 12., rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                text,
-                egui::FontId::proportional(13.5),
-                INK,
-            );
-            let r = r
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("스티커로 열기");
-            if r.clicked() {
-                open = Some(j);
-            }
-        }
-        if let Some(j) = open {
-            self.open_sticker(j, self.data.notes[j].date);
-        }
-        open.is_some()
-    }
-    /// Pick the memo's project. Returns true once one is chosen.
-    pub(crate) fn project_items(&mut self, ui: &mut egui::Ui, i: usize) -> bool {
-        crate::ui::caption(ui, "프로젝트");
-        let mut picked = false;
-        let current = self.data.notes[i].project;
-        let mut choices = vec![(None, "프로젝트 없음".to_string())];
-        for (p, name) in self.data.projects.iter().enumerate() {
-            if !self.extra.hidden_projects.contains(&p) && !self.extra.deleted_projects.contains(&p)
-            {
-                choices.push((Some(p), name.clone()));
-            }
-        }
-        for (p, name) in choices {
-            let label = if p.is_some() {
-                format!("#  {name}")
-            } else {
-                name
-            };
-            if ui.selectable_label(current == p, label).clicked() {
-                self.data.notes[i].project = p;
-                picked = true;
-            }
-        }
-        picked
-    }
 }
 
 /// The day the daily memos belong to: a new day starts at 05:00.
@@ -1392,186 +996,6 @@ fn daily_now() -> chrono::NaiveDateTime {
         None => Local::now().naive_local(),
     }
 }
-/// Which menu a sticker shows in its menu window.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum MenuKind {
-    /// Right click: arrange and close stickers.
-    Context,
-    /// The "더보기" button.
-    More,
-    /// The footer's project picker.
-    Project,
-    /// The footer's linked memos, in the sticker's own color.
-    Linked,
-}
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SubMenu {
-    Project,
-    Arrange,
-}
-/// A sticker menu shown in its own always-on-top window, so short stickers
-/// never clip it; its submenu gets a second window beside it.
-#[derive(Clone, Copy, Debug)]
-pub struct Menu {
-    kind: MenuKind,
-    at: Pos2,
-    size: Vec2,
-    sub: Option<(SubMenu, f32)>,
-    sub_size: Vec2,
-    /// "화면 오른쪽/왼쪽에 정렬" popup, a third window beside whichever
-    /// window's "스티커 정렬" section opened it (the Context menu itself, or
-    /// the 더보기 › 스티커 정렬 submenu).
-    sub2: Option<(Layout, f32)>,
-    sub2_size: Vec2,
-    seen_focus: bool,
-    away_since: Option<f64>,
-    /// Opened this frame: the click that opened it may still read as a press.
-    fresh: bool,
-}
-impl Menu {
-    fn new(kind: MenuKind, at: Pos2) -> Self {
-        Self {
-            kind,
-            at,
-            size: Vec2::new(228., 120.),
-            sub: None,
-            sub_size: Vec2::new(228., 120.),
-            sub2: None,
-            sub2_size: Vec2::new(200., 110.),
-            seen_focus: false,
-            away_since: None,
-            fresh: true,
-        }
-    }
-}
-/// Toggle `kind` opening below `anchor` (a rect in the sticker's points).
-fn toggle_menu(ctx: &egui::Context, w: &mut Window, kind: MenuKind, anchor: Rect) {
-    if w.menu.is_some_and(|m| m.kind == kind) {
-        w.menu = None;
-        return;
-    }
-    let origin = ctx
-        .input(|v| v.viewport().inner_rect.map(|r| r.min))
-        .unwrap_or_default();
-    w.menu = Some(Menu::new(
-        kind,
-        origin + anchor.left_bottom().to_vec2() + Vec2::new(0., 2.),
-    ));
-}
-/// Keep a window of `size` at `at` inside `area`.
-fn fit_in(at: Pos2, size: Vec2, area: Rect) -> Pos2 {
-    Pos2::new(
-        at.x.min(area.right() - size.x).max(area.left()),
-        at.y.min(area.bottom() - size.y).max(area.top()),
-    )
-}
-/// Place a submenu beside `parent`: on the right, or on the left when the
-/// right side would leave the work area.
-fn submenu_pos(parent: Rect, size: Vec2, top: f32, area: Rect) -> Pos2 {
-    let right = parent.right() + 2.;
-    let x = if right + size.x <= area.right() {
-        right
-    } else {
-        (parent.left() - 2. - size.x).max(area.left())
-    };
-    fit_in(Pos2::new(x, top), size, area)
-}
-fn submenu_row(ui: &mut egui::Ui, label: &str, open: bool) -> egui::Response {
-    let r = ui.add(egui::Button::new(label).selected(open));
-    ui.painter().text(
-        Pos2::new(r.rect.right() - 10., r.rect.center().y),
-        egui::Align2::RIGHT_CENTER,
-        "›",
-        egui::FontId::proportional(15.),
-        crate::ui::t(ui).muted,
-    );
-    r
-}
-pub(crate) struct Shown<R> {
-    pub size: Vec2,
-    pub focused: bool,
-    pub escape: bool,
-    pub result: Option<R>,
-}
-/// One borderless always-on-top menu window at `pos`; it resizes itself to
-/// its content.
-pub(crate) fn menu_window<R>(
-    ctx: &egui::Context,
-    id: egui::ViewportId,
-    pos: Pos2,
-    size: Vec2,
-    paper: Option<Color32>,
-    add: impl FnOnce(&mut egui::Ui) -> R,
-) -> Shown<R> {
-    // A borderless always-on-top window is placed by raw screen coordinates
-    // with no OS-level clamping, so a menu opened near a monitor's edge
-    // would otherwise open partly or fully off-screen and be unreachable.
-    let area = crate::native_window::work_area(ctx).unwrap_or_else(|| ctx.screen_rect());
-    let pos = fit_in(pos, size, area);
-    let builder = egui::ViewportBuilder::default()
-        .with_title("메모 메뉴")
-        .with_position(pos)
-        .with_inner_size(size)
-        .with_decorations(false)
-        .with_resizable(false)
-        .with_taskbar(false)
-        .with_window_level(egui::WindowLevel::AlwaysOnTop);
-    let mut shown = Shown {
-        size,
-        focused: false,
-        escape: false,
-        result: None,
-    };
-    let mut add = Some(add);
-    ctx.show_viewport_immediate(id, builder, |ctx, _| {
-        crate::tutorial::mark(ctx, crate::tutorial::Spot::Popup, ctx.screen_rect());
-        shown.focused = ctx.input(|v| v.viewport().focused == Some(true));
-        shown.escape = ctx.input(|v| v.key_pressed(egui::Key::Escape));
-        crate::win_style::shape(ctx, 1.);
-        // Windows rounds the corners and adds the shadow.
-        let mut frame = egui::Frame::popup(&ctx.style())
-            .shadow(egui::epaint::Shadow::NONE)
-            .corner_radius(0.)
-            .inner_margin(egui::Margin::same(6));
-        if let Some(paper) = paper {
-            frame = frame
-                .fill(paper)
-                .stroke(egui::Stroke::new(1.0_f32, Color32::from_black_alpha(28)));
-        }
-        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
-            if let Some(paper) = paper {
-                paper_style(ui, paper);
-            }
-            let v = &mut ui.style_mut().visuals.widgets;
-            v.inactive.weak_bg_fill = Color32::TRANSPARENT;
-            v.inactive.bg_fill = Color32::TRANSPARENT;
-            ui.style_mut().spacing.button_padding = Vec2::new(10., 5.);
-            ui.style_mut().spacing.item_spacing.y = 2.;
-            let r = ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                ui.set_width(size.x - 12.);
-                add.take().map(|f| f(ui))
-            });
-            shown.result = r.inner;
-            let want = Vec2::new(size.x, (r.response.rect.height() + 14.).ceil());
-            if (want.y - size.y).abs() > 1. {
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(want));
-            }
-            shown.size = want;
-        });
-    });
-    shown
-}
-fn open_menu(ctx: &egui::Context, w: &mut Window) {
-    let (origin, pointer) = ctx.input(|v| {
-        (
-            v.viewport().inner_rect.map(|r| r.min),
-            v.pointer.interact_pos(),
-        )
-    });
-    if let (Some(origin), Some(pointer)) = (origin, pointer) {
-        w.menu = Some(Menu::new(MenuKind::Context, origin + pointer.to_vec2()));
-    }
-}
 pub fn viewport(i: usize) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("memo", i))
 }
@@ -1584,24 +1008,20 @@ impl App {
         restore: bool,
     ) -> bool {
         self.drag = None;
-        let (origin, grab) = ctx.input(|i| {
-            let v = i.viewport();
-            let origin = v.outer_rect.map_or(Pos2::ZERO, |r| r.min);
-            let grab = if v.maximized == Some(true) {
-                None
-            } else {
-                v.inner_rect
-                    .zip(i.pointer.press_origin())
-                    .map(|(inner, press)| inner.min - origin + press.to_vec2())
-            };
-            (origin, grab)
+        let origin = crate::win_style::window_rect(ctx).map_or(Pos2::ZERO, |r| r.min);
+        let grab = ctx.input(|i| {
+            let maximized = i.viewport().maximized == Some(true);
+            i.pointer
+                .press_origin()
+                .filter(|_| !maximized)
+                .map(|p| p.to_vec2())
         });
         let carry = if crate::system::left_button_down() {
             crate::win_style::hwnd(ctx)
                 .zip(grab)
                 .map(|(hwnd, grab)| CarriedSticker {
                     hwnd,
-                    grab: grab * ctx.pixels_per_point(),
+                    grab,
                     pointer: None,
                     preview: None,
                 })
@@ -1641,7 +1061,7 @@ impl App {
             if let Some(carry) = &mut d.carry {
                 carry.preview = at.and_then(|p| self.sticker_preview_at(p, now));
                 if let Some(p) = at.filter(|p| Some(*p) != carry.pointer) {
-                    crate::win_style::move_carried_sticker(carry.hwnd, p - carry.grab);
+                    carry.follow(p, ctx.zoom_factor());
                 }
                 carry.pointer = at;
             }
@@ -1667,7 +1087,7 @@ impl App {
             }
             if let (Some(carry), Some(p)) = (&d.carry, at) {
                 if Some(p) != carry.pointer {
-                    crate::win_style::move_carried_sticker(carry.hwnd, p - carry.grab);
+                    carry.follow(p, ctx.zoom_factor());
                 }
             }
         }
@@ -1884,6 +1304,109 @@ impl App {
         }
     }
 
+    /// Where a memo window goes this time, in pixels; `None`: it stays where
+    /// it is. `key` is how it is shown now, `size` its size for that.
+    fn memo_place(
+        &mut self,
+        root: &egui::Context,
+        w: &mut Window,
+        key: (Mode, bool),
+        size: Vec2,
+    ) -> Option<Pos2> {
+        use crate::native_window::{fit_position, screen_at, seen_at, work_screen};
+        let changed = w.applied != Some(key);
+        let zoom = root.zoom_factor();
+        let tutorial_center = w.tutorial_center.take();
+        let reopen = if std::mem::take(&mut w.reopening) && key.0 == Mode::Sticker {
+            self.prefs.sticker_reopen_position
+        } else {
+            0
+        };
+        if reopen != 0 {
+            w.place = None;
+            w.fit_place = false;
+        }
+        if let Some(p) = w.place.take() {
+            // A window saved on a monitor that is gone comes back on
+            // another one.
+            w.center = false;
+            let whole = std::mem::take(&mut w.fit_place);
+            return Some(seen_at(p, size * zoom, whole));
+        }
+        if std::mem::take(&mut w.center) || reopen != 0 {
+            // A new window opens on the monitor chosen in the settings, or
+            // else where the user is.
+            let screen = if tutorial_center.is_some() {
+                crate::chrome::host(root)
+                    .and_then(|h| crate::win_style::rect_of(h.hwnd))
+                    .and_then(|r| screen_at(r.center()))
+            } else {
+                self.desktop
+                    .new_monitor
+                    .and_then(|m| edge::screens().get(m).cloned())
+            };
+            let screen = screen.or_else(|| work_screen(root))?;
+            // In the points of that monitor.
+            let scale = screen.scale * zoom;
+            let area = screen.work / scale;
+            let others = || -> Vec<Rect> {
+                self.studio
+                    .windows
+                    .iter()
+                    .filter(|(_, o)| o.on_desktop())
+                    .filter_map(|(&n, o)| {
+                        let at = o.place.or(o.last_pos)? / scale;
+                        let locked = self.data.notes.get(n).is_some_and(|n| n.locked);
+                        Some(Rect::from_min_size(at, o.outer_size(locked)))
+                    })
+                    .collect()
+            };
+            let at = if let Some(offset) = tutorial_center {
+                area.center() - size * 0.5 + offset
+            } else if reopen == 2 {
+                let mirror = |x| area.left() + area.right() - x;
+                let mirrored: Vec<_> = others()
+                    .iter()
+                    .map(|r| Rect::from_min_size(Pos2::new(mirror(r.right()), r.top()), r.size()))
+                    .collect();
+                let right = right_slot(area, size, &mirrored);
+                Pos2::new(mirror(right.x + size.x), right.y)
+            } else if reopen == 1 || (reopen == 0 && self.desktop.new_right) {
+                right_slot(area, size, &others())
+            } else if reopen == 3 {
+                area.center() - size * 0.5
+            } else {
+                // New windows step down-right so they do not cover the ones
+                // already open.
+                let open = self.studio.windows.values();
+                let open = open.filter(|o| o.on_desktop()).count();
+                area.center() - size * 0.5 + Vec2::splat(28. * (open % 8) as f32)
+            };
+            let at = fit_position(at, size, area) * scale;
+            // Seen by the windows opened after this one.
+            w.last_pos = Some(at);
+            return Some(at);
+        }
+        if !changed {
+            return None;
+        }
+        // Folded or opened where it is, moved only as far as it has to be to
+        // be seen whole, and back again when it is folded again.
+        let at = w.last_pos?;
+        let folded = matches!(key.0, Mode::Title | Mode::Swatch);
+        if folded {
+            if let Some((from, to)) = w.home.take() {
+                if at.distance(to) < 3. {
+                    return Some(from);
+                }
+            }
+            return Some(seen_at(at, size * zoom, true));
+        }
+        let to = seen_at(at, size * zoom, true);
+        w.home = (to.distance(at) >= 1.).then_some((at, to)).or(w.home);
+        Some(to)
+    }
+
     pub fn render_note_windows(&mut self, root: &egui::Context) {
         self.drop_blank_drafts();
         self.update_edges(root);
@@ -1913,7 +1436,6 @@ impl App {
                 w.hwnd = None;
                 w.focus = false;
                 w.edge_busy = false;
-                w.edge_placement = None;
                 w.native.cancel();
                 self.studio.windows.insert(i, w);
                 continue;
@@ -1978,21 +1500,23 @@ impl App {
                 // may be translucent and paints its own round corners.
                 .with_transparent(mode != Mode::Editor)
                 .with_decorations(false)
-                .with_taskbar(self.desktop.taskbar)
                 .with_icon(crate::app_icon::window())
                 .with_window_level(if top {
                     egui::WindowLevel::AlwaysOnTop
                 } else {
                     egui::WindowLevel::Normal
                 });
-            // The builder is a creation request, never a live geometry feedback loop.
             if w.applied.is_none() {
-                builder = builder.with_inner_size(size).with_active(w.focus);
-                // A reopened window is created where it goes, not first at
-                // the system's default spot.
-                if let Some(p) = w.place {
-                    builder = builder.with_position(p);
-                }
+                builder = builder.with_active(w.focus);
+                w.in_taskbar = self.desktop.taskbar;
+            }
+            // Asked for with every frame: another value would make the window
+            // anew. The button itself is shown or taken away further down.
+            builder = builder.with_taskbar(w.in_taskbar);
+            let changed = w.applied != Some(key);
+            let place = self.memo_place(root, &mut w, key, size);
+            if let Some(at) = place {
+                crate::native_window::put(root, viewport(i), at, changed.then_some(size));
             }
             root.show_viewport_immediate(viewport(i), builder, |ctx, _| {
                 let now = ctx.input(|v| v.time);
@@ -2007,6 +1531,7 @@ impl App {
                 ctx.data_mut(|d| d.remove::<std::sync::Arc<Vec<Rect>>>(hover_key));
                 w.drawn_at = now;
                 w.drawn_changes = changes;
+                crate::chrome::note_host(ctx);
                 crate::tutorial::mark(ctx, crate::tutorial::Spot::Note(i), ctx.screen_rect());
                 self.theme(ctx);
                 let serial = self.schedule_drop_serial;
@@ -2018,32 +1543,15 @@ impl App {
                     self.data.notes[i].document.requested_selection = Some(0..0);
                 }
                 let maximized = ctx.input(|v| v.viewport().maximized.unwrap_or(false));
-                let changed = w.applied != Some(key);
                 if changed {
                     w.native.cancel();
                     if maximized {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
                     }
-                    ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(max));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Resizable(
-                        !locked && mode != Mode::Swatch,
-                    ));
-                    w.applied = Some(key);
-                } else if let Some(target) = w.edge_placement {
-                    // The native viewport can start at its parent's scale. Wait
-                    // for creation commands before applying the destination DPI.
-                    if self.studio.drag.as_ref().is_some_and(|d| d.note == i) {
-                        w.edge_placement = None;
-                    } else if w.dock.is_some()
-                        && w.menu.is_none()
-                        && !w.edge_busy
-                        && !crate::system::left_button_down()
-                    {
-                        edge::place_revealed(ctx, target);
-                        w.edge_placement = None;
+                    if place.is_none() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
                     }
+                    w.applied = Some(key);
                 } else if !maximized {
                     if let Some(rect) = ctx.input(|v| v.viewport().inner_rect) {
                         if rect.width() >= min.x && rect.height() >= min.y {
@@ -2055,106 +1563,6 @@ impl App {
                             }
                         }
                     }
-                }
-                let tutorial_center = w.tutorial_center.take();
-                let reopen_position = if std::mem::take(&mut w.reopening) && mode == Mode::Sticker {
-                    self.prefs.sticker_reopen_position
-                } else {
-                    0
-                };
-                if reopen_position != 0 {
-                    w.place = None;
-                    w.fit_place = false;
-                }
-                if changed || w.center || reopen_position != 0 {
-                    // A new window opens on the monitor chosen in the settings.
-                    let chosen = if tutorial_center.is_some() {
-                        crate::native_window::work_area_of(ctx, main_viewport())
-                    } else if w.center || reopen_position != 0 {
-                        self.desktop
-                            .new_monitor
-                            .and_then(|m| crate::native_window::monitors(ctx).get(m).copied())
-                    } else {
-                        None
-                    };
-                    if let Some(area) = chosen.or_else(|| crate::native_window::work_area(ctx)) {
-                        let position = if let Some(offset) = tutorial_center {
-                            area.center() - size * 0.5 + offset
-                        } else if matches!(reopen_position, 1 | 2)
-                            || (reopen_position == 0 && w.center && self.desktop.new_right)
-                        {
-                            let others: Vec<Rect> = self
-                                .studio
-                                .windows
-                                .iter()
-                                .filter(|(_, o)| o.on_desktop())
-                                .filter_map(|(&n, o)| {
-                                    let at = o.place.or(o.last_pos)?;
-                                    let locked = self.data.notes.get(n).is_some_and(|n| n.locked);
-                                    Some(Rect::from_min_size(at, o.outer_size(locked)))
-                                })
-                                .collect();
-                            if reopen_position == 2 {
-                                let mirror = |x| area.left() + area.right() - x;
-                                let mirrored: Vec<_> = others
-                                    .iter()
-                                    .map(|r| {
-                                        Rect::from_min_size(
-                                            Pos2::new(mirror(r.right()), r.top()),
-                                            r.size(),
-                                        )
-                                    })
-                                    .collect();
-                                let right = right_slot(area, size, &mirrored);
-                                Pos2::new(mirror(right.x + size.x), right.y)
-                            } else {
-                                right_slot(area, size, &others)
-                            }
-                        } else if reopen_position == 3 {
-                            area.center() - size * 0.5
-                        } else if w.center {
-                            // New windows step down-right so they do not
-                            // cover the ones already open.
-                            let open = self
-                                .studio
-                                .windows
-                                .values()
-                                .filter(|o| o.on_desktop())
-                                .count();
-                            area.center() - size * 0.5 + Vec2::splat(28. * (open % 8) as f32)
-                        } else {
-                            ctx.input(|v| v.viewport().outer_rect.map(|r| r.min))
-                                .unwrap_or(area.min)
-                        };
-                        let position = crate::native_window::fit_position(position, size, area);
-                        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(position));
-                        if w.center || reopen_position != 0 {
-                            // Seen by the windows opened after this one.
-                            w.last_pos = Some(position);
-                        }
-                    } else if w.center {
-                        if let Some(cmd) = egui::ViewportCommand::center_on_screen(ctx) {
-                            ctx.send_viewport_cmd(cmd);
-                        }
-                    }
-                    w.center = false;
-                }
-                if let Some(mut p) = w.place.take() {
-                    // A window saved on a monitor that is gone comes back on
-                    // the current one.
-                    let monitors = crate::native_window::monitors(ctx);
-                    let grip = p + Vec2::new(40., 12.);
-                    if !monitors.is_empty() && !monitors.iter().any(|m| m.contains(grip)) {
-                        if let Some(area) = crate::native_window::work_area(ctx) {
-                            p = crate::native_window::fit_position(p, size, area);
-                        }
-                    } else if w.fit_place {
-                        if let Some(m) = monitors.iter().find(|m| m.contains(grip)) {
-                            p = crate::native_window::fit_position(p, size, *m);
-                        }
-                    }
-                    w.fit_place = false;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(p));
                 }
                 if w.focus {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -2170,8 +1578,9 @@ impl App {
                         w.open = false;
                     }
                 }
-                if let Some(p) = ctx.input(|v| v.viewport().outer_rect.map(|r| r.min)) {
-                    w.last_pos = Some(p);
+                // Filling the screen is no place to come back to.
+                if let Some(r) = crate::win_style::window_rect(ctx).filter(|_| !maximized) {
+                    w.last_pos = Some(r.min);
                 }
                 self.memo_shortcuts(ctx, i, &mut w);
                 // The color box is resized by its own handle: Windows enforces a
@@ -2207,6 +1616,12 @@ impl App {
                 if let Some(h) = crate::win_style::hwnd(ctx) {
                     crate::magnet::track(h, matches!(mode, Mode::Title | Mode::Swatch));
                     w.hwnd = Some(h);
+                    if w.shown_in_taskbar != Some(self.desktop.taskbar) {
+                        if w.shown_in_taskbar.is_some() {
+                            crate::win_style::taskbar_button(h, self.desktop.taskbar);
+                        }
+                        w.shown_in_taskbar = Some(self.desktop.taskbar);
+                    }
                 }
                 let alpha = 1.;
                 let radius: u8 = if mode == Mode::Editor { 0 } else { 12 };
@@ -2304,8 +1719,10 @@ impl App {
                             if !locked {
                                 swatch_resize(ctx, ui, &mut w);
                             }
+                            // A small box is mostly for clicking, not resizing.
+                            let edge = (rect.size().min_elem() / 6.).clamp(2., 7.);
                             let r = ui.interact(
-                                rect.shrink(7.),
+                                rect.shrink(edge),
                                 ui.id().with("swatch"),
                                 Sense::click_and_drag(),
                             );
@@ -2412,6 +1829,9 @@ impl App {
                                             .desired_width(f32::INFINITY)
                                             .hint_text("제목"),
                                     );
+                                    if title.changed() {
+                                        w.title_cleared = self.data.notes[i].title.is_empty();
+                                    }
                                     if title.secondary_clicked() {
                                         open_menu(ctx, &mut w);
                                     }
@@ -2574,6 +1994,7 @@ impl App {
                     self.consume_body_project(i);
                     if mode == Mode::Sticker
                         && (w.dock.is_none() || focused || w.edge_busy)
+                        && !w.title_cleared
                         && self.data.notes[i].document.active == 0
                         && (!focused || self.data.notes[i].body.contains('\n'))
                     {
@@ -2740,7 +2161,6 @@ impl App {
             || w.focus
             || w.center
             || w.place.is_some()
-            || w.edge_placement.is_some()
             || w.edge_busy
             || w.move_caret_to_body
             || w.swatch_drag.is_some()
@@ -2946,16 +2366,7 @@ impl App {
                         return;
                     }
                     w.mode = Mode::Title;
-                    // Fold it right now, before the drag begins, not on the next frame.
                     w.native.cancel();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(
-                        160., 40.,
-                    )));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(Vec2::new(
-                        1600., 40.,
-                    )));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(w.size()));
-                    w.applied = Some((Mode::Title, false));
                     w.native.start_drag(ctx);
                 }
             }
@@ -3029,19 +2440,6 @@ fn footer_tools(mode: Mode, engaged: bool) -> bool {
 /// The id of the "글꼴" dialog's window (see [`crate::ui::dialog`]).
 const FONT_DIALOG: &str = "font_dialog";
 const FONT_DIALOG_SIZE: [f32; 2] = [520., 520.];
-/// A checkbox in a menu window. Its buttons have no fill there, which left
-/// the box itself invisible: it gets an outline of its own.
-fn menu_check(ui: &mut egui::Ui, value: &mut bool, label: &str) -> egui::Response {
-    ui.scope(|ui| {
-        let ink = ui.visuals().text_color();
-        let w = &mut ui.visuals_mut().widgets;
-        for v in [&mut w.inactive, &mut w.hovered, &mut w.active] {
-            v.bg_stroke = egui::Stroke::new(1.0_f32, ink.gamma_multiply(0.5));
-        }
-        ui.checkbox(value, label)
-    })
-    .inner
-}
 /// How many 28 px buttons (each with 4 px spacing before it) follow the gap
 /// of a memo window's top bar, so they end exactly at its right edge. Keep in
 /// step with [`App::memo_header`].
@@ -3142,7 +2540,7 @@ fn swatch_resize(ctx: &egui::Context, ui: &egui::Ui, w: &mut Window) {
             v.modifiers.shift,
         )
     });
-    let band = (size.min_elem() / 3.).clamp(4., 10.);
+    let band = (size.min_elem() / 6.).clamp(2., 9.);
     let edge = |p: Pos2| (p.x >= size.x - band, p.y >= size.y - band);
     if let Some(p) = pointer {
         let (right, bottom) = edge(p);
@@ -3786,21 +3184,6 @@ mod arrangement_tests {
         assert!(!a.daily_due(d(11)).contains(&2));
     }
     #[test]
-    fn submenus_open_outside_their_menu_right_first_then_left() {
-        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 800.));
-        let size = Vec2::new(200., 150.);
-        let parent = Rect::from_min_size(Pos2::new(100., 100.), Vec2::new(220., 300.));
-        let p = submenu_pos(parent, size, 140., area);
-        assert_eq!(p, Pos2::new(322., 140.));
-        // Near the right edge it flips to the left, never overlapping.
-        let parent = Rect::from_min_size(Pos2::new(700., 100.), Vec2::new(220., 300.));
-        let p = submenu_pos(parent, size, 140., area);
-        assert!(p.x + size.x <= parent.left());
-        // A menu near the bottom is pulled up to stay visible.
-        let p = submenu_pos(parent, size, 760., area);
-        assert_eq!(p.y, 650.);
-    }
-    #[test]
     fn right_layout_stacks_from_top_right_and_wraps_into_a_new_column() {
         let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 300.));
         let sizes = [
@@ -3837,7 +3220,10 @@ mod arrangement_tests {
             preserve_sticker_order: false,
             layout: Layout::Right,
             fold: Some(Mode::Swatch),
-            area: Rect::from_min_size(Pos2::ZERO, Vec2::new(1600., 900.)),
+            screen: edge::Screen::sample(
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(1600., 900.)),
+                1.,
+            ),
         });
         a.apply_arrangement(&egui::Context::default());
         for i in [first, second] {
@@ -3846,12 +3232,6 @@ mod arrangement_tests {
             assert!(w.place.is_some());
         }
         assert!(a.arrange.is_none());
-    }
-    fn menu_has_text(output: &egui::FullOutput, text: &str) -> bool {
-        output
-            .shapes
-            .iter()
-            .any(|shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.job.text == text))
     }
     #[test]
     fn the_top_bar_buttons_end_at_the_right_edge_down_to_the_smallest_sticker() {
@@ -3905,37 +3285,6 @@ mod arrangement_tests {
         assert!(!footer_tools(Mode::Editor, false));
         // The editor window is never narrower than this: one row.
         assert_eq!(crate::composer::footer_tools_height(480. - 18.), 28.);
-    }
-    #[test]
-    fn the_sticker_menu_offers_the_font_dialog_opacity_and_the_close_lock() {
-        let mut a = App::sample(Local::now().date_naive());
-        let mut w = Window::new(Mode::Sticker);
-        let ctx = egui::Context::default();
-        let input = || egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.))),
-            ..Default::default()
-        };
-        let mut menu = |a: &mut App, own: bool| {
-            let mut sub2 = None;
-            ctx.run(input(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    a.sticker_menu(ui, 0, &mut w, own, &mut sub2);
-                });
-            })
-        };
-        let own = menu(&mut a, true);
-        for text in ["글꼴…", "투명도", "닫기 버튼 잠금", "이 스티커 닫기"] {
-            assert!(menu_has_text(&own, text), "{text}");
-        }
-        let arrange = menu(&mut a, false);
-        for text in ["글꼴…", "투명도", "닫기 버튼 잠금"] {
-            assert!(!menu_has_text(&arrange, text), "{text}");
-        }
-        // A locked memo is not restyled from its menu.
-        a.data.notes[0].locked = true;
-        let locked = menu(&mut a, true);
-        assert!(!menu_has_text(&locked, "글꼴…"));
-        assert!(menu_has_text(&locked, "닫기 버튼 잠금"));
     }
     #[test]
     fn a_close_locked_sticker_ignores_its_x_button() {
@@ -4027,182 +3376,6 @@ mod arrangement_tests {
         assert!(a.studio.font_dialog.is_none());
         assert_eq!(a.data.notes[0].document.font_name, "굴림");
         assert!(a.data.notes[0].document.format.bold);
-    }
-    #[test]
-    fn arrange_submenu_omits_the_close_actions_the_context_menu_still_has() {
-        let mut a = App::sample(Local::now().date_naive());
-        let mut w = Window::new(Mode::Editor);
-        let ctx = egui::Context::default();
-        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.));
-        let input = || egui::RawInput {
-            screen_rect: Some(screen),
-            ..Default::default()
-        };
-        // The sticker's own right-click menu (`own = true`) still offers to
-        // close it.
-        let mut sub2 = None;
-        let full = ctx.run(input(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                a.sticker_menu(ui, 0, &mut w, true, &mut sub2);
-            });
-        });
-        assert!(menu_has_text(&full, "이 스티커 닫기"));
-        assert!(menu_has_text(&full, "스티커 정렬"));
-        // "더보기 › 스티커 정렬" (`own = false`) is specifically about
-        // arranging stickers; it must not repeat the close actions the
-        // context menu already has.
-        let mut sub2 = None;
-        let sub = ctx.run(input(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                a.sticker_menu(ui, 0, &mut w, false, &mut sub2);
-            });
-        });
-        assert!(!menu_has_text(&sub, "이 스티커 닫기"));
-        assert!(!menu_has_text(&sub, "모든 스티커 닫기  Ctrl+Shift+H"));
-        assert!(menu_has_text(&sub, "스티커 정렬"));
-        assert!(menu_has_text(&sub, "화면 오른쪽에 정렬"));
-    }
-    #[test]
-    fn arrange_menu_no_longer_offers_the_old_combined_position_and_mode_items() {
-        // #58 follow-up: "화면 오른쪽/왼쪽에 정렬" now each open their own
-        // side-specific popup instead of a flat list that mixed position and
-        // fold-mode into one label; those old combined items must be gone
-        // from both the context menu and the 더보기 › 스티커 정렬 submenu.
-        let mut a = App::sample(Local::now().date_naive());
-        let mut w = Window::new(Mode::Editor);
-        let ctx = egui::Context::default();
-        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.));
-        let input = || egui::RawInput {
-            screen_rect: Some(screen),
-            ..Default::default()
-        };
-        for own in [true, false] {
-            let mut sub2 = None;
-            let out = ctx.run(input(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    a.sticker_menu(ui, 0, &mut w, own, &mut sub2);
-                });
-            });
-            for gone in [
-                "모두 제목만 보이게 · 오른쪽 정렬",
-                "모두 상자로 접기 · 오른쪽 정렬",
-                "모두 펼치기 · 계단식 정렬",
-            ] {
-                assert!(!menu_has_text(&out, gone), "own={own}: still has {gone}");
-            }
-            // The plain cascade action stays, unchanged.
-            assert!(menu_has_text(&out, "계단식으로 정렬"));
-            assert!(menu_has_text(&out, "화면 왼쪽에 정렬"));
-        }
-    }
-    #[test]
-    fn clicking_the_right_side_row_opens_its_popup_instead_of_arranging_immediately() {
-        let mut a = App::sample(Local::now().date_naive());
-        let mut w = Window::new(Mode::Editor);
-        let ctx = egui::Context::default();
-        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 600.));
-        let full = Rect::from_min_size(Pos2::ZERO, Vec2::new(300., 300.));
-        // First frame: find the "화면 오른쪽에 정렬" row's position.
-        let mut sub2 = None;
-        let out = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(screen),
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    a.sticker_menu(ui, 0, &mut w, true, &mut sub2);
-                });
-            },
-        );
-        let rect = out
-            .shapes
-            .iter()
-            .find_map(|shape| {
-                if let egui::Shape::Text(t) = &shape.shape {
-                    if t.galley.job.text == "화면 오른쪽에 정렬" {
-                        return Some(t.galley.rect.translate(t.pos.to_vec2()));
-                    }
-                }
-                None
-            })
-            .expect("화면 오른쪽에 정렬 row should be drawn");
-        // Second frame: hover that row (the same hover-opens-submenu
-        // interaction already used for the top-level "스티커 정렬" row).
-        let _ = full;
-        let _ = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(screen),
-                events: vec![egui::Event::PointerMoved(rect.center())],
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    a.sticker_menu(ui, 0, &mut w, true, &mut sub2);
-                });
-            },
-        );
-        assert_eq!(sub2.map(|(l, _)| l), Some(Layout::Right));
-        assert!(a.arrange.is_none(), "hovering must not arrange immediately");
-    }
-    #[test]
-    fn arrange_side_menu_arranges_with_the_clicked_fold_mode() {
-        let mut a = App::sample(Local::now().date_naive());
-        let ctx = egui::Context::default();
-        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(300., 200.));
-        let input = || egui::RawInput {
-            screen_rect: Some(screen),
-            ..Default::default()
-        };
-        // First frame: locate the "모두 상자로 접기" button.
-        let out = ctx.run(input(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                a.arrange_side_menu(ui, Layout::Left);
-            });
-        });
-        let rect = out
-            .shapes
-            .iter()
-            .find_map(|shape| {
-                if let egui::Shape::Text(t) = &shape.shape {
-                    if t.galley.job.text == "모두 상자로 접기" {
-                        return Some(t.galley.rect.translate(t.pos.to_vec2()));
-                    }
-                }
-                None
-            })
-            .expect("모두 상자로 접기 button should be drawn");
-        // Second frame: click it.
-        let pos = rect.center();
-        let _ = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(screen),
-                events: vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed: true,
-                        modifiers: Default::default(),
-                    },
-                    egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed: false,
-                        modifiers: Default::default(),
-                    },
-                ],
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    a.arrange_side_menu(ui, Layout::Left);
-                });
-            },
-        );
-        let arrange = a.arrange.expect("should have arranged");
-        assert_eq!(arrange.layout, Layout::Left);
-        assert_eq!(arrange.fold, Some(Mode::Swatch));
     }
 }
 
@@ -4577,33 +3750,13 @@ mod size_window_tests {
             .collect();
         for wanted in [
             "새 메모",
-            "새 스티커 메모 크기",
-            "메모창으로 크기 설정하기",
-            "새 메모 기본 색",
-            "새 메모 띄울 모니터",
-            "새 메모 오른쪽 정렬하기",
+            "크기",
+            "창으로 맞추기",
+            "색",
+            "오른쪽에 차례로 띄우기",
         ] {
             assert!(texts.iter().any(|t| t == wanted), "missing: {wanted}");
         }
-        // The memo window tab: the title width button under "접기 1단계 건너뛰기".
-        let output = ctx.run(
-            egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 2400.))),
-                ..Default::default()
-            },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| app.ppt_settings(ui));
-            },
-        );
-        let at = |wanted: &str| {
-            output.shapes.iter().find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.job.text == wanted => Some(t.pos.y),
-                _ => None,
-            })
-        };
-        let skip = at("접기 1단계 건너뛰기").expect("skip option");
-        let button = at("1단 접기 크기 조절하기").expect("title width button");
-        assert!(button > skip);
     }
 
     #[test]
@@ -4631,12 +3784,11 @@ mod size_window_tests {
                 .collect()
         };
         let sticker = [
-            "메모창을 작업표시줄에 표시",
-            "스티커 메모 체크완료 시 스티커 닫기",
-            "메모 정렬 모니터 정하기",
-            "매일 오늘 메모 자동으로 띄우기",
+            "작업표시줄에 표시",
+            "완료하면 닫기",
+            "매일 오늘 메모 띄우기",
         ];
-        let calendar = "메모 끌어 놓기 시 이날까지 업무 선택창 띄우기";
+        let calendar = "끌어 놓을 때 종류 묻기";
         let general = texts_of(0);
         assert!(general.iter().any(|t| t == "Windows 시작 시 자동 실행"));
         for moved in sticker.iter().chain([&calendar]) {
@@ -4648,11 +3800,11 @@ mod size_window_tests {
         let memo = texts_of(2);
         for wanted in sticker
             .iter()
-            .chain(&["스티커 동작", "접기", "본문 기본값"])
+            .chain(&["새 메모", "스티커", "접기", "글과 그림"])
         {
             assert!(
                 memo.iter().any(|t| t == wanted),
-                "missing in 메모창: {wanted}"
+                "missing in 메모: {wanted}"
             );
         }
         assert!(

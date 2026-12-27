@@ -41,6 +41,111 @@ pub fn maximize_button(ctx: &egui::Context, rect: egui::Rect) {
     let _ = (ctx, rect);
 }
 
+/// Whether the native window exists and is shown.
+pub fn alive(hwnd: isize) -> bool {
+    #[cfg(windows)]
+    // SAFETY: plain queries; any handle value may be passed.
+    return unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, IsWindowVisible};
+        IsWindow(hwnd as _) != 0 && IsWindowVisible(hwnd as _) != 0
+    };
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        false
+    }
+}
+
+/// Points to pixels on the monitor the window is on (without egui's zoom).
+pub fn scale_of(hwnd: isize) -> f32 {
+    #[cfg(windows)]
+    // SAFETY: a plain query; 0 for a window that is gone.
+    return match unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd as _) } {
+        0 => 1.,
+        dpi => dpi as f32 / 96.,
+    };
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        1.
+    }
+}
+
+/// Shows or takes away the window's button in the taskbar.
+pub fn taskbar_button(hwnd: isize, show: bool) {
+    #[cfg(windows)]
+    desk::taskbar_button(hwnd, show);
+    #[cfg(not(windows))]
+    let _ = (hwnd, show);
+}
+
+/// Whether the native window is always on top.
+pub fn on_top(hwnd: isize) -> bool {
+    #[cfg(windows)]
+    // SAFETY: a plain query; any handle value may be passed.
+    return unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongW, GWL_EXSTYLE, WS_EX_TOPMOST,
+        };
+        GetWindowLongW(hwnd as _, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0
+    };
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        false
+    }
+}
+
+/// Makes `hwnd` a dialog of the window `owner`: it stays in front of it and
+/// goes away with it.
+pub fn own(hwnd: isize, owner: isize) {
+    #[cfg(windows)]
+    // SAFETY: both are windows of this thread (checked by `alive`).
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_HWNDPARENT};
+        if hwnd != owner && alive(owner) {
+            SetWindowLongPtrW(hwnd as _, GWLP_HWNDPARENT, owner);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (hwnd, owner);
+}
+
+/// The place of the window `ctx` draws, in pixels of the whole desktop.
+pub fn window_rect(ctx: &egui::Context) -> Option<egui::Rect> {
+    #[cfg(windows)]
+    return hwnd(ctx).and_then(rect_of);
+    #[cfg(not(windows))]
+    ctx.input(|i| i.viewport().outer_rect)
+        .map(|r| r * ctx.pixels_per_point())
+}
+/// [`window_rect`] of any window; `None` for one that is gone or minimized.
+#[cfg(windows)]
+pub fn rect_of(hwnd: isize) -> Option<egui::Rect> {
+    use windows_sys::Win32::{
+        Foundation::RECT,
+        UI::WindowsAndMessaging::{GetWindowRect, IsIconic},
+    };
+    let mut r = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: `r` is a valid out parameter.
+    let ok = unsafe { GetWindowRect(hwnd as _, &mut r) != 0 && IsIconic(hwnd as _) == 0 };
+    ok.then(|| {
+        egui::Rect::from_min_max(
+            egui::pos2(r.left as f32, r.top as f32),
+            egui::pos2(r.right as f32, r.bottom as f32),
+        )
+    })
+}
+#[cfg(not(windows))]
+pub fn rect_of(_: isize) -> Option<egui::Rect> {
+    None
+}
+
 /// The native foreground window can change before egui sees both focus events.
 pub fn is_foreground(ctx: &egui::Context) -> Option<bool> {
     #[cfg(windows)]
@@ -160,7 +265,7 @@ mod desk {
         s.encode_utf16().chain(Some(0)).collect()
     }
 
-    unsafe fn class_of(h: HWND) -> String {
+    pub(super) unsafe fn class_of(h: HWND) -> String {
         let mut buf = [0u16; 64];
         let n = GetClassNameW(h, buf.as_mut_ptr(), buf.len() as i32).max(0) as usize;
         String::from_utf16_lossy(&buf[..n])
@@ -535,7 +640,7 @@ mod desk {
 
     /// Takes the window's button off the taskbar (`show` false) or puts it
     /// back: Explorer does not follow a change of the window's style.
-    fn taskbar_button(hwnd: isize, show: bool) {
+    pub fn taskbar_button(hwnd: isize, show: bool) {
         use windows::Win32::System::Com::{
             CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
         };
@@ -712,8 +817,16 @@ mod tests {
         }
         made
     }
+    /// The next of these windows: past the hidden ones the input method adds,
+    /// which go along with the window that owns them.
     fn next(h: HWND) -> HWND {
-        unsafe { GetWindow(h, GW_HWNDNEXT) }
+        let mut n = h;
+        loop {
+            n = unsafe { GetWindow(n, GW_HWNDNEXT) };
+            if n.is_null() || unsafe { super::desk::class_of(n) } == "Static" {
+                return n;
+            }
+        }
     }
     fn close(windows: &[HWND]) {
         for &h in windows {

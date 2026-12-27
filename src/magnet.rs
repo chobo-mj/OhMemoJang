@@ -1,7 +1,5 @@
 //! Folded memo windows (title lines and color boxes) snap to each other's
-//! edges while one of them is dragged, like magnets. Windows moves the
-//! window itself (see `native_window`): the rectangle it proposes in
-//! `WM_MOVING` is moved onto the nearest edge on the way.
+//! edges while one of them is dragged, like magnets.
 
 /// Default snap distance (points).
 pub const SNAP: f32 = 12.;
@@ -61,36 +59,35 @@ pub fn track(hwnd: isize, folded: bool) {
     let _ = (hwnd, folded);
 }
 
+/// Where the window `hwnd`, dragged to `at` (its left top corner, in
+/// pixels), goes: onto the edge of another folded memo that is near, if it is
+/// folded itself and the magnets are on.
+pub fn pull(hwnd: isize, at: eframe::egui::Pos2) -> eframe::egui::Pos2 {
+    #[cfg(windows)]
+    return imp::pull(hwnd, at);
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        at
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use super::Px;
+    use eframe::egui::Pos2;
     use std::sync::Mutex;
-    use windows_sys::Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
-        UI::{
-            HiDpi::GetDpiForWindow,
-            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
-            WindowsAndMessaging::{
-                GetWindowRect, IsIconic, IsWindow, IsWindowVisible, WM_MOVING, WM_NCDESTROY,
-            },
-        },
-    };
-
-    const ID: usize = 0x4d41_474e; // "MAGN"
 
     struct Magnets {
         on: bool,
         reach: f32,
         /// Folded windows now.
         folded: Vec<isize>,
-        /// Windows the move hook is on (it stays until the window goes).
-        hooked: Vec<isize>,
     }
     static STATE: Mutex<Magnets> = Mutex::new(Magnets {
         on: true,
         reach: super::SNAP,
         folded: Vec::new(),
-        hooked: Vec::new(),
     });
 
     fn state() -> std::sync::MutexGuard<'static, Magnets> {
@@ -104,84 +101,39 @@ mod imp {
     }
 
     pub fn track(hwnd: isize, folded: bool) {
-        if hwnd == 0 {
-            return;
-        }
         let mut s = state();
         let listed = s.folded.contains(&hwnd);
-        if folded == listed && (!folded || s.hooked.contains(&hwnd)) {
-            return;
-        }
-        // SAFETY: plain Win32 calls on windows of this thread (or gone ones).
-        unsafe {
-            s.folded.retain(|&h| h != hwnd && IsWindow(h as HWND) != 0);
-            s.hooked.retain(|&h| IsWindow(h as HWND) != 0);
-            if folded {
-                s.folded.push(hwnd);
-                if !s.hooked.contains(&hwnd)
-                    && SetWindowSubclass(hwnd as HWND, Some(moving), ID, 0) != 0
-                {
-                    s.hooked.push(hwnd);
-                }
-            }
+        if folded && !listed && hwnd != 0 {
+            s.folded.push(hwnd);
+        } else if !folded && listed {
+            s.folded.retain(|&h| h != hwnd);
         }
     }
 
-    /// The other folded windows on screen, if `h` is a folded window being
-    /// moved with the magnets on, and their reach in pixels.
-    unsafe fn targets(h: HWND) -> Option<(Vec<Px>, i32)> {
+    pub fn pull(hwnd: isize, at: Pos2) -> Pos2 {
         let (others, reach) = {
-            let s = state();
-            if !s.on || !s.folded.contains(&(h as isize)) {
-                return None;
+            let mut s = state();
+            s.folded.retain(|&h| crate::win_style::alive(h));
+            if !s.on || !s.folded.contains(&hwnd) {
+                return at;
             }
-            let others: Vec<isize> = s
-                .folded
-                .iter()
-                .copied()
-                .filter(|&o| o != h as isize)
-                .collect();
+            let others: Vec<isize> = s.folded.iter().copied().filter(|&h| h != hwnd).collect();
             (others, s.reach)
         };
-        let rects = others
+        let px = |r: eframe::egui::Rect| -> Px {
+            [r.min.x, r.min.y, r.max.x, r.max.y].map(|v| v.round() as i32)
+        };
+        let Some(size) = crate::win_style::rect_of(hwnd).map(|r| r.size()) else {
+            return at;
+        };
+        let others: Vec<Px> = others
             .into_iter()
-            .filter_map(|o| {
-                let o = o as HWND;
-                if IsWindow(o) == 0 || IsWindowVisible(o) == 0 || IsIconic(o) != 0 {
-                    return None;
-                }
-                let mut r: RECT = std::mem::zeroed();
-                (GetWindowRect(o, &mut r) != 0).then_some([r.left, r.top, r.right, r.bottom])
-            })
+            .filter_map(|h| crate::win_style::rect_of(h).map(px))
             .collect();
-        let dpi = GetDpiForWindow(h).max(96) as f32;
-        Some((rects, (reach * dpi / 96.).round() as i32))
-    }
-
-    unsafe extern "system" fn moving(
-        h: HWND,
-        msg: u32,
-        w: WPARAM,
-        l: LPARAM,
-        _id: usize,
-        _data: usize,
-    ) -> LRESULT {
-        if msg == WM_MOVING && l != 0 {
-            if let Some((others, reach)) = targets(h) {
-                let rc = &mut *(l as *mut RECT);
-                let [left, top, right, bottom] =
-                    super::snap([rc.left, rc.top, rc.right, rc.bottom], &others, reach);
-                *rc = RECT {
-                    left,
-                    top,
-                    right,
-                    bottom,
-                };
-            }
-        } else if msg == WM_NCDESTROY {
-            RemoveWindowSubclass(h, Some(moving), ID);
-        }
-        DefSubclassProc(h, msg, w, l)
+        let reach = (reach * crate::win_style::scale_of(hwnd)).round() as i32;
+        let moving = px(eframe::egui::Rect::from_min_size(at, size));
+        let [x, y, ..] = super::snap(moving, &others, reach);
+        Pos2::new(x as f32, y as f32)
     }
 }
 

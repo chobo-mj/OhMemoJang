@@ -242,22 +242,16 @@ impl App {
         {
             self.shortcut_recorded(got);
         }
-        use crate::desktop::settings_group;
+        use crate::settings::group;
         use crate::ui::hint;
-        settings_group(ui, "전역 단축키", |ui| {
-            hint(
-                ui,
-                "다른 프로그램을 쓰는 중에도 동작합니다 · 칸을 누른 뒤 원하는 키를 함께 누르면 바뀌어요",
-            );
-            ui.add_space(4.);
+        group(ui, "어디서나", |ui| {
             for k in 0..GLOBAL.len() {
                 self.shortcut_row(ui, Slot::Global(k));
             }
             ui.add_space(4.);
             hint(ui, &self.hotkey_status);
         });
-        ui.add_space(14.);
-        settings_group(ui, "메모 본문영역 서식 단축키", |ui| {
+        group(ui, "글을 쓸 때", |ui| {
             for a in [
                 Action::Bold,
                 Action::Italic,
@@ -276,10 +270,8 @@ impl App {
             ] {
                 fixed_row(ui, label, key);
             }
-            hint(ui, "글자로 입력하는 규칙(~~ Space 등)은 바꿀 수 없어요");
         });
-        ui.add_space(14.);
-        settings_group(ui, "프로그램 사용 중", |ui| {
+        group(ui, "프로그램 안에서", |ui| {
             for a in [
                 Action::CloseStickers,
                 Action::Topmost,
@@ -296,7 +288,6 @@ impl App {
             ] {
                 fixed_row(ui, label, key);
             }
-            hint(ui, "Shift+드래그: 날짜에 놓을 때 선택창 없이 이날까지 업무로 지정 · 마우스 동작과 두 번 누르기는 바꿀 수 없어요");
         });
     }
 }

@@ -11,7 +11,7 @@ use super::*;
 use crate::icons::{self, Icon};
 
 /// The settings page tab of the view settings (just before 정보).
-pub(crate) const SETTINGS_TAB: usize = 7;
+pub(crate) const SETTINGS_TAB: usize = crate::settings::LISTS;
 
 const READ_ONLY: &str =
     "이 버전이 읽을 수 없는 보기 설정이 저장되어 있어 색과 글꼴을 바꿀 수 없습니다. 저장된 설정은 그대로 보존됩니다.";
@@ -598,7 +598,7 @@ impl App {
             self.catalog_changed();
         }
         ui.add_space(10.);
-        crate::desktop::settings_group(ui, "미리보기", |ui| {
+        crate::settings::group(ui, "미리보기", |ui| {
             let look = self.revamp_resolve_look(ui, tab);
             preview(ui, &look, tab == PROJECT_TAB);
         });
@@ -705,7 +705,7 @@ fn view_editor(
     families: &[egui::FontFamily],
 ) {
     let before = view.clone();
-    crate::desktop::settings_group(ui, "밀도", |ui| {
+    crate::settings::group(ui, "밀도", |ui| {
         let mut preset = (view.preset as usize).min(style::CUSTOM as usize);
         let names: Vec<&str> = style::PRESETS
             .iter()
@@ -729,7 +729,7 @@ fn view_editor(
         );
     });
     ui.add_space(8.);
-    crate::desktop::settings_group(ui, "글꼴", |ui| {
+    crate::settings::group(ui, "글꼴", |ui| {
         font_row(
             ui,
             "그룹 제목",
@@ -765,7 +765,7 @@ fn view_editor(
         }
     });
     ui.add_space(8.);
-    crate::desktop::settings_group(ui, "행과 아이콘", |ui| {
+    crate::settings::group(ui, "행과 아이콘", |ui| {
         let min = view.sanitized().min_row();
         let rows: [(&str, &mut f32, std::ops::RangeInclusive<f32>); 4] = [
             ("행 높이", &mut view.row_height, min..=56.0),
@@ -781,7 +781,7 @@ fn view_editor(
         }
     });
     ui.add_space(8.);
-    crate::desktop::settings_group(ui, "색 표시", |ui| {
+    crate::settings::group(ui, "색 표시", |ui| {
         let mut mode = (view.color_mode as usize).min(style::ColorMode::LABELS.len() - 1);
         let default = format!(
             "기본 ({})",
@@ -818,7 +818,7 @@ fn view_editor(
         );
     });
     ui.add_space(8.);
-    crate::desktop::settings_group(ui, "표시 항목", |ui| {
+    crate::settings::group(ui, "표시 항목", |ui| {
         ui::toggle_row(
             ui,
             &mut view.counts,
@@ -1432,7 +1432,7 @@ pub(super) mod tests {
     #[test]
     fn v04_the_settings_page_edits_one_view_and_restores_its_defaults() {
         let mut app = app();
-        // The toolbar gear opens 설정 › 보기 설정 on the current view.
+        // The toolbar gear opens 설정 › 목록 모양 on the current view.
         app.revamp_tool(super::super::render::Tool::Settings);
         assert!(app.settings);
         assert_eq!(app.desktop.settings_tab, SETTINGS_TAB);
@@ -1450,7 +1450,7 @@ pub(super) mod tests {
                 .center()
         };
         at("정보");
-        assert!(at("보기 설정").x < at("정보").x, "before 정보");
+        assert!(at("목록 모양").y < at("정보").y, "above 정보");
         let slim = at("초슬림");
         settings_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(slim)]);
         settings_frame(&mut app, &ctx, press(slim));

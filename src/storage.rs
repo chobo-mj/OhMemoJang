@@ -99,7 +99,11 @@ pub struct SessionRec {
     /// 0 editor, 1 title bar, 2 color box, 3 sticker.
     pub mode: u8,
     pub sticker_preferred: bool,
+    /// Where it was, in points of its monitor (before 2.8).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pos: Option<[f32; 2]>,
+    /// Where it is, in pixels of the whole desktop.
+    pub px: Option<[f32; 2]>,
     pub full_size: [f32; 2],
     pub sticker_size: [f32; 2],
     pub title_width: f32,
@@ -305,6 +309,7 @@ pub struct CatalogViewRec {
 #[serde(default)]
 pub struct SettingsRec {
     pub edge: crate::studio::edge::Settings,
+    pub(crate) edge_off: crate::studio::edge::SidesOff,
     pub dark: bool,
     pub dark_brighter: bool,
     /// None means a save made before the light-only themes existed.
@@ -364,8 +369,12 @@ pub struct SettingsRec {
     /// The calendar at quit: 0 closed, 1 window, 2 color box.
     pub cal_state: u8,
     /// Calendar window position and size (x, y, w, h); w 0: none yet.
+    /// Places of the calendar window and box before 2.8, in points.
     pub cal_window: [f32; 4],
     pub cal_box_at: Option<[f32; 2]>,
+    /// The same in pixels of the whole desktop; the window's size in points.
+    pub cal_px: Option<[f32; 4]>,
+    pub cal_box_px: Option<[f32; 2]>,
     /// The calendar stood on the desktop at quit.
     pub cal_standing: bool,
 }
@@ -416,6 +425,7 @@ impl Default for SettingsRec {
             daily_today: false,
             arrange_monitor: None,
             edge: Default::default(),
+            edge_off: Default::default(),
             new_monitor: None,
             new_right: true,
             show_done: false,
@@ -425,6 +435,8 @@ impl Default for SettingsRec {
             cal_state: 0,
             cal_window: [0.; 4],
             cal_box_at: None,
+            cal_px: None,
+            cal_box_px: None,
             cal_standing: false,
         };
         s.read_desktop(&d);
@@ -470,6 +482,7 @@ impl SettingsRec {
         self.sticker_size = [d.sticker_size.x, d.sticker_size.y];
         self.daily_today = d.daily_today;
         self.edge = d.edge;
+        self.edge_off.clone_from(&d.edge_off);
         self.arrange_monitor = d.arrange_monitor;
         self.new_monitor = d.new_monitor;
         self.new_right = d.new_right;
@@ -531,6 +544,7 @@ impl SettingsRec {
         );
         d.daily_today = self.daily_today;
         d.edge = self.edge.normalized();
+        d.edge_off.clone_from(&self.edge_off);
         d.arrange_monitor = self.arrange_monitor;
         d.new_monitor = self.new_monitor;
         d.new_right = self.new_right;
@@ -1351,6 +1365,7 @@ impl App {
             // Saved before autostart was on by default: turned on once.
             self.desktop.autostart = true;
         }
+        self.restore_standing();
         self.cal.read_place(st);
         self.reset_memo_windows();
         // Memo windows left open (stickers on the desktop) come back.
@@ -2285,7 +2300,7 @@ mod tests {
         // The calendar window, standing at quit, comes back standing.
         c.cal.read_place(&SettingsRec {
             cal_state: 1,
-            cal_window: [120., 80., 860., 760.],
+            cal_px: Some([120., 80., 860., 760.]),
             cal_standing: true,
             ..SettingsRec::default()
         });
@@ -2293,7 +2308,7 @@ mod tests {
         let mut s = SettingsRec::default();
         c.cal.write_place(&mut s);
         assert_eq!(s.cal_state, 1);
-        assert_eq!(s.cal_window, [120., 80., 860., 760.]);
+        assert_eq!(s.cal_px, Some([120., 80., 860., 760.]));
         assert!(s.cal_standing, "still pending: kept for the next start");
         // A closed calendar stays closed; a bad size is ignored.
         c.cal.read_place(&SettingsRec {

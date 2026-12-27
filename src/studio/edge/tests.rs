@@ -3,12 +3,7 @@ use crate::studio::{daily_day, daily_now, Menu, MenuKind};
 use egui::{pos2, vec2};
 
 fn display() -> Screen {
-    Screen {
-        id: "A".into(),
-        work: Rect::from_min_size(Pos2::ZERO, vec2(1200., 800.)),
-        scale: 1.,
-        primary: true,
-    }
+    Screen::sample(Rect::from_min_size(Pos2::ZERO, vec2(1200., 800.)), 1.)
 }
 fn sample() -> App {
     let mut a = App::sample(daily_day(daily_now()));
@@ -190,7 +185,7 @@ fn menus_child_dialogs_and_editing_hold_their_owner() {
     let mut state = runtime();
     state.activate(display().key(Side::Top), 0.);
     state.reveal.current = Some(1);
-    a.studio.windows.get_mut(&1).unwrap().menu = Some(Menu::new(MenuKind::More, Pos2::ZERO));
+    a.studio.windows.get_mut(&1).unwrap().menu = Some(Menu::new(MenuKind::More, Rect::ZERO));
     step(&mut a, &mut state, 5., 90., 0.);
     assert_eq!(state.reveal.current, Some(1));
     assert!(state.lane.is_none());
@@ -292,7 +287,7 @@ fn settings_drags_resize_only_the_grabbed_preview_and_title_switch_hides_text() 
                 ..Default::default()
             },
             |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| cfg.ui(ui));
+                egui::CentralPanel::default().show(ctx, |ui| cfg.details(ui));
             },
         )
     };
@@ -419,7 +414,7 @@ fn explicit_pin_keeps_the_expanded_sticker_and_its_new_position() {
     w.leave_edge(false);
     assert!(w.on_desktop() && !w.edge_busy);
     assert_eq!(w.mode, Mode::Sticker);
-    assert_eq!(w.session(0).pos, Some([60., 24.]));
+    assert_eq!(w.session(0).px, Some([60., 24.]));
     assert_eq!(w.session(0).mode, 3);
     assert!(w.session(0).dock.is_none());
 }
@@ -430,9 +425,10 @@ fn a_menu_survives_layout_refresh_and_editing_blocks_strip_input() {
     let mut state = runtime();
     state.activate(display().key(Side::Top), 0.);
     state.reveal.current = Some(2);
-    app.studio.windows.get_mut(&2).unwrap().menu = Some(Menu::new(MenuKind::More, Pos2::ZERO));
+    app.studio.windows.get_mut(&2).unwrap().menu = Some(Menu::new(MenuKind::More, Rect::ZERO));
     state.checked = Some(1.);
-    state.refresh(1., app.desktop.edge);
+    state.last_layout = Some(app.desktop.edge);
+    state.refresh(1., app.desktop.edge, &SidesOff::new());
     step(&mut app, &mut state, 1., 85., 0.);
     assert_eq!(state.reveal.current, Some(2));
     let w = app.studio.windows.get_mut(&2).unwrap();
@@ -503,7 +499,7 @@ fn hidden_projects_and_closed_owners_leave_no_ghost_drag_or_dialog() {
     app.extra.completion_scope = Some((0, today, false));
     app.extra.picker = Some(picker);
     app.studio.edge.reveal.current = Some(0);
-    app.studio.windows.get_mut(&0).unwrap().menu = Some(Menu::new(MenuKind::More, Pos2::ZERO));
+    app.studio.windows.get_mut(&0).unwrap().menu = Some(Menu::new(MenuKind::More, Rect::ZERO));
     app.update_edges(&egui::Context::default());
     assert!(app
         .studio
@@ -545,10 +541,106 @@ fn unplugged_monitor_appends_tabs_in_order_without_shuffling_existing_tabs() {
     recover_lanes(&mut app.studio.windows, &[display()], Some(999));
     assert_eq!(group(&app.studio.windows, &dest, None), [2, 1, 0]);
     assert!(app.studio.windows.values().all(|w| !w.on_desktop()));
-    let mut tiny = display();
-    tiny.work.max.x = 120.;
+    // They come back in their order once the monitor is there again.
+    let mut second = display();
+    (second.id, second.name) = ("removed".into(), "B".into());
+    recover_lanes(&mut app.studio.windows, &[display(), second.clone()], None);
+    assert_eq!(group(&app.studio.windows, &source, None), [1, 0]);
+    assert_eq!(group(&app.studio.windows, &dest, None), [2]);
+    // Too narrow for tabs on top: they go to another side.
+    let mut narrow = display();
+    narrow.work.max.x = 120.;
+    recover_lanes(&mut app.studio.windows, &[narrow.clone()], None);
+    assert_eq!(
+        group(&app.studio.windows, &narrow.key(Side::Right), None).len(),
+        3
+    );
+    // No room on any side: windows again.
+    let mut tiny = narrow;
+    tiny.work.max.y = 120.;
     recover_lanes(&mut app.studio.windows, &[tiny], None);
     assert!(app.studio.windows.values().all(Window::on_desktop));
+}
+
+#[test]
+fn a_side_turned_off_takes_no_memos_and_its_tabs_move_to_another_one() {
+    let mut app = sample();
+    let screen = display();
+    app.set_edge_side(&screen, Side::Top, false);
+    assert_eq!(app.desktop.edge_off.len(), 1);
+    let mut off = display();
+    off.off[Side::Top as usize] = true;
+    // Neither a drop nor the pointer finds the side.
+    assert_eq!(off.zone(pos2(600., 0.), 100.), None);
+    assert_eq!(off.zone(pos2(0., 400.), 100.), Some(Side::Left));
+    // Its tabs move, in their order, and stay when it is turned on again.
+    recover_lanes(&mut app.studio.windows, &[off.clone()], None);
+    assert_eq!(
+        group(&app.studio.windows, &off.key(Side::Right), None),
+        [0, 1, 2]
+    );
+    app.set_edge_side(&screen, Side::Top, true);
+    assert!(app.desktop.edge_off.is_empty());
+    recover_lanes(&mut app.studio.windows, &[display()], None);
+    assert_eq!(
+        group(&app.studio.windows, &off.key(Side::Right), None),
+        [0, 1, 2]
+    );
+    // The nearest side that is on, for "가장자리로 숨기기".
+    assert_eq!(off.nearest(pos2(500., 10.)), Some(Side::Left));
+    assert_eq!(display().nearest(pos2(600., 10.)), Some(Side::Top));
+    off.off = [true; 4];
+    assert_eq!(off.nearest(pos2(600., 10.)), None);
+}
+
+#[test]
+fn the_sides_of_every_monitor_can_be_clicked_in_the_picture() {
+    let mut left = display();
+    left.id = "left".into();
+    let mut right = display();
+    right.id = "right".into();
+    right.full = right.full.translate(vec2(1200., 0.));
+    right.off[Side::Bottom as usize] = true;
+    let screens = [left, right];
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let draw = |events: Vec<egui::Event>| {
+        let mut clicked = None;
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(700., 400.))),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if let Some(c) = super::settings::sides_map(ui, &screens, |_, _| 0) {
+                        clicked = Some(c);
+                    }
+                });
+            },
+        );
+        (clicked, out.platform_output.accesskit_update.unwrap().nodes)
+    };
+    let (_, nodes) = draw(vec![]);
+    for (k, side) in [(0, Side::Left), (1, Side::Bottom), (1, Side::Top)] {
+        let name = format!("모니터 {} {}", k + 1, side.name());
+        let node = nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(&name))
+            .unwrap_or_else(|| panic!("{name}"));
+        let b = node.1.bounds().unwrap();
+        let at = pos2((b.x0 + b.x1) as f32 / 2., (b.y0 + b.y1) as f32 / 2.);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: Default::default(),
+        };
+        draw(vec![egui::Event::PointerMoved(at)]);
+        draw(vec![button(true)]);
+        assert_eq!(draw(vec![button(false)]).0, Some((k, side)));
+    }
 }
 
 #[test]

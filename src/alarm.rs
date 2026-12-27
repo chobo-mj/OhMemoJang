@@ -8,7 +8,7 @@
 //! minutes before, plus any number of extra one-time alarms.
 use crate::*;
 use chrono::{Datelike, NaiveDateTime, Weekday};
-use egui::{Pos2, Rect, Sense, Stroke};
+use egui::{Rect, Sense, Stroke};
 use std::collections::{HashMap, HashSet};
 
 /// Which of a memo's alarms is showing.
@@ -322,13 +322,10 @@ impl App {
             .collect();
         let rows = shown.len().min(5);
         let size = Vec2::new(360., 58. + rows as f32 * 66.);
-        let area = crate::native_window::work_area(ctx)
-            .unwrap_or(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280., 800.)));
-        let at = area.right_bottom() - size - Vec2::splat(16.);
+        let id = egui::ViewportId::from_hash_of("alarm_popup");
+        crate::native_window::keep_in_corner(ctx, id, size);
         let builder = egui::ViewportBuilder::default()
             .with_title("OhMemoJang · 알람")
-            .with_position(at)
-            .with_inner_size(size)
             .with_decorations(false)
             .with_resizable(false)
             .with_taskbar(false)
@@ -337,112 +334,101 @@ impl App {
         let mut action: Option<(usize, u8)> = None;
         let mut all = false;
         let now = Local::now().naive_local();
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("alarm_popup"),
-            builder,
-            |ctx, _| {
-                self.theme(ctx);
-                crate::win_style::shape(ctx, 1.);
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-                let tone = self.app_tone(ctx);
-                egui::CentralPanel::default()
-                    .frame(
-                        egui::Frame::NONE
-                            .fill(tone.bg)
-                            .stroke(Stroke::new(1.0_f32, tone.line))
-                            .inner_margin(egui::Margin::symmetric(14, 10)),
-                    )
-                    .show(ctx, |ui| {
-                        ui.horizontal(|ui| {
-                            icons::paint_icon(
-                                ui.painter(),
-                                Rect::from_min_size(ui.cursor().min, Vec2::splat(20.)),
-                                icons::Icon::Bell,
-                                ui::accent(ui),
-                            );
-                            ui.add_space(26.);
-                            ui.label(
-                                RichText::new(format!("알람 {}개", shown.len()))
-                                    .strong()
-                                    .size(14.),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.button("모두 확인").clicked() {
-                                        all = true;
-                                    }
+        ctx.show_viewport_immediate(id, builder, |ctx, _| {
+            self.theme(ctx);
+            crate::win_style::shape(ctx, 1.);
+            let tone = self.app_tone(ctx);
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::NONE
+                        .fill(tone.bg)
+                        .stroke(Stroke::new(1.0_f32, tone.line))
+                        .inner_margin(egui::Margin::symmetric(14, 10)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        icons::paint_icon(
+                            ui.painter(),
+                            Rect::from_min_size(ui.cursor().min, Vec2::splat(20.)),
+                            icons::Icon::Bell,
+                            ui::accent(ui),
+                        );
+                        ui.add_space(26.);
+                        ui.label(
+                            RichText::new(format!("알람 {}개", shown.len()))
+                                .strong()
+                                .size(14.),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("모두 확인").clicked() {
+                                all = true;
+                            }
+                        });
+                    });
+                    ui.add_space(6.);
+                    for &i in shown.iter().take(5) {
+                        let n = &self.data.notes[i];
+                        let (rect, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 60.),
+                            Sense::hover(),
+                        );
+                        ui.painter().rect_filled(rect, 8., tone.sidebar);
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(rect.min + Vec2::new(6., 10.), Vec2::new(4., 40.)),
+                            2.,
+                            n.color,
+                        );
+                        let kind = self.alarms.kind.get(&i).copied().unwrap_or(Kind::Main);
+                        let when = match kind {
+                            Kind::Extra(t) => t,
+                            Kind::Early(_) => now,
+                            Kind::Main => n.reminder.unwrap_or(now),
+                        };
+                        let late = now - when > chrono::Duration::minutes(1);
+                        let text = self.alarm_text(i, kind);
+                        ui.painter().text(
+                            rect.min + Vec2::new(18., 10.),
+                            egui::Align2::LEFT_TOP,
+                            crate::shorten(
+                                if n.title.trim().is_empty() {
+                                    "제목 없음"
+                                } else {
+                                    &n.title
                                 },
-                            );
+                                18,
+                            ),
+                            egui::FontId::proportional(14.),
+                            tone.ink,
+                        );
+                        ui.painter().text(
+                            rect.min + Vec2::new(18., 32.),
+                            egui::Align2::LEFT_TOP,
+                            format!("{text}{}", if late { " · 놓친 알람" } else { "" }),
+                            egui::FontId::proportional(11.5),
+                            if late { ui::accent(ui) } else { tone.muted },
+                        );
+                        let buttons = Rect::from_min_max(
+                            rect.right_top() + Vec2::new(-150., 16.),
+                            rect.right_bottom() - Vec2::new(6., 16.),
+                        );
+                        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(buttons), |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.;
+                                if ui.small_button("열기").clicked() {
+                                    action = Some((i, 0));
+                                }
+                                if ui.small_button("5분 뒤").clicked() {
+                                    action = Some((i, 1));
+                                }
+                                if ui.small_button("확인").clicked() {
+                                    action = Some((i, 2));
+                                }
+                            });
                         });
                         ui.add_space(6.);
-                        for &i in shown.iter().take(5) {
-                            let n = &self.data.notes[i];
-                            let (rect, _) = ui.allocate_exact_size(
-                                Vec2::new(ui.available_width(), 60.),
-                                Sense::hover(),
-                            );
-                            ui.painter().rect_filled(rect, 8., tone.sidebar);
-                            ui.painter().rect_filled(
-                                Rect::from_min_size(
-                                    rect.min + Vec2::new(6., 10.),
-                                    Vec2::new(4., 40.),
-                                ),
-                                2.,
-                                n.color,
-                            );
-                            let kind = self.alarms.kind.get(&i).copied().unwrap_or(Kind::Main);
-                            let when = match kind {
-                                Kind::Extra(t) => t,
-                                Kind::Early(_) => now,
-                                Kind::Main => n.reminder.unwrap_or(now),
-                            };
-                            let late = now - when > chrono::Duration::minutes(1);
-                            let text = self.alarm_text(i, kind);
-                            ui.painter().text(
-                                rect.min + Vec2::new(18., 10.),
-                                egui::Align2::LEFT_TOP,
-                                crate::shorten(
-                                    if n.title.trim().is_empty() {
-                                        "제목 없음"
-                                    } else {
-                                        &n.title
-                                    },
-                                    18,
-                                ),
-                                egui::FontId::proportional(14.),
-                                tone.ink,
-                            );
-                            ui.painter().text(
-                                rect.min + Vec2::new(18., 32.),
-                                egui::Align2::LEFT_TOP,
-                                format!("{text}{}", if late { " · 놓친 알람" } else { "" }),
-                                egui::FontId::proportional(11.5),
-                                if late { ui::accent(ui) } else { tone.muted },
-                            );
-                            let buttons = Rect::from_min_max(
-                                rect.right_top() + Vec2::new(-150., 16.),
-                                rect.right_bottom() - Vec2::new(6., 16.),
-                            );
-                            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(buttons), |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.;
-                                    if ui.small_button("열기").clicked() {
-                                        action = Some((i, 0));
-                                    }
-                                    if ui.small_button("5분 뒤").clicked() {
-                                        action = Some((i, 1));
-                                    }
-                                    if ui.small_button("확인").clicked() {
-                                        action = Some((i, 2));
-                                    }
-                                });
-                            });
-                            ui.add_space(6.);
-                        }
-                    });
-            },
-        );
+                    }
+                });
+        });
         if all {
             for i in shown {
                 self.answer_alarm(i, 2, None);

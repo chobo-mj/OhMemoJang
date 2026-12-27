@@ -2029,17 +2029,9 @@ impl App {
                         if self.picked.is_empty() || self.project_name.trim().is_empty() {
                             self.toast = "메모와 프로젝트 이름을 선택하세요".into();
                         } else {
-                            let p = self
-                                .data
-                                .projects
-                                .iter()
-                                .position(|s| s == self.project_name.trim())
-                                .unwrap_or_else(|| {
-                                    self.data.projects.push(self.project_name.trim().into());
-                                    self.data.projects.len() - 1
-                                });
-                            for &i in &self.picked {
-                                self.data.notes[i].project = Some(p);
+                            let p = self.project_named(&self.project_name.clone());
+                            for i in self.picked.clone() {
+                                self.assign_project(i, p);
                             }
                         }
                     }

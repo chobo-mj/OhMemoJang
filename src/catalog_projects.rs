@@ -114,6 +114,36 @@ impl App {
         }
     }
 
+    /// Files a memo in a project (or in none) from wherever it was chosen: a
+    /// sticker, `#name` in its text, the board. It leaves the folder it had
+    /// inside its old project.
+    pub(crate) fn assign_project(&mut self, id: usize, project: Option<usize>) {
+        if self.data.notes[id].project == project {
+            return;
+        }
+        self.place_project_note(id, ProjectLocation::root(project));
+        #[cfg(feature = "catalog-revamp")]
+        self.revamp_stamp_membership([id]);
+    }
+
+    /// The project of this name, or a new one. Hidden and deleted projects do
+    /// not count: a memo filed there could not be found again.
+    pub(crate) fn project_named(&mut self, name: &str) -> Option<usize> {
+        let name = name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        let known = self.data.projects.iter().enumerate().find(|(p, title)| {
+            title.as_str() == name
+                && !self.extra.deleted_projects.contains(p)
+                && !self.extra.hidden_projects.contains(p)
+        });
+        Some(known.map(|(p, _)| p).unwrap_or_else(|| {
+            self.data.projects.push(name.to_owned());
+            self.data.projects.len() - 1
+        }))
+    }
+
     pub(super) fn create_project_folder(&mut self, target: ProjectLocation) {
         if !self.valid_project_location(target) {
             return;

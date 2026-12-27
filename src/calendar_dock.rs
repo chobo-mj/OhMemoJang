@@ -77,6 +77,25 @@ struct Standing {
     hwnd: isize,
 }
 
+/// What was pressed on the calendar window's bar.
+struct Toolbar {
+    stand: bool,
+    minimize: bool,
+    close: bool,
+    /// Where the standing button is.
+    button: Rect,
+}
+impl Default for Toolbar {
+    fn default() -> Self {
+        Self {
+            stand: false,
+            minimize: false,
+            close: false,
+            button: Rect::NOTHING,
+        }
+    }
+}
+
 /// What the standing calendar can let through (설정 › 캘린더 › 스탠딩 캘린더).
 #[derive(Clone, Copy, Debug)]
 pub enum StandFeature {
@@ -93,10 +112,12 @@ pub enum StandFeature {
 
 pub struct Dock {
     pub state: DockState,
-    /// Outer position and inner size a re-created calendar window opens at.
+    /// Where the calendar window opens: in pixels of the whole desktop, and
+    /// its size in points.
     open_at: Option<(Pos2, Vec2)>,
     window_at: Option<(Pos2, Vec2)>,
-    box_spawn: Pos2,
+    /// Where the box appears the next time it is shown.
+    box_spawn: Option<Pos2>,
     box_at: Option<Pos2>,
     pub box_size: f32,
     pub box_color: Color32,
@@ -139,7 +160,7 @@ impl Default for Dock {
             state: DockState::Hidden,
             open_at: None,
             window_at: None,
-            box_spawn: Pos2::new(120., 120.),
+            box_spawn: None,
             box_at: None,
             box_size: 56.,
             box_color: PALETTE[6],
@@ -178,29 +199,34 @@ impl Dock {
         } else {
             self.window_at.or(self.open_at)
         };
-        s.cal_window = at.map_or([0.; 4], |(p, v)| [p.x, p.y, v.x, v.y]);
-        s.cal_box_at = self.box_at.map(|p| [p.x, p.y]);
+        s.cal_px = at.map(|(p, v)| [p.x, p.y, v.x, v.y]);
+        s.cal_box_px = self.box_at.map(|p| [p.x, p.y]);
         s.cal_standing =
             self.state == DockState::Window && (self.standing.is_some() || self.stand_on_start > 0);
     }
     /// The calendar comes back the way it was at the last quit.
     pub fn read_place(&mut self, s: &crate::storage::SettingsRec) {
-        let [x, y, w, h] = s.cal_window;
+        // Before 2.8 places were saved in points of the monitor they were on;
+        // taken for the main monitor's.
+        let main = crate::studio::edge::main_scale();
+        let old = |v: f32| v * main;
+        let [x, y, w, h] = s.cal_px.unwrap_or({
+            let [x, y, w, h] = s.cal_window;
+            [old(x), old(y), w, h]
+        });
         if w >= 200. && h >= 200. && x.is_finite() && y.is_finite() {
             let at = (Pos2::new(x, y), Vec2::new(w, h));
             self.window_at = Some(at);
             self.open_at = Some(at);
         }
-        if let Some([x, y]) = s.cal_box_at.filter(|p| p.iter().all(|v| v.is_finite())) {
+        let at = s.cal_box_px.or(s.cal_box_at.map(|p| p.map(old)));
+        if let Some([x, y]) = at.filter(|p| p.iter().all(|v| v.is_finite())) {
             self.box_at = Some(Pos2::new(x, y));
         }
         self.state = match s.cal_state {
             1 => DockState::Window,
             2 => {
-                self.box_spawn = self
-                    .box_at
-                    .or(self.window_at.map(|(p, _)| p))
-                    .unwrap_or(self.box_spawn);
+                self.box_spawn = self.box_at.or(self.window_at.map(|(p, _)| p));
                 DockState::Box
             }
             _ => DockState::Hidden,
@@ -215,10 +241,7 @@ impl Dock {
     /// Minimize the calendar window into its color box.
     fn minimize_to_box(&mut self) {
         self.open_at = self.window_at;
-        self.box_spawn = self
-            .box_at
-            .or(self.window_at.map(|(p, _)| p))
-            .unwrap_or(self.box_spawn);
+        self.box_spawn = self.box_at.or(self.window_at.map(|(p, _)| p));
         self.state = DockState::Box;
     }
 }
@@ -264,97 +287,107 @@ impl App {
     }
     fn calendar_window(&mut self, ctx: &egui::Context) {
         let standing = self.cal.standing.is_some();
-        let mut builder = egui::ViewportBuilder::default()
+        let id = egui::ViewportId::from_hash_of("calendar");
+        let builder = egui::ViewportBuilder::default()
             .with_title("OhMemoJang · 캘린더")
             // The taskbar shows the program's icon, not eframe's.
             .with_icon(crate::app_icon::window())
-            .with_inner_size([860., 760.])
+            .with_inner_size([860., 720.])
             .with_min_inner_size([480., 420.])
             .with_decorations(false);
-        if let Some((at, size)) = self.cal.open_at {
-            builder = builder.with_position(at).with_inner_size(size);
+        if let Some((at, size)) = self.cal.open_at.take() {
+            // On a monitor that is there, whichever it was on.
+            let at = crate::native_window::seen_at(at, size * ctx.zoom_factor(), false);
+            crate::native_window::put(ctx, id, at, Some(size));
         }
-        let mut minimize = false;
+        let mut pressed = Toolbar::default();
         let mut close = false;
-        let mut stand = false;
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("calendar"),
-            builder,
-            |ctx, _| {
-                let theme = self.cal.theme.checked_sub(1).and_then(|t| THEMES.get(t));
-                if let Some(theme) = theme {
-                    self.theme_with(ctx, theme.dark, false);
-                } else {
-                    // Follow all aspects of the selected workspace design,
-                    // including the calendar layout, when no override is set.
-                    self.theme(ctx);
+        ctx.show_viewport_immediate(id, builder, |ctx, _| {
+            let theme = self.cal.theme.checked_sub(1).and_then(|t| THEMES.get(t));
+            if let Some(theme) = theme {
+                self.theme_with(ctx, theme.dark, false);
+            } else {
+                // Follow all aspects of the selected workspace design,
+                // including the calendar layout, when no override is set.
+                self.theme(ctx);
+            }
+            if !standing && std::mem::take(&mut self.cal.focus_requested) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+            crate::win_style::shape(ctx, 1.);
+            // While it stands on the desktop it keeps its place and size.
+            crate::win_style::resize_edges(ctx, if standing { 0. } else { 6. });
+            crate::chrome::note_host(ctx);
+            self.drag_input(ctx);
+            close = ctx.input(|i| i.viewport().close_requested());
+            let (inner, normal) = ctx.input(|i| {
+                let v = i.viewport();
+                (
+                    v.inner_rect,
+                    v.maximized != Some(true) && v.minimized != Some(true),
+                )
+            });
+            if normal {
+                if let Some((r, i)) = crate::win_style::window_rect(ctx).zip(inner) {
+                    self.cal.window_at = Some((r.min, i.size()));
                 }
-                if !standing && std::mem::take(&mut self.cal.focus_requested) {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                }
-                self.drag_input(ctx);
-                if ctx.input(|i| i.viewport().close_requested()) {
-                    // The window's close button closes the calendar; only
-                    // the minimize button folds it into the color box.
-                    close = true;
-                }
-                let (outer, inner) =
-                    ctx.input(|i| (i.viewport().outer_rect, i.viewport().inner_rect));
-                if !standing {
-                    if let (Some(o), Some(i)) = (outer, inner) {
-                        self.cal.window_at = Some((o.min, i.size()));
-                    }
-                }
-                let fill = theme.map_or(ctx.style().visuals.panel_fill, |t| t.bg);
-                egui::CentralPanel::default()
-                    .frame(
-                        egui::Frame::NONE
-                            .fill(fill)
-                            .inner_margin(egui::Margin::symmetric(20, 14)),
-                    )
-                    .show(ctx, |ui| {
-                        let (pressed, button) = self.calendar_toolbar(ui, &mut minimize);
-                        crate::tutorial::mark(ui.ctx(), crate::tutorial::Spot::Stand, button);
-                        stand |= pressed;
-                        ui.add_space(6.);
-                        self.cal.painting = true;
-                        if self.cal.horizontal {
-                            self.calendar_horizontal(ui);
-                        } else {
-                            egui::ScrollArea::vertical()
-                                .drag_to_scroll(false)
-                                .show(ui, |ui| self.calendar(ui));
-                        }
-                        self.cal.painting = false;
-                    });
-                if !standing && self.calendar_view_menu(ctx) {
-                    stand = true;
-                }
-                if self.cal.stand_on_start > 0 && !standing {
-                    self.cal.stand_on_start -= 1;
-                    if self.cal.stand_on_start == 0 && outer.is_some() && inner.is_some() {
-                        stand = true;
+            }
+            let fill = theme.map_or(ctx.style().visuals.panel_fill, |t| t.bg);
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(fill).inner_margin(egui::Margin {
+                    left: 20,
+                    right: 20,
+                    top: 0,
+                    bottom: 14,
+                }))
+                .show(ctx, |ui| {
+                    pressed = self.calendar_toolbar(ui);
+                    crate::tutorial::mark(ui.ctx(), crate::tutorial::Spot::Stand, pressed.button);
+                    ui.add_space(2.);
+                    self.cal.painting = true;
+                    if self.cal.horizontal {
+                        self.calendar_horizontal(ui);
                     } else {
-                        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                        egui::ScrollArea::vertical()
+                            .drag_to_scroll(false)
+                            .show(ui, |ui| self.calendar(ui));
                     }
+                    self.cal.painting = false;
+                });
+            pressed.stand |= !standing && self.calendar_view_menu(ctx);
+            // Completing one day of a longer schedule is asked about here,
+            // where it was ticked.
+            self.scope_dialog(ctx);
+            if self.cal.stand_on_start > 0 && !standing {
+                self.cal.stand_on_start -= 1;
+                if self.cal.stand_on_start == 0 {
+                    pressed.stand = true;
+                } else {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
                 }
-                if stand && !standing {
-                    // It keeps its place; only its level changes.
-                    if let Some(hwnd) = crate::win_style::hwnd(ctx) {
-                        crate::win_style::stand_on_desktop(hwnd);
-                        self.cal.standing = Some(Standing { hwnd });
-                    }
+            }
+            if pressed.stand && !standing {
+                // It keeps its place; only its level changes.
+                if let Some(hwnd) = crate::win_style::hwnd(ctx) {
+                    crate::win_style::stand_on_desktop(hwnd);
+                    self.cal.standing = Some(Standing { hwnd });
+                    ctx.request_repaint();
                 }
-            },
-        );
-        if standing && stand {
+            }
+        });
+        if standing && pressed.stand {
             self.restore_standing();
             ctx.request_repaint();
         }
-        if minimize && self.cal.standing.is_none() {
+        if self.cal.standing.is_some() {
+            return;
+        }
+        if pressed.minimize {
             self.cal.minimize_to_box();
-        } else if close && self.cal.standing.is_none() {
+        } else if close || pressed.close {
+            // It opens again where it was, at the size it had.
+            self.cal.open_at = self.cal.window_at;
             self.cal.state = DockState::Hidden;
         }
     }
@@ -452,22 +485,14 @@ impl App {
         if secondary && !crate::float::right_click_claimed(ctx) {
             if let Some(p) = pointer {
                 // Its own window: it may reach past the calendar window.
-                crate::float::open_at(
-                    ctx,
-                    id,
-                    crate::float::screen_origin(ctx) + p.to_vec2(),
-                    170.,
-                );
+                crate::float::open_at(ctx, id, p, 190.);
             }
             return false;
         }
         let mut separate = false;
         crate::float::menu(ctx, id, |ui| {
             ui.label(RichText::new("보기 단위").size(12.).color(ui::t(ui).muted));
-            for (k, label) in ["한 달 보기", "1주 보기", "2주 보기"]
-                .into_iter()
-                .enumerate()
-            {
+            for (k, label) in ["한 달", "1주", "2주"].into_iter().enumerate() {
                 let on = self.prefs.cal_weeks == k;
                 let text = if on {
                     RichText::new(format!("✓  {label}")).color(crate::ui::accent(ui))
@@ -480,8 +505,7 @@ impl App {
             }
             ui.separator();
             if ui
-                .add(egui::Button::new("캘린더 분리하기").frame(false))
-                .on_hover_text("바탕화면에 고정 · 도구줄의 스탠딩 아이콘과 같은 동작")
+                .add(egui::Button::new("바탕화면에 고정").frame(false))
                 .clicked()
             {
                 separate = true;
@@ -489,186 +513,174 @@ impl App {
         });
         separate
     }
-    /// Theme picker, standing toggle and the big minimize button. Returns
-    /// whether the standing button was pressed and its rect.
-    fn calendar_toolbar(&mut self, ui: &mut egui::Ui, minimize: &mut bool) -> (bool, Rect) {
-        let mut stand = false;
-        let mut stand_rect = Rect::NOTHING;
+    /// The bar of the calendar window: what it looks like at the left, what
+    /// becomes of it at the right, and the place to move it by in between.
+    fn calendar_toolbar(&mut self, ui: &mut egui::Ui) -> Toolbar {
+        let mut out = Toolbar::default();
         let standing = self.cal.standing.is_some();
-        ui.horizontal(|ui| {
-            ui.set_min_height(40.);
-            let tone = ui::t(ui);
-            ui.label(RichText::new("테마").color(tone.muted).size(12.));
-            let follow = ui.visuals().panel_fill;
-            for k in 0..=THEMES.len() {
-                let (color, name) = match k {
-                    0 => (follow, "기본"),
-                    _ => (THEMES[k - 1].bg, THEMES[k - 1].name),
-                };
-                let (rect, r) = ui.allocate_exact_size(Vec2::splat(24.), Sense::click());
-                let ring = if self.cal.theme == k {
-                    crate::ui::accent(ui)
-                } else {
-                    tone.line
-                };
-                ui.painter().circle_filled(rect.center(), 9., color);
-                ui.painter().circle_stroke(
-                    rect.center(),
-                    10.,
-                    Stroke::new(if self.cal.theme == k { 2.0_f32 } else { 1.0 }, ring),
-                );
-                if r.on_hover_text(name).clicked() {
-                    self.cal.theme = k;
+        let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.), Sense::hover());
+        let screen = ui.ctx().screen_rect();
+        if !standing {
+            let whole = Rect::from_min_max(
+                Pos2::new(screen.left(), bar.top()),
+                Pos2::new(screen.right(), bar.bottom()),
+            );
+            crate::chrome::drag_area(ui, whole, true);
+        }
+        let row = bar.shrink2(Vec2::new(0., 7.));
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(row), |ui| {
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if standing {
+                    return;
                 }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (rect, r) = ui.allocate_exact_size(Vec2::new(96., 38.), Sense::click());
-                let fill = if r.hovered() {
-                    ui::lerp_color(tone.accent_soft, crate::ui::accent(ui), 0.25)
-                } else {
-                    tone.accent_soft
-                };
-                ui.painter().rect_filled(rect, 10., fill);
-                icons::paint_icon(
-                    ui.painter(),
-                    Rect::from_center_size(
-                        rect.left_center() + Vec2::new(22., 0.),
-                        Vec2::splat(20.),
-                    ),
-                    icons::Icon::Minus,
-                    crate::ui::accent(ui),
-                );
-                ui.painter().text(
-                    rect.left_center() + Vec2::new(38., 0.),
-                    egui::Align2::LEFT_CENTER,
-                    "최소화",
-                    egui::FontId::proportional(14.),
-                    crate::ui::accent(ui),
-                );
-                if r.on_hover_text("작은 캘린더 상자로 접기")
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                    && !standing
-                {
-                    *minimize = true;
-                }
-                ui.add_space(4.);
-                let horizontal = self.cal.horizontal;
-                if icons::toggle_icon_sized(
-                    ui,
-                    icons::Icon::SplitView,
-                    if horizontal {
-                        "세로 배치로 전환"
+                let tone = ui::t(ui);
+                let follow = ui.visuals().panel_fill;
+                ui.spacing_mut().item_spacing.x = 2.;
+                for k in 0..=THEMES.len() {
+                    let (color, name) = match k {
+                        0 => (follow, "기본"),
+                        _ => (THEMES[k - 1].bg, THEMES[k - 1].name),
+                    };
+                    let (rect, r) = ui.allocate_exact_size(Vec2::splat(24.), Sense::click());
+                    let on = self.cal.theme == k;
+                    let ring = if on {
+                        crate::ui::accent(ui)
                     } else {
-                        "가로 배치로 전환 · 달력과 메모를 나란히"
-                    },
-                    horizontal,
-                    38.,
-                )
-                .clicked()
-                {
-                    self.cal.horizontal = !horizontal;
+                        tone.line_strong
+                    };
+                    ui.painter().circle_filled(rect.center(), 7., color);
+                    ui.painter().circle_stroke(
+                        rect.center(),
+                        8.,
+                        Stroke::new(if on { 2.0_f32 } else { 1.0 }, ring),
+                    );
+                    if r.on_hover_text(format!("테마 · {name}"))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        self.cal.theme = k;
+                    }
                 }
-                ui.add_space(4.);
+            });
+        });
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(row), |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !standing {
+                    out.close =
+                        icons::icon_button_sized(ui, icons::Icon::Close, "닫기", 32.).clicked();
+                    out.minimize = icons::icon_button_sized(
+                        ui,
+                        icons::Icon::Minus,
+                        "작은 캘린더 상자로 접기",
+                        32.,
+                    )
+                    .clicked();
+                    let side = self.cal.horizontal;
+                    if icons::toggle_icon_sized(
+                        ui,
+                        icons::Icon::SplitView,
+                        "달력과 메모를 나란히",
+                        side,
+                        32.,
+                    )
+                    .clicked()
+                    {
+                        self.cal.horizontal = !side;
+                    }
+                }
                 let r = icons::toggle_icon_sized(
                     ui,
                     icons::Icon::Stand,
                     if standing {
-                        "스탠딩 해제 · 이 아이콘을 다시 누르세요"
+                        "바탕화면 고정 풀기"
                     } else {
-                        "스탠딩 캘린더 · 바탕화면에 고정"
+                        "바탕화면에 고정 (스탠딩 캘린더)"
                     },
                     standing,
-                    38.,
+                    32.,
                 );
-                stand_rect = r.rect;
-                stand = r.clicked();
-                if standing {
-                    ui.label(
-                        RichText::new("바탕화면에 고정됨 · 아이콘을 다시 누르면 해제")
-                            .color(tone.muted)
-                            .size(12.),
-                    );
-                }
+                out.button = r.rect;
+                out.stand = r.clicked();
             });
         });
-        (stand, stand_rect)
+        out
     }
     fn calendar_box(&mut self, ctx: &egui::Context) {
         let size = Vec2::splat(self.cal.box_size);
+        let id = egui::ViewportId::from_hash_of("calendar_box");
         let builder = egui::ViewportBuilder::default()
             .with_title("OhMemoJang · 캘린더 상자")
-            .with_position(self.cal.box_spawn)
-            .with_inner_size(size)
             .with_decorations(false)
             .with_resizable(false)
             .with_taskbar(false)
             .with_transparent(true);
+        if let Some(at) = self.cal.box_spawn.take() {
+            let at = crate::native_window::seen_at(at, size * ctx.zoom_factor(), true);
+            crate::native_window::put(ctx, id, at, Some(size));
+        }
         let mut open = false;
         let mut menu_at = None;
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("calendar_box"),
-            builder,
-            |ctx, _| {
-                self.theme(ctx);
-                crate::win_style::shape(ctx, 1.);
-                let (outer, inner) =
-                    ctx.input(|i| (i.viewport().outer_rect, i.viewport().inner_rect));
-                if let Some(o) = outer {
-                    self.cal.box_at = Some(o.min);
-                }
-                self.cal
-                    .box_native
-                    .input(ctx, false, false, false, size, size, 7.);
-                let color = self.cal.box_color;
-                let radius = 10;
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::NONE.fill(color).corner_radius(radius))
-                    .show(ctx, |ui| {
-                        let rect = ui.max_rect();
-                        let resizing = self.box_resize(ctx, rect.size());
-                        let ink = if luminance(color) > 0.55 {
-                            INK
-                        } else {
-                            Color32::WHITE
-                        };
-                        let icon = rect.size().min_elem() * 0.56;
-                        icons::paint_icon(
-                            ui.painter(),
-                            Rect::from_center_size(rect.center(), Vec2::splat(icon)),
-                            icons::Icon::Today,
-                            ink,
-                        );
-                        let r = ui
-                            .interact(
-                                rect.shrink(6.),
-                                ui.id().with("box"),
-                                Sense::click_and_drag(),
-                            )
-                            .on_hover_text("누르면 캘린더 열기 · 끌어서 이동 · 우클릭: 색/닫기")
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if (r.drag_started() || r.drag_stopped()) && !resizing {
-                            self.cal.box_native.start_drag(ctx);
-                        }
-                        if r.clicked() {
-                            open = true;
-                        }
-                        if r.secondary_clicked() {
-                            if let (Some(i), Some(p)) = (inner, r.interact_pointer_pos()) {
-                                menu_at = Some(i.min + p.to_vec2());
-                            }
-                        }
-                    });
-            },
-        );
+        ctx.show_viewport_immediate(id, builder, |ctx, _| {
+            self.theme(ctx);
+            crate::win_style::shape(ctx, 1.);
+            if let Some(r) = crate::win_style::window_rect(ctx) {
+                self.cal.box_at = Some(r.min);
+            }
+            self.cal
+                .box_native
+                .input(ctx, false, false, false, size, size, 7.);
+            let color = self.cal.box_color;
+            let radius = 10;
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(color).corner_radius(radius))
+                .show(ctx, |ui| {
+                    let rect = ui.max_rect();
+                    let resizing = self.box_resize(ctx, rect.size());
+                    let ink = if luminance(color) > 0.55 {
+                        INK
+                    } else {
+                        Color32::WHITE
+                    };
+                    let icon = rect.size().min_elem() * 0.56;
+                    icons::paint_icon(
+                        ui.painter(),
+                        Rect::from_center_size(rect.center(), Vec2::splat(icon)),
+                        icons::Icon::Today,
+                        ink,
+                    );
+                    let r = ui
+                        .interact(
+                            rect.shrink(6.),
+                            ui.id().with("box"),
+                            Sense::click_and_drag(),
+                        )
+                        .on_hover_text("캘린더 열기")
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if (r.drag_started() || r.drag_stopped()) && !resizing {
+                        self.cal.box_native.start_drag(ctx);
+                    }
+                    if r.clicked() {
+                        open = true;
+                    }
+                    if r.secondary_clicked() {
+                        menu_at = r
+                            .interact_pointer_pos()
+                            .map(|p| crate::float::to_screen(ctx, p));
+                    }
+                });
+        });
         if let Some(p) = menu_at {
             self.cal.box_menu = Some((p, false));
         }
         self.calendar_box_menu(ctx);
         if open {
             self.cal.box_menu = None;
-            self.cal.state = DockState::Window;
+            self.open_from_box();
         }
+    }
+    fn open_from_box(&mut self) {
+        self.cal.box_spawn = self.cal.box_at;
+        self.cal.state = DockState::Window;
     }
     /// Resize the box from its right or bottom edge. Returns true while resizing.
     fn box_resize(&mut self, ctx: &egui::Context, size: Vec2) -> bool {
@@ -712,10 +724,11 @@ impl App {
         let shown = crate::studio::menu_window(
             ctx,
             egui::ViewportId::from_hash_of("calendar_box_menu"),
-            at,
-            Vec2::new(220., 120.),
+            Rect::from_min_size(at, Vec2::ZERO),
+            false,
+            220.,
             None,
-            |ui| {
+            |ui: &mut egui::Ui| {
                 ui.label(RichText::new("상자 색").size(12.).color(ui::t(ui).muted));
                 ui.horizontal_wrapped(|ui| {
                     for c in PALETTE {
@@ -750,7 +763,7 @@ impl App {
         }
         self.cal.box_menu = (!done).then_some((at, seen));
         if open {
-            self.cal.state = DockState::Window;
+            self.open_from_box();
         }
         if close_all {
             self.cal.state = DockState::Hidden;
@@ -778,7 +791,8 @@ mod standing_tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        (clicked, button) = app.calendar_toolbar(ui, &mut false);
+                        let pressed = app.calendar_toolbar(ui);
+                        (clicked, button) = (pressed.stand, pressed.button);
                     });
                 },
             );

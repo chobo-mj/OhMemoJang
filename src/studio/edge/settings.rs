@@ -1,4 +1,4 @@
-use super::Side;
+use super::{Screen, Side};
 use eframe::egui::{self, Color32, Rect, Vec2};
 use serde::{Deserialize, Serialize};
 
@@ -61,37 +61,19 @@ impl Settings {
             egui::vec2(length, thickness)
         }
     }
-    pub fn ui(&mut self, ui: &mut egui::Ui) {
-        crate::ui::toggle_row(
-            ui, &mut self.enabled, "가장자리 자동 숨김",
-            "스티커나 접힌 메모를 화면 가장자리로 끌어 놓으세요. 압정으로 고정하면 탭에서 꺼냅니다.",
-        );
-        ui.add_space(8.);
-        crate::ui::toggle_row(
-            ui,
-            &mut self.show_title,
-            "탭에 제목 표시",
-            "탭이 세로로 길면 제목도 세로로 표시합니다.",
-        );
-        ui.add_space(12.);
-        crate::ui::caption(ui, "탭 크기");
-        let mut option = if self.manual { 3 } else { self.preset };
-        if crate::ui::segmented(
-            ui,
-            &mut option,
-            &["슬림 16", "기본 24", "넓게 32", "직접 조절"],
-        ) {
-            self.manual = option == 3;
-            if !self.manual {
-                self.preset = option;
+    /// How the tabs look and how near the pointer has to come.
+    pub(super) fn details(&mut self, ui: &mut egui::Ui) {
+        crate::ui::toggle_row(ui, &mut self.show_title, "탭에 제목 표시", "");
+        crate::ui::setting(ui, "탭 두께", "", |ui| {
+            let mut option = if self.manual { 3 } else { self.preset };
+            if crate::ui::segmented(ui, &mut option, &["얇게", "보통", "두껍게", "직접"]) {
+                self.manual = option == 3;
+                if !self.manual {
+                    self.preset = option;
+                }
             }
-        }
-        ui.add_space(8.);
+        });
         if self.manual {
-            crate::ui::hint(
-                ui,
-                "두 탭의 오른쪽 아래 모서리를 각각 끌어 너비와 높이를 정하세요.",
-            );
             let width = ui.available_width();
             let sample = |ui: &mut egui::Ui, title: &str, dims: &mut [f32; 2]| {
                 ui.push_id(title, |ui| {
@@ -166,25 +148,181 @@ impl Settings {
                 sample(ui, "위쪽 · 아래쪽", &mut self.ends);
             }
         }
-        ui.add_space(12.);
-        crate::ui::caption(ui, "마우스 감응 영역");
-        for (label, dim) in [
-            ("탭 깨우기", &mut self.wake_px),
-            ("탭 옮기기", &mut self.drop_px),
+        for (label, explain, dim) in [
+            (
+                "펼치는 거리",
+                "마우스가 화면 끝에서 이만큼 안으로 오면 숨긴 탭이 나타나요",
+                &mut self.wake_px,
+            ),
+            (
+                "숨기는 거리",
+                "스티커를 끌어 화면 끝에서 이만큼 안에 놓으면 탭으로 숨겨요",
+                &mut self.drop_px,
+            ),
         ] {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(label);
+            crate::ui::setting(ui, label, explain, |ui| {
                 ui.add(egui::Slider::new(dim, 1..=100).suffix(" px"));
             });
         }
-        crate::ui::hint(ui,"각 변의 양 끝 60 px는 비워 둡니다. 탭을 끌어 순서와 모니터를 바꾸고 Esc로 취소할 수 있습니다.");
-        if ui.button("기본값으로 되돌리기").clicked() {
+        if ui.button("처음 값으로").clicked() {
             *self = Self {
                 enabled: self.enabled,
                 ..Self::default()
             };
         }
     }
+}
+
+impl crate::App {
+    /// 설정 › 실험실: hiding memos at the edges of the screen.
+    pub(crate) fn edge_settings(&mut self, ui: &mut egui::Ui) {
+        crate::ui::toggle_row(
+            ui,
+            &mut self.desktop.edge.enabled,
+            "화면 끝에 메모 숨기기",
+            "스티커를 화면 끝으로 끌어 놓으면 탭으로 접혀요.\n탭에 마우스를 올리면 펼쳐지고, 압정으로 고정하면 다시 창이 돼요.",
+        );
+        if !self.desktop.edge.enabled {
+            return;
+        }
+        // The monitors first: where, then how.
+        crate::ui::hint(ui, "변을 누르면 그쪽에 숨기기를 켜고 꺼요");
+        let screens = super::usable_screens(&self.desktop.edge_off);
+        if let Some((k, side)) = sides_map(ui, &screens, |s, side| self.edge_tabs(s, side)) {
+            let on = screens[k].off[side as usize];
+            self.set_edge_side(&screens[k], side, on);
+            ui.ctx().request_repaint();
+        }
+        ui.add_space(6.);
+        self.desktop.edge.details(ui);
+    }
+}
+
+/// The monitors as Windows arranges them; each side can be clicked. Returns
+/// the one that was. `tabs` tells how many memos a side holds.
+pub(super) fn sides_map(
+    ui: &mut egui::Ui,
+    screens: &[Screen],
+    tabs: impl Fn(&Screen, Side) -> usize,
+) -> Option<(usize, Side)> {
+    let tone = crate::ui::t(ui);
+    let accent = crate::ui::accent(ui);
+    let all = screens
+        .iter()
+        .fold(Rect::NOTHING, |all, s| all.union(s.full));
+    if !all.is_positive() {
+        crate::ui::hint(ui, "모니터를 찾지 못했어요");
+        return None;
+    }
+    let room = Vec2::new(ui.available_width().min(620.), 230.);
+    let scale = (room.x / all.width()).min(room.y / all.height());
+    let (canvas, _) = ui.allocate_exact_size(all.size() * scale, egui::Sense::hover());
+    let mut clicked = None;
+    for (k, s) in screens.iter().enumerate() {
+        let min = canvas.min + (s.full.min - all.min) * scale;
+        let r = Rect::from_min_size(min, s.full.size() * scale).shrink(5.);
+        ui.painter().rect_filled(r, 8., tone.field);
+        ui.painter().text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            (k + 1).to_string(),
+            egui::FontId::proportional((r.height() * 0.34).clamp(18., 54.)),
+            tone.faint,
+        );
+        for side in Side::ALL {
+            let on = !s.off[side as usize];
+            // A bar along the side, and more room than that to hit it.
+            let (long, thick, reach) = (0.62, 8., 24.);
+            let (bar, hit) = if side.vertical() {
+                let x = if side == Side::Left {
+                    r.left()
+                } else {
+                    r.right()
+                };
+                let dir = if side == Side::Left { 1. } else { -1. };
+                let h = r.height() * long;
+                let at = |depth: f32, h: f32| {
+                    Rect::from_center_size(
+                        egui::pos2(x + dir * depth * 0.5, r.center().y),
+                        Vec2::new(depth, h),
+                    )
+                };
+                (at(thick, h), at(reach, r.height() - 2. * reach))
+            } else {
+                let y = if side == Side::Top {
+                    r.top()
+                } else {
+                    r.bottom()
+                };
+                let dir = if side == Side::Top { 1. } else { -1. };
+                let w = r.width() * long;
+                let at = |depth: f32, w: f32| {
+                    Rect::from_center_size(
+                        egui::pos2(r.center().x, y + dir * depth * 0.5),
+                        Vec2::new(w, depth),
+                    )
+                };
+                (at(thick, w), at(reach, r.width() - 2. * reach))
+            };
+            let name = format!("모니터 {} {}", k + 1, side.name());
+            let response = ui.interact(
+                hit,
+                ui.id().with(("edge_side", k, side as u8)),
+                egui::Sense::click(),
+            );
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, &name)
+            });
+            let hovered = response.hovered() || response.has_focus();
+            if hovered {
+                ui.painter()
+                    .rect_filled(hit, 6., accent.gamma_multiply(0.14));
+            }
+            if on {
+                ui.painter().rect_filled(bar, 4., accent);
+            } else {
+                ui.painter().rect_stroke(
+                    bar,
+                    4.,
+                    egui::Stroke::new(1.2_f32, tone.line_strong),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let n = tabs(s, side);
+            let mut tip = format!(
+                "{name} · {}",
+                if on {
+                    "켜짐 · 누르면 끕니다"
+                } else {
+                    "꺼짐 · 누르면 켭니다"
+                }
+            );
+            if n > 0 {
+                tip.push_str(&format!("\n숨긴 메모 {n}개"));
+                let at = match side {
+                    Side::Left => bar.right_center() + Vec2::new(10., 0.),
+                    Side::Right => bar.left_center() - Vec2::new(10., 0.),
+                    Side::Top => bar.center_bottom() + Vec2::new(0., 10.),
+                    Side::Bottom => bar.center_top() - Vec2::new(0., 10.),
+                };
+                ui.painter().text(
+                    at,
+                    egui::Align2::CENTER_CENTER,
+                    n.to_string(),
+                    egui::FontId::proportional(11.5),
+                    tone.muted,
+                );
+            }
+            if response
+                .on_hover_text(tip)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                clicked = Some((k, side));
+            }
+        }
+    }
+    clicked
 }
 
 pub(super) fn paint_tab(

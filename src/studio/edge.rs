@@ -1,7 +1,6 @@
 //! Dock membership belongs to the saved window. A single transient strip
 //! and at most one revealed sticker belong to the current workspace.
 mod native;
-pub(super) use native::place as place_revealed;
 pub(crate) use native::screens;
 mod settings;
 #[cfg(test)]
@@ -11,20 +10,37 @@ use crate::App;
 use eframe::egui::{self, Pos2, Rect, Vec2};
 use serde::{Deserialize, Serialize};
 pub use settings::Settings;
-use std::{collections::BTreeMap, sync::mpsc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::mpsc,
+    time::Duration,
+};
+
+/// Sides of monitors on which no memo is hidden, by monitor and side.
+pub(crate) type SidesOff = BTreeSet<(String, Side)>;
 
 const CORNER: f32 = 60.;
 const LEAVE: f64 = 0.48;
 const REVEAL: f64 = 0.095;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-enum Side {
+pub(crate) enum Side {
     Left,
     Right,
     Top,
     Bottom,
 }
 impl Side {
+    /// In the order in which a memo looks for another one.
+    pub(crate) const ALL: [Self; 4] = [Self::Right, Self::Left, Self::Top, Self::Bottom];
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Left => "왼쪽",
+            Self::Right => "오른쪽",
+            Self::Top => "위쪽",
+            Self::Bottom => "아래쪽",
+        }
+    }
     fn vertical(self) -> bool {
         matches!(self, Self::Left | Self::Right)
     }
@@ -59,6 +75,10 @@ pub struct Dock {
     order: usize,
     #[serde(default)]
     pub(super) restore: Option<[i32; 2]>,
+    /// The monitor, side and order it goes back to: its monitor is missing
+    /// for now (switched off, a remote session).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    home: Option<(String, Side, usize)>,
 }
 
 impl Window {
@@ -97,17 +117,29 @@ impl Window {
         self.dock = None;
         self.edge_preview = None;
         self.edge_busy = false;
-        self.edge_placement = None;
     }
 }
 
-/// A monitor; `work` is its area without the taskbar, in physical pixels.
+/// A monitor, in physical pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Screen {
+    /// Stays the same when Windows numbers the monitors anew.
     id: String,
+    /// What Windows calls it now (`\\\\.\\DISPLAY1`); the id before 2.8.
+    name: String,
+    /// All of it.
+    pub(crate) full: Rect,
+    /// Without the taskbar.
     pub(crate) work: Rect,
     pub(crate) scale: f32,
     pub(crate) primary: bool,
+    /// Sides on which nothing is hidden, in the order of [`Side`].
+    off: [bool; 4],
+}
+
+/// The scale of the main monitor.
+pub(crate) fn main_scale() -> f32 {
+    screens().first().map_or(1., |s| s.scale)
 }
 
 // Win32 screen rectangles exclude their right and bottom edges. In particular
@@ -117,6 +149,38 @@ fn contains_pixel(r: Rect, p: Pos2) -> bool {
 }
 
 impl Screen {
+    #[cfg(test)]
+    pub(crate) fn sample(work: Rect, scale: f32) -> Self {
+        Self {
+            id: "A".into(),
+            name: "A".into(),
+            full: work,
+            work,
+            scale,
+            primary: true,
+            off: [false; 4],
+        }
+    }
+    /// Memos can be hidden on this side: chosen in the settings, and long
+    /// enough for a tab between the corners.
+    fn takes(&self, side: Side) -> bool {
+        !self.off[side as usize]
+            && side.axis(self.work.max) - side.axis(self.work.min) > 2. * CORNER
+    }
+    /// The side nearest to `p` that takes memos.
+    fn nearest(&self, p: Pos2) -> Option<Side> {
+        let r = self.work;
+        let away = |side: Side| match side {
+            Side::Left => p.x - r.left(),
+            Side::Right => r.right() - p.x,
+            Side::Top => p.y - r.top(),
+            Side::Bottom => r.bottom() - p.y,
+        };
+        Side::ALL
+            .into_iter()
+            .filter(|&side| self.takes(side))
+            .min_by(|&a, &b| away(a).total_cmp(&away(b)))
+    }
     fn zone(&self, p: Pos2, reach: f32) -> Option<Side> {
         let r = self.work;
         if !contains_pixel(r, p) {
@@ -136,6 +200,7 @@ impl Screen {
         .into_iter()
         .filter(|(side, d)| {
             *d < reach
+                && self.takes(*side)
                 && if side.vertical() {
                     dy >= CORNER
                 } else {
@@ -299,14 +364,17 @@ fn commit(windows: &mut BTreeMap<usize, Window>, id: usize, lane: &Lane, slot: u
                 side: lane.side,
                 order,
                 restore,
+                home: None,
             });
         }
     }
     crate::storage::INPUT.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Keep existing tabs first, then each displaced lane in its original order.
-/// Never leave a memo in a lane with no usable pixel between the corners.
+/// Tabs whose monitor is missing or whose side takes none go behind those of
+/// another side, each displaced lane in its original order: first on the same
+/// monitor, then on the preferred one. Those of a missing monitor go back
+/// once it is there again. With no side left they become windows again.
 fn recover_lanes(
     windows: &mut BTreeMap<usize, Window>,
     screens: &[Screen],
@@ -314,34 +382,62 @@ fn recover_lanes(
 ) {
     let mut moved = BTreeMap::<Lane, Vec<_>>::new();
     for (&id, w) in windows.iter_mut() {
-        let Some(d) = &w.dock else { continue };
-        let usable = |s: &Screen| d.side.axis(s.work.max) - d.side.axis(s.work.min) > 2. * CORNER;
-        if screens.iter().any(|s| s.id == d.monitor && usable(s)) {
+        let Some(d) = &mut w.dock else { continue };
+        // Saved before 2.8, or by a Windows that did not tell more.
+        let known = |m: &str| screens.iter().find(|s| s.id == m || s.name == m);
+        if let Some(s) = known(&d.monitor) {
+            d.monitor.clone_from(&s.id);
+        }
+        if let Some((monitor, side, order)) = d.home.clone() {
+            if let Some(s) = known(&monitor).filter(|s| s.takes(side)) {
+                d.home = None;
+                moved
+                    .entry(s.key(side))
+                    .or_default()
+                    .push((String::new(), order, id));
+                continue;
+            }
+        }
+        let own = screens.iter().find(|s| s.id == d.monitor);
+        if own.is_some_and(|s| s.takes(d.side)) {
             continue;
         }
-        if let Some(s) = preferred
-            .and_then(|i| screens.get(i))
-            .filter(|s| usable(s))
-            .or_else(|| screens.iter().find(|s| usable(s)))
-        {
-            moved
-                .entry(s.key(d.side))
-                .or_default()
-                .push((d.monitor.clone(), d.order, id));
-        } else {
+        let sides = || std::iter::once(d.side).chain(Side::ALL);
+        let lane = own
+            .into_iter()
+            .chain(preferred.and_then(|i| screens.get(i)))
+            .chain(screens)
+            .find_map(|s| sides().find(|&side| s.takes(side)).map(|side| s.key(side)));
+        let Some(lane) = lane else {
             w.leave_edge(true);
+            continue;
+        };
+        if own.is_none() && d.home.is_none() {
+            d.home = Some((d.monitor.clone(), d.side, d.order));
         }
+        moved
+            .entry(lane)
+            .or_default()
+            .push((d.monitor.clone(), d.order, id));
     }
     for (lane, mut incoming) in moved {
         incoming.sort_unstable();
-        let existing = group(windows, &lane, None);
-        for (order, id) in existing
-            .into_iter()
-            .chain(incoming.into_iter().map(|(_, _, i)| i))
-            .enumerate()
-        {
+        let ids: Vec<_> = incoming.iter().map(|(_, _, i)| *i).collect();
+        let mut existing = group(windows, &lane, None);
+        existing.retain(|i| !ids.contains(i));
+        for (from, order, id) in incoming {
+            // Back home: into the place it had there.
+            let at = if from.is_empty() {
+                order.min(existing.len())
+            } else {
+                existing.len()
+            };
+            existing.insert(at, id);
+        }
+        for (order, id) in existing.into_iter().enumerate() {
             if let Some(d) = windows.get_mut(&id).and_then(|w| w.dock.as_mut()) {
                 d.monitor.clone_from(&lane.monitor);
+                d.side = lane.side;
                 d.order = order;
             }
         }
@@ -410,6 +506,7 @@ pub(crate) struct Runtime {
     pointer: Option<Pos2>,
     strip_hwnd: Option<isize>,
     last_layout: Option<Settings>,
+    last_off: SidesOff,
 }
 impl Runtime {
     pub(crate) fn block_main_input(&mut self, ctx: &egui::Context, settings: bool) {
@@ -440,7 +537,7 @@ impl Runtime {
         self.suspend();
         self.reveal = Reveal::default();
     }
-    fn refresh(&mut self, now: f64, settings: Settings) {
+    fn refresh(&mut self, now: f64, settings: Settings, off: &SidesOff) {
         if self.last_layout != Some(settings) {
             if self
                 .last_layout
@@ -451,9 +548,13 @@ impl Runtime {
             self.last_layout = Some(settings);
             self.suspend();
         }
+        if self.last_off != *off {
+            self.last_off.clone_from(off);
+            self.checked = None;
+        }
         if self.checked.is_none_or(|t| now - t >= 2.) {
             self.checked = Some(now);
-            let screens = native::screens();
+            let screens = usable_screens(off);
             if !screens.is_empty() && self.screens != screens {
                 self.suspend();
                 self.screens = screens;
@@ -504,7 +605,33 @@ impl Runtime {
     }
 }
 
+/// The monitors, with the sides told apart on which memos are hidden.
+fn usable_screens(off: &SidesOff) -> Vec<Screen> {
+    let mut screens = native::screens();
+    for s in &mut screens {
+        for side in Side::ALL {
+            s.off[side as usize] = off
+                .iter()
+                .any(|(m, at)| *at == side && (*m == s.id || *m == s.name));
+        }
+    }
+    screens
+}
+
 impl App {
+    /// Turns hiding on a side of a monitor on or off (설정 › 실험실).
+    fn set_edge_side(&mut self, screen: &Screen, side: Side, on: bool) {
+        let off = &mut self.desktop.edge_off;
+        off.retain(|(m, at)| *at != side || (*m != screen.id && *m != screen.name));
+        if !on {
+            off.insert((screen.id.clone(), side));
+        }
+    }
+    /// How many tabs are hidden on a side now.
+    fn edge_tabs(&self, screen: &Screen, side: Side) -> usize {
+        group(&self.studio.windows, &screen.key(side), None).len()
+    }
+
     pub(super) fn drop_at_edge(&mut self, d: &StickerDrag, p: Pos2) -> bool {
         let cfg = self.desktop.edge;
         if !cfg.enabled
@@ -518,7 +645,7 @@ impl App {
         {
             return false;
         }
-        let screens = native::screens();
+        let screens = usable_screens(&self.desktop.edge_off);
         let Some(w) = self.studio.windows.get_mut(&d.note) else {
             return false;
         };
@@ -539,30 +666,44 @@ impl App {
             false
         }
     }
+    /// Hides a memo on the nearest side that takes one: on the monitor
+    /// chosen for arranging, or the one it is on.
     pub(super) fn dock_on_arrange_monitor(&mut self, w: &mut Window, ctx: &egui::Context) {
-        let screens = native::screens();
-        let area = self.arrange_area(ctx);
-        let center = area.center() * ctx.pixels_per_point();
-        if let Some(s) = screens
+        let screens = usable_screens(&self.desktop.edge_off);
+        let wanted = self.arrange_screen(ctx).map(|s| s.id);
+        let at = w
+            .hwnd
+            .and_then(crate::win_style::rect_of)
+            .map(|r| r.center());
+        let lane = screens
             .iter()
-            .find(|s| s.work.contains(center))
-            .or(screens.first())
-        {
-            let lane = s.key(Side::Right);
-            let order = group(&self.studio.windows, &lane, None)
-                .last()
-                .and_then(|id| self.studio.windows[id].dock.as_ref())
-                .map_or(0, |d| d.order.saturating_add(1));
-            w.dock = Some(Dock {
-                monitor: s.id.clone(),
-                side: lane.side,
-                order,
-                restore: w.last_pos.map(|p| [p.x.round() as i32, p.y.round() as i32]),
+            .filter(|s| Some(&s.id) == wanted.as_ref())
+            .chain(&screens)
+            .find_map(|s| {
+                let from = at.filter(|&p| s.work.contains(p));
+                // From another monitor: the first side that takes it.
+                let first = || Side::ALL.into_iter().find(|&side| s.takes(side));
+                from.map_or_else(first, |p| s.nearest(p))
+                    .map(|side| s.key(side))
             });
-            w.edge_busy = false;
-            self.studio.edge.dismiss();
-            ctx.request_repaint();
-        }
+        let Some(lane) = lane else {
+            self.toast = "숨길 변이 모두 꺼져 있어요 · 설정의 실험실에서 켜 주세요".into();
+            return;
+        };
+        let order = group(&self.studio.windows, &lane, None)
+            .last()
+            .and_then(|id| self.studio.windows[id].dock.as_ref())
+            .map_or(0, |d| d.order.saturating_add(1));
+        w.dock = Some(Dock {
+            monitor: lane.monitor,
+            side: lane.side,
+            order,
+            restore: w.last_pos.map(|p| [p.x.round() as i32, p.y.round() as i32]),
+            home: None,
+        });
+        w.edge_busy = false;
+        self.studio.edge.dismiss();
+        ctx.request_repaint();
     }
 }
 
@@ -618,7 +759,7 @@ impl App {
             return;
         }
         let now = root.input(|v| v.time);
-        state.refresh(now, cfg);
+        state.refresh(now, cfg, &self.desktop.edge_off);
         if state.screens.is_empty() {
             // A failed initial enumeration must never strand invisible notes.
             for w in self.studio.windows.values_mut() {
@@ -673,7 +814,7 @@ impl App {
             return;
         }
         let cfg = self.desktop.edge;
-        state.refresh(now, cfg);
+        state.refresh(now, cfg, &self.desktop.edge_off);
         let Some(lane) = target(&state.screens, p, cfg.drop_px) else {
             return;
         };
@@ -685,22 +826,20 @@ impl App {
             return;
         };
         let rect = layout.slot(layout.count - 1);
-        let builder = overlay(ctx, rect, "가장자리로 숨기기").with_mouse_passthrough(true);
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("edge-drop-hint"),
-            builder,
-            |ctx, _| {
-                native::place(ctx, rect);
-                settings::paint_tab(
-                    &ctx.layer_painter(egui::LayerId::background()),
-                    ctx.screen_rect(),
-                    note.color,
-                    &note.title,
-                    cfg.show_title,
-                    true,
-                );
-            },
-        );
+        let id = egui::ViewportId::from_hash_of("edge-drop-hint");
+        let builder =
+            overlay(ctx, id, rect, screen.scale, "가장자리로 숨기기").with_mouse_passthrough(true);
+        ctx.show_viewport_immediate(id, builder, |ctx, _| {
+            native::place(ctx, rect);
+            settings::paint_tab(
+                &ctx.layer_painter(egui::LayerId::background()),
+                ctx.screen_rect(),
+                note.color,
+                &note.title,
+                cfg.show_title,
+                true,
+            );
+        });
     }
 
     fn edge_modal(&self) -> bool {
@@ -708,6 +847,13 @@ impl App {
             .windows
             .values()
             .any(|w| w.open && (w.menu.is_some() || w.help))
+            || self.studio.edge.reveal.current.is_some_and(|i| {
+                // Renaming one of its tabs: in a window of its own.
+                self.data
+                    .notes
+                    .get(i)
+                    .is_some_and(|n| n.document.rename.is_some())
+            })
             || self.desktop.project_popup
             || self.desktop.schedule.is_some()
             || self.desktop.reminder_target.is_some()
@@ -773,7 +919,9 @@ impl App {
         let blocked = modal
             || carrying
             || (state.drag.is_none() && (state.main_blocked || state.main_hovered || down));
-        let wake = target(&state.screens, p, cfg.wake_px);
+        // Not over a presentation or a video that fills the screen.
+        let wake = target(&state.screens, p, cfg.wake_px)
+            .filter(|_| state.lane.is_some() || !native::screen_taken(p));
         if state.blocked_at.is_some_and(|at| at != p) {
             state.blocked_at = None;
         }
@@ -923,10 +1071,7 @@ impl App {
                 ) {
                     w.begin_preview();
                     let scale = s.scale * root.zoom_factor();
-                    let at = layout.body(k, w.sticker_size * scale, s.work) / scale;
-                    w.edge_placement =
-                        Some(Rect::from_min_size(at * scale, w.sticker_size * scale));
-                    w.place = Some(at);
+                    w.place = Some(layout.body(k, w.sticker_size * scale, s.work));
                     w.center = false;
                     w.reopening = false;
                     w.focus = false;
@@ -978,8 +1123,10 @@ impl App {
         };
         let progress = ((now - state.since) / 0.16).clamp(0., 1.) as f32;
         let offset = -side.inward() * layout.depth() * (1. - progress).powi(3);
-        let builder = overlay(root, layout.rect, "가장자리 탭");
+        let on = |p: Pos2| state.screens.iter().find(|s| s.work.contains(p));
+        let scale = on(layout.rect.center()).map_or(1., |s| s.scale);
         let id = egui::ViewportId::from_hash_of("edge-strip");
+        let builder = overlay(root, id, layout.rect, scale, "가장자리 탭");
         root.show_viewport_immediate(id, builder, |ctx, _| {
             native::place(ctx, layout.rect);
             state.strip_hwnd = crate::win_style::hwnd(ctx);
@@ -1046,33 +1193,42 @@ impl App {
         });
         if let Some(d) = state.drag.as_ref().filter(|d| d.started) {
             let rect = Rect::from_center_size(p, layout.size);
-            let builder = overlay(root, rect, "탭 이동").with_mouse_passthrough(true);
-            root.show_viewport_immediate(
-                egui::ViewportId::from_hash_of("edge-carry"),
-                builder,
-                |ctx, _| {
-                    native::place(ctx, rect);
-                    let n = &self.data.notes[d.id];
-                    settings::paint_tab(
-                        &ctx.layer_painter(egui::LayerId::background()),
-                        ctx.screen_rect(),
-                        n.color,
-                        &n.title,
-                        cfg.show_title,
-                        true,
-                    );
-                },
-            );
+            let scale = state
+                .screens
+                .iter()
+                .find(|s| s.work.contains(p))
+                .map_or(1., |s| s.scale);
+            let id = egui::ViewportId::from_hash_of("edge-carry");
+            let builder = overlay(root, id, rect, scale, "탭 이동").with_mouse_passthrough(true);
+            root.show_viewport_immediate(id, builder, |ctx, _| {
+                native::place(ctx, rect);
+                let n = &self.data.notes[d.id];
+                settings::paint_tab(
+                    &ctx.layer_painter(egui::LayerId::background()),
+                    ctx.screen_rect(),
+                    n.color,
+                    &n.title,
+                    cfg.show_title,
+                    true,
+                );
+            });
         }
     }
 }
 
-fn overlay(ctx: &egui::Context, r: Rect, title: &str) -> egui::ViewportBuilder {
-    let scale = ctx.pixels_per_point();
+/// A window for `r` (pixels) on a monitor of this scale; `native::place`
+/// then keeps it there to the pixel.
+fn overlay(
+    ctx: &egui::Context,
+    id: egui::ViewportId,
+    r: Rect,
+    scale: f32,
+    title: &str,
+) -> egui::ViewportBuilder {
+    let size = r.size() / (scale * ctx.zoom_factor());
+    crate::native_window::put(ctx, id, r.min, Some(size));
     egui::ViewportBuilder::default()
         .with_title(title)
-        .with_position(r.min / scale)
-        .with_inner_size(r.size() / scale)
         .with_active(false)
         .with_taskbar(false)
         .with_decorations(false)

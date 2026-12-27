@@ -596,22 +596,64 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// A settings row: label (and optional description) on the left, switch on the right.
-pub fn toggle_row(ui: &mut Ui, on: &mut bool, label: &str, description: &str) -> Response {
+/// A small "?" that explains something when the pointer rests on it.
+pub fn tip(ui: &mut Ui, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let c = t(ui);
+    let (rect, r) = ui.allocate_exact_size(Vec2::splat(16.), Sense::hover());
+    let ink = if r.hovered() { c.ink } else { c.faint };
+    ui.painter()
+        .circle_stroke(rect.center(), 6.5, Stroke::new(1.0_f32, ink));
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "?",
+        FontId::proportional(9.5),
+        ink,
+    );
+    r.on_hover_text(text);
+}
+
+/// Width of the names in a list of settings.
+const SETTING_NAME: f32 = 150.;
+
+/// A setting: its name (and a "?" that explains it) on the left, its
+/// control beside it.
+pub fn setting(ui: &mut Ui, label: &str, explain: &str, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(
+            Vec2::new(SETTING_NAME, 28.),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_size(Vec2::new(SETTING_NAME, 28.));
+                ui.label(label);
+                tip(ui, explain);
+            },
+        );
+        ui.vertical(add);
+    });
+}
+
+/// A setting that is on or off: its name on the left (a "?" explains it),
+/// the switch at the right end. The name can be clicked as well.
+pub fn toggle_row(ui: &mut Ui, on: &mut bool, label: &str, explain: &str) -> Response {
     let mut out = None;
+    let mut name = None;
     ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width((ui.available_width() - 48.).max(120.));
-            ui.label(label);
-            if !description.is_empty() {
-                hint(ui, description);
-            }
-        });
+        ui.set_min_height(26.);
+        name = Some(ui.add(egui::Label::new(label).sense(Sense::click())));
+        tip(ui, explain);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            out = Some(switch(ui, on));
+            let mut r = switch(ui, on);
+            if name.take().is_some_and(|n| n.clicked()) && ui.is_enabled() {
+                *on = !*on;
+                r.mark_changed();
+            }
+            out = Some(r);
         });
     });
-    ui.add_space(4.);
     out.unwrap()
 }
 
@@ -1027,24 +1069,40 @@ pub fn dialog<R>(
         return None;
     }
     let vid = ViewportId::from_hash_of(("dialog", id));
-    let key = Id::new(("dialog_position", vid));
-    let size = Vec2::from(size);
-    let position = ctx.data(|d| d.get_temp::<Pos2>(key)).unwrap_or_else(|| {
-        let (outer, monitor) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().monitor_size));
-        let area = outer
-            .filter(|r| r.width() > 120. && r.min.x > -10000. && r.min.y > -10000.)
-            .or_else(|| monitor.map(|m| Rect::from_min_size(Pos2::ZERO, m)))
-            .unwrap_or(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280., 800.)));
-        let p = area.center() - size * 0.5;
-        let p = Pos2::new(p.x.max(area.left()), p.y.max(area.top()));
-        ctx.data_mut(|d| d.insert_temp(key, p));
-        p
+    let key = Id::new(("dialog_shown", vid));
+    // The size asked for is that of the content.
+    let wanted = Vec2::from(size) + Vec2::new(0., DIALOG_BAR);
+    // It belongs to the window it was asked for in and opens over it.
+    let shown = ctx.data(|d| d.get_temp::<DialogShown>(key));
+    let first = shown.is_none();
+    let shown = shown.unwrap_or_else(|| {
+        let host = crate::chrome::host(ctx);
+        let over = host
+            .and_then(|h| crate::win_style::rect_of(h.hwnd))
+            .map(|r| r.center())
+            .or_else(|| crate::system::cursor_pos().map(|(x, y)| Pos2::new(x as f32, y as f32)))
+            .unwrap_or_default();
+        let mut size = wanted;
+        if let Some(screen) = crate::native_window::screen_at(over) {
+            size = size.min(screen.work.size() / screen.scale - Vec2::splat(24.));
+            let at = over - size * screen.scale * 0.5;
+            let at = crate::native_window::fit_position(at, size * screen.scale, screen.work);
+            crate::native_window::put(ctx, vid, at, Some(size));
+        }
+        let shown = DialogShown {
+            size,
+            owner: host.map(|h| h.hwnd),
+        };
+        ctx.data_mut(|d| d.insert_temp(key, shown));
+        shown
     });
+    let cramped = shown.size.y + 1. < wanted.y;
+    let on_top = on_top || shown.owner.is_some_and(crate::win_style::on_top);
     let builder = ViewportBuilder::default()
         .with_title(title)
-        .with_inner_size(size)
-        .with_position(position)
+        .with_inner_size(shown.size)
         .with_min_inner_size([220., 120.])
+        .with_decorations(false)
         .with_taskbar(false)
         .with_window_level(if on_top {
             egui::WindowLevel::AlwaysOnTop
@@ -1066,7 +1124,7 @@ pub fn dialog<R>(
             egui::Window::new(title)
                 .id(Id::new(("embedded_dialog", vid)))
                 .open(&mut keep)
-                .default_width(size.x)
+                .default_width(wanted.x)
                 .show(ctx, |ui| {
                     if let Some(f) = add.take() {
                         out = Some(f(ui));
@@ -1075,16 +1133,35 @@ pub fn dialog<R>(
             close = !keep;
             return;
         }
+        if first {
+            if let Some((hwnd, owner)) = crate::win_style::hwnd(ctx).zip(shown.owner) {
+                crate::win_style::own(hwnd, owner);
+            }
+        }
+        crate::win_style::shape(ctx, 1.);
+        crate::win_style::resize_edges(ctx, 5.);
         let fill = ctx.style().visuals.window_fill;
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::NONE
-                    .fill(fill)
-                    .inner_margin(egui::Margin::same(20)),
-            )
+            .frame(egui::Frame::NONE.fill(fill).inner_margin(egui::Margin {
+                left: 20,
+                right: 20,
+                top: 0,
+                bottom: 18,
+            }))
             .show(ctx, |ui| {
-                if let Some(f) = add.take() {
-                    out = Some(f(ui));
+                close |= dialog_bar(ui, title);
+                let mut content = |ui: &mut Ui| {
+                    if let Some(f) = add.take() {
+                        out = Some(f(ui));
+                    }
+                };
+                if cramped {
+                    // The screen is too low for all of it.
+                    egui::ScrollArea::vertical()
+                        .auto_shrink(false)
+                        .show(ui, content);
+                } else {
+                    content(ui);
                 }
             });
         if ctx.input(|i| i.viewport().close_requested())
@@ -1097,9 +1174,39 @@ pub fn dialog<R>(
         *open = false;
     }
     if !*open {
-        ctx.data_mut(|d| d.remove::<Pos2>(key));
+        ctx.data_mut(|d| d.remove::<DialogShown>(key));
     }
     out
+}
+/// How a dialog was opened.
+#[derive(Clone, Copy)]
+struct DialogShown {
+    size: Vec2,
+    owner: Option<isize>,
+}
+/// Height of the bar with a dialog's name and its close button.
+const DIALOG_BAR: f32 = 48.;
+
+/// The top of a dialog: its name, the button to close it, and the place to
+/// move it by. Returns whether it should close.
+fn dialog_bar(ui: &mut Ui, title: &str) -> bool {
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), DIALOG_BAR), Sense::hover());
+    let whole = Rect::from_min_max(
+        Pos2::new(ui.ctx().screen_rect().left(), rect.top()),
+        Pos2::new(ui.ctx().screen_rect().right(), rect.bottom()),
+    );
+    crate::chrome::drag_area(ui, whole, false);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    ui.painter().text(
+        Pos2::new(rect.left(), rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        title,
+        FontId::new(font.size * 1.12, font.family),
+        t(ui).ink,
+    );
+    let at = Pos2::new(whole.right() - 24., rect.center().y);
+    crate::chrome::close_button(ui, at).clicked()
 }
 
 /// Rounded search field with a magnifier icon.

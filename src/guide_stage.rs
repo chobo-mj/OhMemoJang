@@ -32,6 +32,7 @@ fn sticker(note: usize, x: f32, y: f32, mode: u8) -> SessionRec {
         mode,
         sticker_preferred: true,
         pos: Some([x, y]),
+        px: None,
         full_size: [340., 330.],
         sticker_size: [340., 330.],
         title_width: 260.,

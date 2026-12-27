@@ -88,9 +88,6 @@ pub(crate) const PROJECT_TAB: usize = 0;
 pub(crate) const FOLDER_TAB: usize = 1;
 pub(crate) const ALL_MEMOS_TAB: usize = 2;
 const BOARD_TAB: usize = 3;
-/// The settings page tab of the development views' 보기 설정.
-#[cfg(feature = "catalog-revamp")]
-pub(crate) const VIEW_SETTINGS_TAB: usize = appearance::SETTINGS_TAB;
 
 type FindHit = (usize, Option<(usize, Range<usize>)>);
 

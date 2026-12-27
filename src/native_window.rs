@@ -402,108 +402,91 @@ fn completed_resize(
     None
 }
 
-/// The monitor containing this viewport, excluding task bars. Work-area and
-/// viewport coordinates use the same logical-pixel scale, including negatives.
-pub fn work_area(ctx: &egui::Context) -> Option<Rect> {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::{
-            Foundation::POINT,
-            Graphics::Gdi::{
-                GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-            },
-        };
-        let center = ctx.input(|i| {
-            i.viewport()
-                .outer_rect
-                .or(i.viewport().inner_rect)
-                .map(|r| r.center())
-        });
-        if let Some(center) = center {
-            let scale = ctx.pixels_per_point();
-            let point = POINT {
-                x: (center.x * scale).round() as i32,
-                y: (center.y * scale).round() as i32,
-            };
-            // Both APIs only read monitor geometry; the sized stack record is
-            // valid for the entire call and contains no owned pointers.
-            unsafe {
-                let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
-                let mut info: MONITORINFO = std::mem::zeroed();
-                info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-                if !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0 {
-                    let r = info.rcWork;
-                    return Some(Rect::from_min_max(
-                        Pos2::new(r.left as f32 / scale, r.top as f32 / scale),
-                        Pos2::new(r.right as f32 / scale, r.bottom as f32 / scale),
-                    ));
-                }
-            }
-        }
-    }
-    ctx.input(|i| {
-        i.viewport()
-            .monitor_size
-            .map(|size| Rect::from_min_size(Pos2::ZERO, size))
+/// The monitor at a point given in pixels, or the nearest one.
+pub fn screen_at(point: Pos2) -> Option<crate::studio::edge::Screen> {
+    crate::studio::edge::screens().into_iter().min_by(|a, b| {
+        let away = |s: &crate::studio::edge::Screen| s.work.distance_sq_to_pos(point);
+        away(a).total_cmp(&away(b))
     })
 }
-/// The work area of another viewport's monitor, in this viewport's points.
-pub fn work_area_of(ctx: &egui::Context, id: egui::ViewportId) -> Option<Rect> {
-    let zoom = ctx.zoom_factor();
-    let center = ctx.input(|i| {
-        let viewport = i.raw.viewports.get(&id)?;
-        let rect = viewport.outer_rect.or(viewport.inner_rect)?;
-        Some(rect.center() * (viewport.native_pixels_per_point.unwrap_or(1.) * zoom))
-    })? / ctx.pixels_per_point();
-    monitors(ctx).into_iter().find(|area| area.contains(center))
+
+/// The monitor the user is working on: the one with the window `ctx` draws,
+/// or, for the invisible host window, the one with the pointer.
+pub fn work_screen(ctx: &egui::Context) -> Option<crate::studio::edge::Screen> {
+    let window = crate::win_style::window_rect(ctx)
+        .filter(|r| r.width() > 8.)
+        .map(|r| r.center());
+    let pointer = || crate::system::cursor_pos().map(|(x, y)| Pos2::new(x as f32, y as f32));
+    screen_at(window.or_else(pointer).unwrap_or_default())
 }
 
-/// Work areas of all monitors in points, in the order Windows reports them
-/// (the primary monitor first). Empty where monitors cannot be listed.
-pub fn monitors(ctx: &egui::Context) -> Vec<Rect> {
+/// Puts the window `id` at `at` (pixels of the whole desktop) the next time
+/// it is shown. `size` is its size in points, whatever the scale there is.
+pub fn put(ctx: &egui::Context, id: egui::ViewportId, at: Pos2, size: Option<Vec2>) {
     #[cfg(windows)]
-    {
-        use windows_sys::Win32::{
-            Foundation::{BOOL, LPARAM, RECT},
-            Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
-        };
-        unsafe extern "system" fn visit(m: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
-            let out = &mut *(data as *mut Vec<(bool, RECT)>);
-            let mut info: MONITORINFO = std::mem::zeroed();
-            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-            if GetMonitorInfoW(m, &mut info) != 0 {
-                // MONITORINFOF_PRIMARY = 1
-                out.push((info.dwFlags & 1 != 0, info.rcWork));
-            }
-            1
-        }
-        let mut found: Vec<(bool, RECT)> = Vec::new();
-        // SAFETY: the callback only writes into `found`, which outlives the call.
-        unsafe {
-            EnumDisplayMonitors(
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                Some(visit),
-                &mut found as *mut _ as LPARAM,
-            );
-        }
-        found.sort_by_key(|(primary, r)| (!primary, r.left, r.top));
-        let scale = ctx.pixels_per_point();
-        found
-            .into_iter()
-            .map(|(_, r)| {
-                Rect::from_min_max(
-                    Pos2::new(r.left as f32 / scale, r.top as f32 / scale),
-                    Pos2::new(r.right as f32 / scale, r.bottom as f32 / scale),
-                )
-            })
-            .collect()
-    }
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::new("eframe_place").with(id),
+            eframe::soft::Place { at, size },
+        )
+    });
     #[cfg(not(windows))]
     {
-        work_area(ctx).into_iter().collect()
+        ctx.send_viewport_cmd_to(
+            id,
+            egui::ViewportCommand::OuterPosition(at / ctx.pixels_per_point()),
+        );
+        if let Some(size) = size {
+            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::InnerSize(size));
+        }
     }
 }
+
+/// [`put`] for a window that is always where the program says: only when the
+/// place changed or the window was not shown lately. Call it in every frame
+/// that shows the window.
+pub fn keep_at(ctx: &egui::Context, id: egui::ViewportId, at: Pos2, size: Vec2) {
+    let key = egui::Id::new("kept_at").with(id);
+    let pass = ctx.cumulative_pass_nr();
+    let known = ctx.data(|d| d.get_temp::<(u64, Pos2, Vec2)>(key));
+    ctx.data_mut(|d| d.insert_temp(key, (pass, at, size)));
+    if known.is_none_or(|(last, a, s)| pass.saturating_sub(last) > 3 || (a, s) != (at, size)) {
+        put(ctx, id, at, Some(size));
+    }
+}
+
+/// Keeps a notice of `size` points in the lower right corner of the monitor
+/// the user was working on when it appeared.
+pub fn keep_in_corner(ctx: &egui::Context, id: egui::ViewportId, size: Vec2) {
+    let key = egui::Id::new("corner_of").with(id);
+    let pass = ctx.cumulative_pass_nr();
+    let (corner, scale) = ctx
+        .data(|d| d.get_temp::<(u64, Pos2, f32)>(key))
+        .filter(|k| pass.saturating_sub(k.0) <= 3)
+        .map(|(_, corner, scale)| (corner, scale))
+        .or_else(|| work_screen(ctx).map(|s| (s.work.right_bottom(), s.scale)))
+        .unwrap_or((Pos2::new(1280., 800.), 1.));
+    ctx.data_mut(|d| d.insert_temp(key, (pass, corner, scale)));
+    keep_at(ctx, id, corner - (size + Vec2::splat(16.)) * scale, size);
+}
+
+/// Where a window of `size` points goes so that it is seen: at `at` (pixels)
+/// if a monitor shows the grip point of it, else moved onto the nearest one.
+/// `whole`: moved until all of it is seen.
+pub fn seen_at(at: Pos2, size: Vec2, whole: bool) -> Pos2 {
+    let Some(screen) = screen_at(at + Vec2::new(40., 12.)) else {
+        return at;
+    };
+    if !whole
+        && screen
+            .work
+            .contains(at + Vec2::new(40., 12.) * screen.scale)
+    {
+        return at;
+    }
+    fit_position(at, size * screen.scale, screen.work)
+}
+
 pub fn fit_position(position: Pos2, size: Vec2, area: Rect) -> Pos2 {
     Pos2::new(
         position

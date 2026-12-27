@@ -3,6 +3,7 @@ mod alarm;
 mod app_icon;
 mod calendar_dock;
 mod catalog;
+mod chrome;
 mod clipboard_copy;
 mod clipboard_history;
 mod clipboard_html;
@@ -31,6 +32,7 @@ mod refinements;
 mod repeat;
 mod schedule;
 mod selection;
+mod settings;
 mod shortcut_settings;
 mod storage;
 mod studio;
@@ -135,6 +137,8 @@ struct App {
     tray: tray::Tray,
     /// The main window is shown (hidden in the tray otherwise).
     main_open: bool,
+    /// Its close button was pressed.
+    main_close: bool,
     /// Until when (egui time) the one-time "running in the tray" notice shows.
     tray_notice: Option<f64>,
     /// Filtered and sorted memo lists, reused until something changes.
@@ -219,6 +223,8 @@ const COMPACT_ICON: f32 = 38.;
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Result<Self, String> {
         system::log_display();
+        // Ctrl and + or − is for the text of a memo, not for all windows.
+        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let mut fonts = egui::FontDefinitions::default();
         // Font files are mapped, not read: each file is shared by the faces
         // that come from it and only the parts in use occupy memory.
@@ -349,6 +355,7 @@ impl App {
             start_notice_at: None,
             tray: tray::Tray::default(),
             main_open: true,
+            main_close: false,
             tray_notice: None,
             lists: lists::Cache::default(),
             tidied: f64::MIN,
@@ -652,6 +659,7 @@ impl eframe::App for App {
         self.global_dialogs(ctx);
         self.extra_windows(ctx);
         self.desktop_dialogs(ctx);
+        self.settings_dialog(ctx);
         self.check_alarms(ctx);
         self.tray_notice(ctx);
         let look = self.look();
@@ -765,24 +773,21 @@ impl App {
             return;
         }
         let size = egui::vec2(380., 96.);
-        let area = native_window::work_area(ctx).unwrap_or(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1280., 800.),
-        ));
+        let id = egui::ViewportId::from_hash_of("tray_notice");
+        native_window::keep_in_corner(ctx, id, size);
         let builder = egui::ViewportBuilder::default()
             .with_title("OhMemoJang")
-            .with_position(area.right_bottom() - size - egui::Vec2::splat(16.))
-            .with_inner_size(size)
             .with_decorations(false)
             .with_resizable(false)
             .with_taskbar(false)
             .with_window_level(egui::WindowLevel::AlwaysOnTop);
         let mut close = false;
         ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("tray_notice"),
+            id,
             builder,
             |ctx, _| {
                 self.theme(ctx);
+                win_style::shape(ctx, 1.);
                 let tone = self.app_tone(ctx);
                 egui::CentralPanel::default()
                     .frame(
@@ -820,14 +825,18 @@ impl App {
             .with_title("OhMemoJang")
             .with_inner_size([1440., 900.])
             .with_min_inner_size([980., 640.])
+            .with_decorations(false)
             .with_maximized(true)
             .with_icon(app_icon::window());
         root.show_viewport_immediate(main_viewport(), builder, |ctx, _| {
             crate::win_style::shape(ctx, 1.);
+            crate::win_style::resize_edges(ctx, 6.);
+            chrome::note_host(ctx);
             self.theme(ctx);
             self.drag_input(ctx);
             self.request_main_memo_stack(ctx);
-            if ctx.input(|i| i.viewport().close_requested()) {
+            let close = std::mem::take(&mut self.main_close);
+            if close || ctx.input(|i| i.viewport().close_requested()) {
                 if self.tray.active() {
                     // Down to the tray; the program and its stickers keep running.
                     self.main_open = false;
@@ -986,6 +995,15 @@ impl App {
                 )
                 .show(ctx, |ui| self.sidebar_ui(ui));
         }
+        egui::TopBottomPanel::top("window_bar")
+            .exact_height(chrome::BAR)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(tone.bg))
+            .show(ctx, |ui| {
+                let rect = ui.max_rect();
+                chrome::drag_area(ui, rect, true);
+                self.main_close |= chrome::main_buttons(ui, rect.right_top()).0;
+            });
         // Choosing another page (or search result) leaves the settings.
         if self.settings && self.page != self.settings_from {
             self.settings = false;
@@ -1779,11 +1797,7 @@ mod workspace_layout_tests {
                 &["오늘", "근무자 보기", "화", "+ 이 날짜에 스티커"],
             ),
             (6, false, &["업무일지", "표 모아보기", "휴지통", "날짜별"]),
-            (
-                0,
-                true,
-                &["일반", "백업 / 복원", "Windows 시작 시 자동 실행"],
-            ),
+            (0, true, &["일반", "백업", "Windows 시작 시 자동 실행"]),
         ];
         for width in [980., 1440.] {
             let mut reference = Vec::new();

@@ -913,46 +913,55 @@ impl Windows {
                 continue;
             }
             let ids = ViewportIdPair::from_self_and_parent(viewport_id, parent);
-            let egui_ctx = self.egui_ctx.clone();
             let viewport = self.update_viewport(ids, class, builder, viewport_ui_cb);
-            let Some(native) = &mut viewport.native else {
-                continue;
-            };
             viewport.deferred_commands.append(&mut commands);
-            let mut commands = std::mem::take(&mut viewport.deferred_commands);
-            let zoom = egui_ctx.zoom_factor();
-            commands.retain(|command| {
-                match command {
-                    ViewportCommand::Transparent(on) => {
-                        native.set_layered(*on);
-                        egui_ctx.request_repaint_of(viewport_id);
-                    }
-                    // As logical sizes, so that they hold on any monitor.
-                    ViewportCommand::MinInnerSize(s) => {
-                        native.window.set_min_inner_size(limit(*s, zoom));
-                    }
-                    ViewportCommand::MaxInnerSize(s) => {
-                        native.window.set_max_inner_size(limit(*s, zoom));
-                    }
-                    _ => return true,
-                }
-                false
-            });
-            if let Some(place) = take_place(&egui_ctx, viewport_id) {
-                soft_present::put(&native.window, place, zoom);
-            }
-            egui_winit::process_viewport_commands(
-                &egui_ctx,
-                &mut viewport.info,
-                commands,
-                &native.window,
-                &mut viewport.actions_requested,
-            );
+            self.obey(viewport_id);
         }
 
         // Create windows for any new viewports:
         self.initialize_all_windows(event_loop);
         self.remove_viewports_not_in(viewport_output);
+    }
+
+    /// Carries out what the program asked of a window: its place last, which
+    /// is meant for the window as it is after everything else.
+    fn obey(&mut self, id: ViewportId) {
+        let egui_ctx = self.egui_ctx.clone();
+        let Some(viewport) = self.viewports.get_mut(&id) else {
+            return;
+        };
+        let Some(native) = &mut viewport.native else {
+            return;
+        };
+        let zoom = egui_ctx.zoom_factor();
+        let mut commands = std::mem::take(&mut viewport.deferred_commands);
+        commands.retain(|command| {
+            match command {
+                ViewportCommand::Transparent(on) => {
+                    native.set_layered(*on);
+                    egui_ctx.request_repaint_of(id);
+                }
+                // As logical sizes, so that they hold on any monitor.
+                ViewportCommand::MinInnerSize(s) => {
+                    native.window.set_min_inner_size(limit(*s, zoom));
+                }
+                ViewportCommand::MaxInnerSize(s) => {
+                    native.window.set_max_inner_size(limit(*s, zoom));
+                }
+                _ => return true,
+            }
+            false
+        });
+        egui_winit::process_viewport_commands(
+            &egui_ctx,
+            &mut viewport.info,
+            commands,
+            &native.window,
+            &mut viewport.actions_requested,
+        );
+        if let Some(place) = take_place(&egui_ctx, id) {
+            soft_present::put(&native.window, place, zoom);
+        }
     }
 
     fn update_viewport(
@@ -1016,19 +1025,10 @@ fn render_immediate_viewport(
     let input = {
         let mut windows = windows.borrow_mut();
         let size = builder.inner_size.unwrap_or(egui::vec2(400., 300.));
-        let viewport = windows.update_viewport(ids, ViewportClass::Immediate, builder, None);
-        // A change between ordinary and translucent takes effect before the
-        // window is drawn, so that it is right with this very picture.
-        let mut layered = None;
-        viewport.deferred_commands.retain(|command| {
-            if let ViewportCommand::Transparent(on) = command {
-                layered = Some(*on);
-            }
-            !matches!(command, ViewportCommand::Transparent(_))
-        });
-        if let (Some(on), Some(native)) = (layered, &mut viewport.native) {
-            native.set_layered(on);
-        }
+        windows.update_viewport(ids, ViewportClass::Immediate, builder, None);
+        // What changed about the window (its kind, size, place) takes effect
+        // before it is drawn, so that it is right with this very picture.
+        windows.obey(viewport_id);
         // One that Windows refused is tried again every few seconds.
         let lately = windows
             .unshown
