@@ -20,6 +20,7 @@ mod guide;
 mod guide_stage;
 mod holidays;
 mod icons;
+mod journal_export;
 mod keys;
 mod lists;
 mod magnet;

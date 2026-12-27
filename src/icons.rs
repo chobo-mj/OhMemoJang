@@ -78,6 +78,8 @@ pub enum Icon {
     CircleCheck,
     /// An empty circle: mark not done.
     Circle,
+    /// An arrow out of a tray: save as a document.
+    Export,
     /// Copy (a path): two sheets.
     #[cfg_attr(not(feature = "catalog-revamp"), allow(dead_code))]
     Copy,
@@ -822,6 +824,11 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             path(&[(8., 12.3), (10.9, 15.), (16., 9.3)]);
         }
         Icon::Circle => ring((12., 12.), 8.5),
+        Icon::Export => {
+            line((12., 4.), (12., 15.));
+            path(&[(7.5, 8.5), (12., 4.), (16.5, 8.5)]);
+            path(&[(4.5, 14.5), (4.5, 19.5), (19.5, 19.5), (19.5, 14.5)]);
+        }
         Icon::Copy => {
             // The back sheet shows only where the front one leaves it.
             path(&[(15.5, 8.), (15.5, 4.5), (4.5, 4.5), (4.5, 15.5), (8., 15.5)]);

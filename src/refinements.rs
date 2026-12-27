@@ -1202,8 +1202,19 @@ impl App {
                     self.extra.journal_all = !self.extra.journal_all;
                     self.extra.journal_open.clear();
                 }
+                let export = crate::icons::text_button(
+                    ui,
+                    crate::icons::Icon::Export,
+                    "내보내기",
+                    "마크다운 문서로 저장하거나 복사하기",
+                );
+                if export.clicked() {
+                    let day = date.unwrap_or(Local::now().date_naive());
+                    self.extra.journal_export = Some(crate::journal_export::Export::new(day));
+                }
             });
         });
+        self.journal_export_window(ui.ctx());
         ui.add_space(10.);
         let Ok(date) = NaiveDate::parse_from_str(&self.journal_date, "%Y-%m-%d") else {
             ui.colored_label(crate::ui::accent(ui), "날짜를 선택하세요");

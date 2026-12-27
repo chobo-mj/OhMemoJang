@@ -82,6 +82,8 @@ pub struct Extra {
     pub journal_open: HashMap<(usize, Option<NaiveDate>), bool>,
     pub scope_owner: egui::ViewportId,
     pub journal_all: bool,
+    /// The window that asks what to export of the journal.
+    pub journal_export: Option<crate::journal_export::Export>,
     pub picker: Option<Picker>,
     pub search_options: bool,
     pub search_mode: bool,
@@ -185,6 +187,7 @@ impl Default for Extra {
             edit_occurrence: None,
             journal_open: HashMap::new(),
             scope_owner: main_viewport(),
+            journal_export: None,
             journal_all: false,
             picker: None,
             search_options: false,
