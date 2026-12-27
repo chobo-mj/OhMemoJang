@@ -876,7 +876,7 @@ impl App {
                         self.prefs.tray_hint_done = true;
                         self.tray_notice = Some(ctx.input(|i| i.time) + 12.);
                     }
-                    self.autosave(0., true);
+                    self.save_soon();
                 } else {
                     root.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
                 }

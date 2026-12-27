@@ -6,11 +6,48 @@ use super::{
     place::{Owner, Refused},
     write, write_picture, NoteRec, Saved,
 };
+use rusqlite::OptionalExtension;
 use std::{
+    cell::Cell,
     path::{Path, PathBuf},
     sync::mpsc,
     time::Duration,
 };
+
+/// What tells one state of a database from another.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Base {
+    /// The database's own, given once.
+    id: Option<String>,
+    /// Of its last write: another one means that somebody else wrote.
+    rev: Option<String>,
+}
+impl Base {
+    pub fn of(db: &rusqlite::Connection) -> Result<Self, String> {
+        let one = |key: &str| {
+            db.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+                .optional()
+                .map_err(|e| e.to_string())
+        };
+        Ok(Self {
+            id: one("id")?,
+            rev: one("rev")?,
+        })
+    }
+}
+/// The state that this program read or wrote last.
+struct Known {
+    base: Base,
+    /// Of a write that failed: it may have got there all the same, with only
+    /// the answer lost.
+    tried: Option<String>,
+}
+impl Known {
+    fn fits(&self, now: &Base) -> bool {
+        now.id == self.base.id
+            && (now.rev == self.base.rev || (now.rev.is_some() && now.rev == self.tried))
+    }
+}
 
 /// What changed since the last write.
 #[derive(Default)]
@@ -32,8 +69,9 @@ pub(super) struct NewPicture {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Failure {
-    /// The database is not the one that was written to before (another disk
-    /// under the same letter, a restored folder): nothing was written.
+    /// The database is not as this program left it (another PC wrote to it
+    /// while this one slept, another disk under the same letter, a restored
+    /// folder): nothing was written.
     Replaced,
     /// It is gone, an empty one is in its place: everything has to be
     /// written.
@@ -49,7 +87,9 @@ impl From<String> for Failure {
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Replaced => f.write_str("저장 폴더에 다른 메모가 들어 있어요"),
+            Self::Replaced => {
+                f.write_str("저장 폴더의 메모가 다른 곳에서 바뀌었어요. 종료했다가 다시 켜 주세요")
+            }
             Self::Empty => f.write_str("저장 폴더가 비어 있어요"),
             Self::Refused(Refused::InUse(who) | Refused::Elsewhere(who)) => {
                 write!(f, "{who}에서 이 폴더를 쓰고 있어요")
@@ -75,22 +115,28 @@ pub(super) struct Writer {
     orders: Option<mpsc::Sender<Order>>,
     done: mpsc::Receiver<Done>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// It did not answer in time: it may be stuck in a call to a server.
+    late: Cell<bool>,
 }
 
 impl Writer {
-    pub fn start(dir: &Path) -> Self {
+    /// `owner`: the folder if it was taken already; it stays taken for as
+    /// long as there is a writer. `base`: what was read from its database.
+    pub fn start(dir: &Path, owner: Option<Owner>, base: Option<Base>) -> Self {
         let (orders, todo) = mpsc::channel();
         let (tell, done) = mpsc::channel();
         let place = dir.to_path_buf();
+        let known = base.map(|base| Known { base, tried: None });
         let thread = std::thread::Builder::new()
             .name("save".into())
-            .spawn(move || work(&place, &todo, &tell))
+            .spawn(move || work(&place, owner, known, &todo, &tell))
             .ok();
         Self {
             dir: dir.to_path_buf(),
             orders: Some(orders),
             done,
             thread,
+            late: Cell::new(false),
         }
     }
     pub fn dir(&self) -> &Path {
@@ -118,7 +164,10 @@ impl Writer {
     }
     /// How the write under way ended; `None` when it takes longer.
     pub fn wait(&self, longest: Duration) -> Option<Done> {
-        match self.done.recv_timeout(longest) {
+        let answer = self.done.recv_timeout(longest);
+        self.late
+            .set(matches!(answer, Err(mpsc::RecvTimeoutError::Timeout)));
+        match answer {
             Ok(done) => Some(done),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => Some(Done::Saved(Err(Failure::Other(
@@ -146,30 +195,35 @@ impl Writer {
 impl Drop for Writer {
     fn drop(&mut self) {
         self.orders = None;
-        if let Some(thread) = self.thread.take() {
+        // One that is stuck ends when Windows gives up its call.
+        let thread = self.thread.take().filter(|_| !self.late.get());
+        if let Some(thread) = thread {
             let _ = thread.join();
         }
     }
 }
 
-struct Open {
-    db: rusqlite::Connection,
-    _owner: Owner,
-}
-
-fn work(dir: &Path, todo: &mpsc::Receiver<Order>, tell: &mpsc::Sender<Done>) {
-    let mut opened: Option<Open> = None;
-    // Which database this is, once known.
-    let mut known: Option<String> = None;
+fn work(
+    dir: &Path,
+    mut owner: Option<Owner>,
+    mut known: Option<Known>,
+    todo: &mpsc::Receiver<Order>,
+    tell: &mpsc::Sender<Done>,
+) {
+    let mut opened: Option<rusqlite::Connection> = None;
     for order in todo {
         let done = match order {
             Order::Open(anyway) => {
                 opened = None;
-                let result = open_again(dir, &mut known, anyway);
-                Done::Saved(result.map(|o| opened = Some(o)))
+                let result = open_again(dir, &mut owner, &mut known, anyway);
+                Done::Saved(result.map(|db| opened = Some(db)))
             }
             Order::Save(job) => {
-                let result = save(dir, &mut opened, &mut known, &job);
+                // A fault in one write must not end all of them.
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    save(dir, &mut owner, &mut opened, &mut known, &job)
+                }))
+                .unwrap_or_else(|_| Err(Failure::Other("저장하다가 문제가 생겼어요".into())));
                 if result.is_err() {
                     // Opened anew next time: the folder may have been away.
                     opened = None;
@@ -185,71 +239,83 @@ fn work(dir: &Path, todo: &mpsc::Receiver<Order>, tell: &mpsc::Sender<Done>) {
     }
 }
 
-fn open_again(dir: &Path, known: &mut Option<String>, anyway: bool) -> Result<Open, Failure> {
+fn open_again(
+    dir: &Path,
+    owner: &mut Option<Owner>,
+    known: &mut Option<Known>,
+    anyway: bool,
+) -> Result<rusqlite::Connection, Failure> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let owner = Owner::take(dir, anyway).map_err(Failure::Refused)?;
+    match owner {
+        Some(owner) => owner.keep(dir, anyway).map_err(Failure::Refused)?,
+        None => *owner = Some(Owner::take(dir, anyway).map_err(Failure::Refused)?),
+    }
     let db = open(dir)?;
-    let err = |e: rusqlite::Error| Failure::Other(e.to_string());
-    let id = |db: &rusqlite::Connection| {
-        db.query_row("SELECT value FROM meta WHERE key = 'id'", [], |r| {
-            r.get::<_, String>(0)
-        })
-        .ok()
-    };
-    let empty = db
+    let mut now = Base::of(&db)?;
+    let written: i64 = db
         .query_row(
             "SELECT count(*) FROM meta WHERE key = 'workspace'",
             [],
-            |r| r.get::<_, i64>(0),
+            |r| r.get(0),
         )
-        .map_err(err)?
-        == 0;
-    match (&*known, id(&db)) {
-        (Some(before), Some(now)) if *before != now => return Err(Failure::Replaced),
-        (Some(_), None) if empty => {
+        .map_err(|e| e.to_string())?;
+    if let Some(before) = known {
+        if now.id.is_none() && before.base.id.is_some() && written == 0 {
             *known = None;
             return Err(Failure::Empty);
         }
-        (Some(before), None) => {
-            // Put back from a copy made before it had an id.
-            let _ = before;
+        if !before.fits(&now) {
             return Err(Failure::Replaced);
         }
-        (_, Some(now)) => *known = Some(now),
-        (None, None) => {
-            let new = super::new_id();
-            db.execute("INSERT INTO meta(key, value) VALUES ('id', ?1)", [&new])
-                .map_err(err)?;
-            *known = Some(new);
-        }
     }
-    Ok(Open { db, _owner: owner })
+    if now.id.is_none() {
+        let new = super::new_id();
+        db.execute("INSERT INTO meta(key, value) VALUES ('id', ?1)", [&new])
+            .map_err(|e| e.to_string())?;
+        now.id = Some(new);
+    }
+    *known = Some(Known {
+        base: now,
+        tried: None,
+    });
+    Ok(db)
 }
 
 fn save(
     dir: &Path,
-    opened: &mut Option<Open>,
-    known: &mut Option<String>,
+    owner: &mut Option<Owner>,
+    opened: &mut Option<rusqlite::Connection>,
+    known: &mut Option<Known>,
     job: &Job,
 ) -> Result<(), Failure> {
     if opened.is_none() {
-        match open_again(dir, known, false) {
-            Ok(o) => *opened = Some(o),
+        match open_again(dir, owner, known, false) {
+            Ok(db) => *opened = Some(db),
             // The whole of it can go anywhere that is empty.
             Err(Failure::Empty) if job.whole => {
-                *opened = Some(open_again(dir, known, false)?);
+                *opened = Some(open_again(dir, owner, known, false)?);
             }
             Err(e) => return Err(e),
         }
     }
-    let Some(open) = opened else {
+    let (Some(db), Some(known)) = (opened, known) else {
         return Err(Failure::Empty);
     };
     for p in &job.pictures {
         write_picture(dir, p).map_err(|e| format!("그림을 저장하지 못했어요: {e}"))?;
     }
     let notes: Vec<(usize, &NoteRec)> = job.notes.iter().map(|(i, r)| (*i, r)).collect();
-    write(&mut open.db, &notes, job.count, job.meta.as_ref())?;
+    // Looked at and written in one go: nobody comes in between.
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    if !known.fits(&Base::of(&tx)?) {
+        return Err(Failure::Replaced);
+    }
+    let rev = write(&tx, &notes, job.count, job.meta.as_ref())?;
+    known.tried = Some(rev.clone());
+    tx.commit().map_err(|e| e.to_string())?;
+    known.base.rev = Some(rev);
     Ok(())
 }
 

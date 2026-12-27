@@ -79,7 +79,10 @@ fn day(when: chrono::DateTime<Local>) -> String {
 
 fn rescue_root() -> PathBuf {
     if cfg!(test) {
-        return std::env::temp_dir().join(format!("ohmemojang-rescue-{}", std::process::id()));
+        // Tests run side by side, each on a thread of its own.
+        let test = std::thread::current().id();
+        return std::env::temp_dir()
+            .join(format!("ohmemojang-rescue-{}-{test:?}", std::process::id()));
     }
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -155,6 +158,14 @@ fn put_back(dir: &Path, backup: &Path) -> Result<(), String> {
     rename(&tmp, &dir.join(DB)).map_err(err)
 }
 
+/// Takes the folder for this program.
+pub(super) fn own(dir: &Path, anyway: bool) -> Result<place::Owner, Trouble> {
+    place::Owner::take(dir, anyway).map_err(|r| match r {
+        place::Refused::InUse(who) => Trouble::InUse(who),
+        place::Refused::Elsewhere(who) => Trouble::Elsewhere(who),
+    })
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Choice {
     Again,
@@ -194,15 +205,18 @@ impl App {
         let result = match choice {
             Choice::Again => self.load(&dir, false),
             Choice::Anyway => self.load(&dir, true),
-            Choice::New => self.start_here(&dir).map(|()| {
+            Choice::New => own(&dir, false).and_then(|owner| {
+                self.start_here(&dir, owner)?;
                 self.page = self.prefs.start_page;
+                Ok(())
             }),
             Choice::Backup => {
                 let db = p.backup.take().flatten().map(|b| b.0);
-                match db.map_or(Err("백업이 없어요".into()), |db| put_back(&dir, &db)) {
-                    Ok(()) => self.load(&dir, false),
-                    Err(e) => Err(Trouble::Unreadable(e)),
-                }
+                own(&dir, false).and_then(|_owner| {
+                    let db = db.ok_or_else(|| Trouble::Unreadable("백업이 없어요".into()))?;
+                    put_back(&dir, &db).map_err(Trouble::Unreadable)?;
+                    self.load(&dir, false)
+                })
             }
             // A window for it is opened by `problem_page`.
             Choice::Folder => return,
@@ -627,7 +641,7 @@ impl App {
 
     /// Shown on top of the main window for as long as saving fails.
     pub fn save_banner(&mut self, ui: &mut egui::Ui) {
-        if self.saving.error.is_empty() || self.saving.retry.is_none() {
+        if self.saving.error.is_empty() {
             return;
         }
         let red = Color32::from_rgb(196, 62, 52);
@@ -753,6 +767,149 @@ mod tests {
         assert_eq!(app.data.notes[0].title, "저장 못 한 제목");
         drop(app);
         let _ = std::fs::remove_dir_all(rescue_root());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn title_of(dir: &Path) -> String {
+        read(dir).unwrap().unwrap().notes[0].title.clone()
+    }
+
+    #[test]
+    fn the_folder_stays_taken_even_when_nothing_is_changed() {
+        let dir = temp(line!());
+        let mut app = app_in(&dir, "하나");
+        app.autosave(0., true);
+        drop(app);
+        let mark = dir.join("in-use.txt");
+        assert!(!mark.exists());
+        let mut app = app_in(&dir, "x");
+        app.load_or_start();
+        assert_eq!(app.data.notes[0].title, "하나");
+        // An hour in the tray.
+        app.backup_daily();
+        app.autosave(3600., false);
+        #[cfg(windows)]
+        assert!(mark.exists());
+        drop(app);
+        assert!(!mark.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_another_pc_wrote_meanwhile_is_not_written_over() {
+        let dir = temp(line!());
+        let mut app = app_in(&dir, "처음");
+        app.autosave(0., true);
+        drop(app);
+        // Read, but nothing written yet; and with the database open.
+        for written_before in [false, true] {
+            let mut app = app_in(&dir, "x");
+            app.load_or_start();
+            assert!(app.saving.problem.is_none());
+            if written_before {
+                app.data.notes[0].title = "여기서 먼저".into();
+                app.autosave(0., true);
+                assert!(app.saving.error.is_empty(), "{}", app.saving.error);
+            }
+            let count = app.data.notes.len();
+            let other = rusqlite::Connection::open(dir.join(DB)).unwrap();
+            let rec: String = other
+                .query_row("SELECT rec FROM notes WHERE id = 0", [], |r| r.get(0))
+                .unwrap();
+            other
+                .execute(
+                    "INSERT OR REPLACE INTO notes(id, rec) VALUES (?1, ?2)",
+                    rusqlite::params![count as i64, rec],
+                )
+                .unwrap();
+            other
+                .execute("UPDATE meta SET value = 'other' WHERE key = 'rev'", [])
+                .unwrap();
+            drop(other);
+            app.data.notes[0].title = "여기서 나중에".into();
+            app.autosave(10., true);
+            assert!(app.saving.replaced, "{}", app.saving.error);
+            assert_ne!(title_of(&dir), "여기서 나중에");
+            assert_eq!(read(&dir).unwrap().unwrap().notes.len(), count + 1);
+            // At the end the own version is kept beside it.
+            app.save_for_good(true);
+            drop(app);
+            let mut app = app_in(&dir, "x");
+            app.load_or_start();
+            assert_eq!(app.data.notes.len(), count + 1);
+            let r = app.saving.rescue.take().expect("kept");
+            assert_eq!(
+                read_file(&r.dir.join(DB)).unwrap().notes[0].title,
+                "여기서 나중에"
+            );
+            drop(app);
+            let _ = std::fs::remove_dir_all(r.dir);
+        }
+        let _ = std::fs::remove_dir_all(rescue_root());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_write_that_takes_long_counts_when_it_is_done_and_not_before() {
+        let dir = temp(line!());
+        let mut app = app_in(&dir, "처음");
+        app.autosave(0., true);
+        // The folder does not answer: the database is locked.
+        let stuck = rusqlite::Connection::open(dir.join(DB)).unwrap();
+        stuck.execute_batch("BEGIN IMMEDIATE").unwrap();
+        app.data.notes[0].title = "둘째".into();
+        app.saving.until = Some(Instant::now() + Duration::from_millis(200));
+        app.autosave(10., true);
+        assert!(app.saving.flight.is_some(), "it goes on");
+        assert!(
+            app.saving.error.contains("응답하지"),
+            "{}",
+            app.saving.error
+        );
+        // Written on meanwhile: nothing is sent before the answer.
+        app.data.notes[0].title = "셋째".into();
+        app.saving.until = None;
+        app.save_soon();
+        assert!(app.saving.flight.is_some());
+        stuck.execute_batch("COMMIT").unwrap();
+        drop(stuck);
+        app.autosave(20., true);
+        assert!(app.saving.error.is_empty(), "{}", app.saving.error);
+        assert!(app.saving.flight.is_none());
+        assert_eq!(title_of(&dir), "셋째");
+        drop(app);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_stuck_folder_leaves_time_for_the_copy_on_this_pc() {
+        let dir = temp(line!());
+        let mut app = app_in(&dir, "처음");
+        app.autosave(0., true);
+        let stuck = rusqlite::Connection::open(dir.join(DB)).unwrap();
+        stuck.execute_batch("BEGIN IMMEDIATE").unwrap();
+        app.data.notes[0].title = "꼭 남아야 할 글".into();
+        let begun = Instant::now();
+        app.save_for_good(false);
+        assert!(
+            begun.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            begun.elapsed()
+        );
+        assert!(!app.saving.error.is_empty());
+        let kept = std::fs::read_dir(rescue_root())
+            .unwrap()
+            .flatten()
+            .find_map(|e| {
+                let saved = read_file(&e.path().join(DB)).ok()?;
+                (saved.notes[0].title == "꼭 남아야 할 글").then(|| e.path())
+            });
+        let kept = kept.expect("a copy on this PC");
+        stuck.execute_batch("COMMIT").unwrap();
+        drop(app);
+        assert!(kept.starts_with(rescue_root()));
+        let _ = std::fs::remove_dir_all(rescue_root());
+        std::thread::sleep(Duration::from_millis(300));
         let _ = std::fs::remove_dir_all(dir);
     }
 

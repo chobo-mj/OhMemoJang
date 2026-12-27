@@ -156,6 +156,103 @@ mod tests {
     use super::*;
     use egui::{pos2, vec2, Rect, RawInput};
 
+    /// Selecting text paints into the text's own rows. What was selected and
+    /// what no longer is must show, also on lines without letters.
+    #[test]
+    fn a_selection_is_drawn_and_wiped_like_everything_else() {
+        use egui::{Event, Key, Modifiers};
+        let ctx = Context::default();
+        let mut textures = Textures::default();
+        let (w, h) = (360, 260);
+        let mut kept = vec![0u32; w * h];
+        let mut shown = Shown::default();
+        let mut text = String::from("abc\nlonger line\n\nx\n\n\n");
+        let id = egui::Id::new("field");
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        let key = |key, modifiers| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let steps = [
+            vec![],
+            vec![],
+            vec![key(Key::A, ctrl)],
+            vec![],
+            vec![key(Key::ArrowUp, Modifiers::NONE)],
+            vec![key(Key::Home, ctrl)],
+            vec![key(Key::ArrowDown, Modifiers::SHIFT)],
+            vec![key(Key::ArrowDown, Modifiers::SHIFT)],
+            vec![key(Key::ArrowDown, Modifiers::SHIFT)],
+            vec![key(Key::ArrowDown, Modifiers::SHIFT)],
+            vec![key(Key::ArrowUp, Modifiers::SHIFT)],
+            vec![key(Key::End, ctrl | Modifiers::SHIFT)],
+            vec![key(Key::A, ctrl)],
+            vec![Event::Text("z".into())],
+            vec![],
+        ];
+        let mut selected = 0;
+        for (frame, events) in steps.into_iter().enumerate() {
+            let out = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(w as f32, h as f32),
+                    )),
+                    time: Some(frame as f64 / 20.),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.add(egui::TextEdit::multiline(&mut text).id(id));
+                        ui.label("below");
+                    });
+                    if !ctx.memory(|m| m.has_focus(id)) {
+                        ctx.memory_mut(|m| m.request_focus(id));
+                    }
+                },
+            );
+            textures.update(&out.textures_delta, out.pixels_per_point);
+            let mut fresh = vec![0u32; w * h];
+            for (pixels, whole) in [(&mut kept, false), (&mut fresh, true)] {
+                let mut canvas = Canvas {
+                    pixels,
+                    stride: w,
+                    width: w as i32,
+                    height: h as i32,
+                };
+                let mut first = Shown::default();
+                let on = if whole { &mut first } else { &mut shown };
+                on.draw(
+                    &ctx,
+                    &textures,
+                    &mut canvas,
+                    out.shapes.clone(),
+                    out.pixels_per_point,
+                    whole,
+                );
+            }
+            textures.free(&out.textures_delta);
+            let differ = kept.iter().zip(&fresh).position(|(a, b)| a != b);
+            assert_eq!(
+                differ.map(|i| (i % w, i / w)),
+                None,
+                "frame {frame} differs"
+            );
+            let color = ctx.style().visuals.selection.bg_fill;
+            let blue = fresh
+                .iter()
+                .filter(|&&p| unpack(p).to_opaque() == color.to_opaque())
+                .count();
+            selected += usize::from(blue > 200);
+        }
+        assert!(selected >= 6, "the test selects text: {selected}");
+        assert_eq!(text, "z");
+    }
+
     /// Draws frame after frame of a small interface twice: once only where
     /// it changed, once from scratch. Both must show the same.
     #[test]

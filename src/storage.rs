@@ -1590,6 +1590,13 @@ impl App {
     /// until it is written. Otherwise the writing is done on a thread
     /// ([`writer`]); how it ended is seen in a later call.
     pub fn autosave(&mut self, now: f64, force: bool) {
+        self.save(now, force, force);
+    }
+    /// Sends everything new to the writer now, without waiting for it.
+    pub fn save_soon(&mut self) {
+        self.save(0., true, false);
+    }
+    fn save(&mut self, now: f64, force: bool, wait: bool) {
         if self.saving.problem.is_some() || self.saving.over {
             // The saved memos could not be read: nothing goes over them. Or
             // this run is over and everything was saved.
@@ -1598,9 +1605,12 @@ impl App {
         if INPUT.swap(false, Ordering::Relaxed) {
             self.saving.pending = true;
         }
-        self.take_written(now, force.then_some(LONGEST));
-        if self.saving.flight.is_some() {
+        self.take_written(now, wait.then(|| self.patience()));
+        if let Some(flight) = &self.saving.flight {
             // What changed since goes with the next one.
+            if flight.since.elapsed() > LONGEST {
+                self.save_late();
+            }
             return;
         }
         let again = self.saving.retry.is_some_and(|r| now >= r.at);
@@ -1615,7 +1625,7 @@ impl App {
         self.saving.pending = false;
         let requested = data_dir(&self.prefs.data_path);
         match self.saving_dir() {
-            None => self.start_saving(&requested),
+            None => self.start_saving(&requested, None, None),
             Some(dir) if dir != requested => self.move_workspace(&requested, now),
             Some(_) => {}
         }
@@ -1624,13 +1634,19 @@ impl App {
             return;
         }
         // Tests look at the file right away.
-        if force || cfg!(test) {
-            self.take_written(now, Some(LONGEST));
+        if wait || cfg!(test) {
+            self.take_written(now, Some(self.patience()));
             if std::mem::take(&mut self.saving.once_more) {
                 self.write_changes(now, true);
-                self.take_written(now, Some(LONGEST));
+                self.take_written(now, Some(self.patience()));
             }
         }
+    }
+    /// How long a write may be waited for: less when the program has to end.
+    fn patience(&self) -> std::time::Duration {
+        self.saving.until.map_or(LONGEST, |t| {
+            t.saturating_duration_since(std::time::Instant::now())
+        })
     }
     /// Sends what changed since the last write to the writer.
     fn write_changes(&mut self, now: f64, force: bool) {
@@ -1701,6 +1717,7 @@ impl App {
             return;
         };
         self.saving.flight = Some(Flight {
+            since: std::time::Instant::now(),
             notes: hashes,
             meta: meta_changed.then_some(meta_hash),
             #[cfg(feature = "catalog-revamp")]
@@ -1715,16 +1732,16 @@ impl App {
             pictures,
         });
     }
-    /// Takes note of how writing ended, waiting `longest` for it.
+    /// Takes note of how writing ended, waiting `longest` for it. What takes
+    /// longer goes on: its answer counts when it comes, and nothing else is
+    /// sent before.
     fn take_written(&mut self, now: f64, longest: Option<std::time::Duration>) {
         while let Some(writer) = &self.saving.writer {
             let waiting = longest.filter(|_| self.saving.flight.is_some());
             let done = match waiting {
                 Some(longest) => match writer.wait(longest) {
                     Some(done) => Some(done),
-                    None => Some(writer::Done::Saved(Err(writer::Failure::Other(
-                        "저장 폴더가 응답하지 않아요".into(),
-                    )))),
+                    None => return self.save_late(),
                 },
                 None => writer.try_done(),
             };
@@ -1755,6 +1772,7 @@ impl App {
                 }
                 self.pictures_written(&flight.pictures);
                 self.saving.error.clear();
+                self.saving.replaced = false;
                 self.saving.retry = None;
                 if std::mem::take(&mut self.saving.told) {
                     self.toast = "다시 저장되고 있어요".into();
@@ -1780,15 +1798,32 @@ impl App {
             times: times + 1,
         });
         self.saving.error = format!("저장하지 못했어요: {e}");
-        // Said once, where the user is; the main window goes on showing it.
+        self.saving.replaced = *e == writer::Failure::Replaced;
         // A folder that is back within seconds is not worth a word.
-        if times == 1 && !std::mem::replace(&mut self.saving.told, true) {
-            let _ = crate::toast::notice(
-                "메모를 저장하지 못하고 있어요",
-                &format!("{e} · 저장 폴더를 확인해 주세요. 계속 다시 시도해요."),
-            );
-            self.tray.say(Some("메모를 저장하지 못하고 있어요"));
+        if times == 1 || self.saving.replaced {
+            self.say_unsaved(&e.to_string());
         }
+    }
+    /// The folder does not answer.
+    fn save_late(&mut self) {
+        const WHY: &str = "저장 폴더가 응답하지 않아요";
+        if self.saving.error.is_empty() {
+            self.saving.error = format!("저장하지 못했어요: {WHY}");
+        }
+        self.say_unsaved(WHY);
+    }
+    /// Said once, where the user is; the main window goes on showing it.
+    fn say_unsaved(&mut self, why: &str) {
+        if std::mem::replace(&mut self.saving.told, true) || self.saving.over {
+            return;
+        }
+        let what = if self.saving.replaced {
+            "여기서 쓴 내용은 따로 보관해 두었다가 다시 켤 때 보여 드려요."
+        } else {
+            "저장 폴더를 확인해 주세요. 계속 다시 시도해요."
+        };
+        let _ = crate::toast::notice("메모를 저장하지 못하고 있어요", &format!("{why} · {what}"));
+        self.tray.say(Some("메모를 저장하지 못하고 있어요"));
     }
     /// The last save of a run. What cannot be written into the data folder is
     /// kept on this PC and offered at the next start. `ask`: whether the user
@@ -1800,8 +1835,12 @@ impl App {
         let mut kept: Option<PathBuf> = None;
         loop {
             self.saving.over = false;
+            // There has to be time left for the copy on this PC.
+            let longest = if ask { AT_QUIT } else { AT_SHUTDOWN };
+            self.saving.until = Some(std::time::Instant::now() + longest);
             self.autosave(0., true);
-            if !self.saving.error.is_empty() {
+            if !self.saving.error.is_empty() && self.saving.flight.is_none() {
+                // That may have been how an earlier write ended.
                 self.autosave(0., true);
             }
             self.saving.over = true;
@@ -1813,7 +1852,8 @@ impl App {
                 break;
             }
             kept = self.keep_rescue();
-            if !ask || !start::ask_to_retry(&error, kept.as_deref()) {
+            // Trying again does not help when another PC wrote there.
+            if !ask || self.saving.replaced || !start::ask_to_retry(&error, kept.as_deref()) {
                 break;
             }
         }
@@ -1824,15 +1864,15 @@ impl App {
     }
     /// Asks for the daily backup; it is made on the writer's thread.
     pub fn backup_daily(&mut self) {
-        self.autosave(0., true);
+        self.save_soon();
         if let Some(writer) = &self.saving.writer {
             writer.backup(Local::now().naive_local());
         }
     }
     /// What was just read from the database is what is saved: the first
     /// autosave then writes only what differs.
-    fn mark_saved(&mut self, dir: &Path) {
-        self.start_saving(dir);
+    fn mark_saved(&mut self, dir: &Path, owner: place::Owner) {
+        self.start_saving(dir, Some(owner), base(dir));
         #[cfg_attr(not(feature = "catalog-revamp"), allow(unused_mut))]
         let mut meta = self.meta();
         // The development build also keeps each memo's content print (M5-4)
@@ -1887,12 +1927,20 @@ impl App {
         (settled, view)
     }
     /// Initial connection only. Later switches use move_workspace.
-    fn start_saving(&mut self, dir: &Path) {
+    fn start_saving(
+        &mut self,
+        dir: &Path,
+        owner: Option<place::Owner>,
+        base: Option<writer::Base>,
+    ) {
         use_image_dir(dir);
+        // The one before lets go of its folder first.
+        self.saving.writer = None;
+        self.saving.flight = None;
         self.saving.notes.clear();
         self.saving.meta = None;
         self.saving.full = true;
-        self.saving.writer = Some(writer::Writer::start(dir));
+        self.saving.writer = Some(writer::Writer::start(dir, owner, base));
         self.saving.applied_path = Some(self.prefs.data_path.clone());
     }
     /// Continues in another folder: everything is written there first. If
@@ -1905,6 +1953,9 @@ impl App {
             return;
         };
         let moved = (|| {
+            if self.saving.flight.is_some() {
+                return Err("지금 저장 폴더가 응답하지 않아요".to_owned());
+            }
             if dir.join(DB).try_exists().map_err(|e| e.to_string())? {
                 backup(dir).map_err(|e| format!("새 폴더의 기존 데이터 백업 실패: {e}"))?;
             }
@@ -1915,7 +1966,7 @@ impl App {
                 &Default::default(),
             )
             .map_err(|e| format!("그림 복사 실패: {e}"))?;
-            let writer = writer::Writer::start(dir);
+            let writer = writer::Writer::start(dir, None, None);
             writer.open(false).map_err(|e| e.to_string())?;
             let notes: Vec<_> = self.data.notes.iter().map(note_rec).enumerate().collect();
             writer.save(writer::Job {
@@ -2178,16 +2229,13 @@ impl App {
         if self.prefs.first_run_done && !there(DB) && !there(FILE) {
             return Err(Trouble::Missing);
         }
-        let _owner = place::Owner::take(dir, anyway).map_err(|r| match r {
-            place::Refused::InUse(who) => Trouble::InUse(who),
-            place::Refused::Elsewhere(who) => Trouble::Elsewhere(who),
-        })?;
+        let owner = start::own(dir, anyway)?;
         use_image_dir(dir);
         match read(dir) {
             Ok(Some(saved)) => {
                 let upgrade_tabs = saved.needs_tab_id_upgrade();
                 self.restore(&saved);
-                self.mark_saved(dir);
+                self.mark_saved(dir, owner);
                 if upgrade_tabs {
                     match backup_named(dir, "before-tab-ids-") {
                         Ok(_) => self.saving.rewrite(),
@@ -2201,7 +2249,7 @@ impl App {
             }
             // A first run starts right away in the default folder; the
             // welcome screen says where it is and how to move it.
-            Ok(None) => self.start_here(dir)?,
+            Ok(None) => self.start_here(dir, owner)?,
             // A temporary lock or failed migration can also cause a read
             // error. Do not rename a valid DB, delete its WAL or autosave
             // an empty workspace over the user's data.
@@ -2219,14 +2267,14 @@ impl App {
         Ok(())
     }
     /// A new workspace in `dir`.
-    fn start_here(&mut self, dir: &Path) -> Result<(), start::Trouble> {
+    fn start_here(&mut self, dir: &Path, owner: place::Owner) -> Result<(), start::Trouble> {
         self.start_fresh();
-        self.saving.writer = None;
-        self.start_saving(dir);
+        self.start_saving(dir, Some(owner), None);
         self.write_changes(0., true);
         self.take_written(0., Some(LONGEST));
         if !self.saving.error.is_empty() {
             self.saving.writer = None;
+            self.saving.flight = None;
             return Err(start::Trouble::Unreadable(self.saving.error.clone()));
         }
         Ok(())
@@ -2275,16 +2323,15 @@ fn new_id() -> String {
     format!("{:016x}{:016x}", random(), random())
 }
 
-/// Write changed memos (and the rest, when given) in one transaction; memo
-/// rows from `count` on are removed.
+/// Write changed memos (and the rest, when given); memo rows from `count` on
+/// are removed. Returns the mark of this write (see [`writer::Base`]).
 fn write(
-    db: &mut rusqlite::Connection,
+    tx: &rusqlite::Transaction<'_>,
     notes: &[(usize, &NoteRec)],
     count: usize,
     meta: Option<&Saved>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let err = |e: rusqlite::Error| e.to_string();
-    let tx = db.transaction().map_err(err)?;
     {
         let mut put = tx
             .prepare_cached("INSERT OR REPLACE INTO notes(id, rec) VALUES (?1, ?2)")
@@ -2305,7 +2352,13 @@ fn write(
         )
         .map_err(err)?;
     }
-    tx.commit().map_err(err)
+    let rev = new_id();
+    tx.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES ('rev', ?1)",
+        [&rev],
+    )
+    .map_err(err)?;
+    Ok(rev)
 }
 
 /// Write a whole workspace into the database in `dir`.
@@ -2316,7 +2369,15 @@ pub fn write_all(dir: &Path, saved: &Saved) -> Result<(), String> {
         notes: vec![],
         ..saved.clone()
     };
-    write(&mut db, &notes, notes.len(), Some(&meta))
+    let tx = db.transaction().map_err(|e| e.to_string())?;
+    write(&tx, &notes, notes.len(), Some(&meta))?;
+    tx.commit().map_err(|e| e.to_string())
+}
+/// The state of the database in `dir`, for [`writer::Writer::start`].
+fn base(dir: &Path) -> Option<writer::Base> {
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let db = rusqlite::Connection::open_with_flags(dir.join(DB), flags).ok()?;
+    writer::Base::of(&db).ok()
 }
 
 /// The name an older `data.json` had after its move, before it was deleted.
@@ -2582,6 +2643,11 @@ fn fingerprint(rec: &impl Serialize) -> u64 {
 
 /// How long a save that must be done now is waited for.
 const LONGEST: std::time::Duration = std::time::Duration::from_secs(20);
+/// And at the end of the program, all in all (see `quit::FINISH_DEADLINE`).
+const AT_QUIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Windows is shutting down: it ends programs that take more than 5 seconds.
+const AT_SHUTDOWN: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 400 } else { 3000 });
 
 /// Autosave bookkeeping kept in `App`.
 #[derive(Default)]
@@ -2599,6 +2665,10 @@ pub struct Saving {
     retry: Option<Retry>,
     /// The user was told that saving fails.
     told: bool,
+    /// It fails because another PC wrote to the folder meanwhile.
+    replaced: bool,
+    /// The program ends: writes are waited for until then.
+    until: Option<std::time::Instant>,
     /// The data location setting the writer's folder came from (put back
     /// when a switch is refused).
     applied_path: Option<String>,
@@ -2631,6 +2701,7 @@ struct Retry {
 
 /// The fingerprints that count once the write under way is done.
 struct Flight {
+    since: std::time::Instant,
     notes: Vec<u64>,
     meta: Option<u64>,
     #[cfg(feature = "catalog-revamp")]

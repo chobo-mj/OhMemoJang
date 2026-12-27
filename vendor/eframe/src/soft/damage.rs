@@ -29,7 +29,11 @@ fn same_shape(a: &Shape, b: &Shape) -> bool {
                     || (a.galley.job == b.galley.job
                         && a.galley.rect == b.galley.rect
                         && a.galley.mesh_bounds == b.galley.mesh_bounds
-                        && a.galley.pixels_per_point == b.galley.pixels_per_point))
+                        && a.galley.pixels_per_point == b.galley.pixels_per_point
+                        // A selection is painted into the rows of a copy.
+                        && a.galley.rows.len() == b.galley.rows.len()
+                        && (a.galley.rows.iter().zip(&b.galley.rows))
+                            .all(|(a, b)| a.visuals == b.visuals)))
         }
         (Shape::Mesh(a), Shape::Mesh(b)) => Arc::ptr_eq(a, b) || a == b,
         (Shape::Vec(a), Shape::Vec(b)) => {
@@ -56,7 +60,9 @@ fn shape_bounds(shape: &Shape) -> Rect {
             .iter()
             .fold(Rect::NOTHING, |r, s| r.union(shape_bounds(s))),
         Shape::Text(t) => {
-            let own = t.galley.mesh_bounds;
+            // The rows know about a painted selection, the text does not.
+            let own = (t.galley.rows.iter())
+                .fold(t.galley.mesh_bounds, |r, row| r.union(row.visuals.mesh_bounds));
             let room = t.underline.width;
             if t.angle == 0. {
                 own.translate(t.pos.to_vec2()).expand(room)

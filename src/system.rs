@@ -6,7 +6,8 @@
 /// everywhere alone.
 pub fn sandboxed() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("OHMEMOJANG_SANDBOX").is_some())
+    // Tests never touch the registry or the Start menu of whoever runs them.
+    cfg!(test) || *ON.get_or_init(|| std::env::var_os("OHMEMOJANG_SANDBOX").is_some())
 }
 
 /// Resolve a known client origin to its Z-order. Called only when dropping a memo.

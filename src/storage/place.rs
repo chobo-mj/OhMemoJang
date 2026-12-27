@@ -19,13 +19,15 @@ pub enum Refused {
     Elsewhere(String),
 }
 
-/// Kept for as long as this program writes to a data folder. A second one
-/// would take the memos added by the first for its own, or write over them.
-pub struct Owner(#[allow(dead_code)] Arc<Held>);
+/// Kept for as long as this program has the memos of a data folder open. A
+/// second one would take the memos added by the first for its own, or write
+/// over them.
+pub struct Owner(Arc<Held>);
+#[derive(Default)]
 struct Held {
     /// Open, and closed to other writers: Windows (or the file server) lets
     /// go of it even when the program is killed, and removes the file.
-    _file: Option<std::fs::File>,
+    file: Mutex<Option<std::fs::File>>,
 }
 
 /// The folders this program holds. Taking one again shares it.
@@ -41,21 +43,54 @@ impl Owner {
     /// Takes the folder. `anyway`: also when another PC seems to have it
     /// open ([`Refused::Elsewhere`]).
     pub fn take(dir: &Path, anyway: bool) -> Result<Self, Refused> {
-        let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
-        let held = held.get_or_insert_with(HashMap::new);
-        if let Some(own) = held.get(dir).and_then(Weak::upgrade) {
-            return Ok(Self(own));
-        }
-        let file = lock(dir, anyway)?;
-        let own = Arc::new(Held { _file: file });
-        held.insert(dir.to_path_buf(), Arc::downgrade(&own));
-        Ok(Self(own))
+        let own = {
+            // Not held during file calls: a folder that does not answer must
+            // not keep others from being used.
+            let mut all = HELD.lock().unwrap_or_else(|e| e.into_inner());
+            let all = all.get_or_insert_with(HashMap::new);
+            all.get(dir).and_then(Weak::upgrade).unwrap_or_else(|| {
+                let own = Arc::new(Held::default());
+                all.insert(dir.to_path_buf(), Arc::downgrade(&own));
+                own
+            })
+        };
+        let own = Self(own);
+        own.keep(dir, anyway)?;
+        Ok(own)
     }
+    /// Makes sure that the folder is still this program's: the file is lost
+    /// when the PC sleeps or the network is away for a while, and another PC
+    /// may have taken the folder since.
+    pub fn keep(&self, dir: &Path, anyway: bool) -> Result<(), Refused> {
+        let mut file = self.0.file.lock().unwrap_or_else(|e| e.into_inner());
+        if file.as_mut().is_some_and(|f| sign(f).is_ok()) {
+            return Ok(());
+        }
+        // Closed first, or it would be in its own way.
+        *file = None;
+        *file = lock(dir, anyway)?;
+        Ok(())
+    }
+}
+
+/// Writes who has the folder, and since when it was last known to be so.
+fn sign(file: &mut std::fs::File) -> std::io::Result<()> {
+    use std::io::{Seek, Write};
+    let now = chrono::Local::now().format("%Y-%m-%d %H:%M");
+    let text = format!(
+        "{}\r\n{now}\r\nOhMemoJang이 이 폴더를 쓰는 동안 있는 파일이에요.\r\n",
+        here()
+    );
+    file.seek(std::io::SeekFrom::Start(0))?;
+    file.write_all(text.as_bytes())?;
+    file.set_len(text.len() as u64)?;
+    // Up to the server, not only into this PC's memory.
+    file.sync_data()
 }
 
 #[cfg(windows)]
 fn lock(dir: &Path, anyway: bool) -> Result<Option<std::fs::File>, Refused> {
-    use std::{io::Write, os::windows::fs::OpenOptionsExt};
+    use std::os::windows::fs::OpenOptionsExt;
     const SHARING_VIOLATION: i32 = 32;
     const GENERIC_READ: u32 = 0x8000_0000;
     const GENERIC_WRITE: u32 = 0x4000_0000;
@@ -92,12 +127,7 @@ fn lock(dir: &Path, anyway: bool) -> Result<Option<std::fs::File>, Refused> {
     };
     match opened(anyway)? {
         Ok(mut file) => {
-            let now = chrono::Local::now().format("%Y-%m-%d %H:%M");
-            let _ = write!(
-                file,
-                "{here}\r\n{now}\r\nOhMemoJang이 이 폴더를 쓰는 동안 있는 파일이에요.\r\n"
-            );
-            let _ = file.flush();
+            let _ = sign(&mut file);
             Ok(Some(file))
         }
         Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => {
@@ -194,6 +224,15 @@ mod tests {
         assert!(said.starts_with(&here()), "{said}");
         // Another program cannot take it meanwhile.
         assert_eq!(lock(&dir, false).err(), Some(Refused::InUse(here())));
+        assert!(own.keep(&dir, false).is_ok());
+        // Lost, as after a sleep: taken again, unless someone else was quicker.
+        *own.0.file.lock().unwrap() = None;
+        assert!(!mark.exists());
+        let other = lock(&dir, false).unwrap();
+        assert_eq!(own.keep(&dir, false), Err(Refused::InUse(here())));
+        drop(other);
+        assert!(own.keep(&dir, false).is_ok());
+        assert!(mark.exists());
         drop(own);
         assert!(!mark.exists(), "the mark goes with its owner");
         let _ = std::fs::remove_dir_all(dir);
