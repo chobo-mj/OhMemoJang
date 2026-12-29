@@ -552,6 +552,7 @@ impl App {
         if self.cal.painting && self.cal.standing_active() {
             // The calendar on the desktop never has the keyboard.
             self.extra.vacations.asked = Some(Asked { first, name, fresh });
+            self.desktop.focus_dialog = true;
             return;
         }
         self.extra.vacations.edit = Some(Edit {

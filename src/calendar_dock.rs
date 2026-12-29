@@ -1058,6 +1058,22 @@ mod standing_tests {
             assert!(ask(&mut app, vec![]).is_empty(), "it is closed");
         }
 
+        // Its window can be open already, while another one has the keyboard.
+        let texts = hand(&mut app, vec![]);
+        let word = texts.iter().find(|t| t.0 == "제주도").unwrap().1.center();
+        for first in [true, false] {
+            hand(&mut app, vec![Event::PointerMoved(word), button(word, true)]);
+            hand(&mut app, vec![button(word, false)]);
+            let raised = [(); 4].map(|_| {
+                let out = dialog.run(Default::default(), |ctx| app.desktop_dialogs(ctx));
+                let mut all = out.viewport_output.values().flat_map(|v| &v.commands);
+                all.any(|c| *c == egui::ViewportCommand::Focus)
+            });
+            assert!(raised.contains(&true), "opened first: {first}");
+            assert!(!raised[3], "once is enough");
+        }
+        app.extra.vacations.rest();
+
         let cell = |app: &App, day| {
             let cells = &app.cal_cells.values().next().unwrap().1;
             cells.iter().find(|c| c.1 == day).unwrap().0
