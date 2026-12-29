@@ -3431,13 +3431,15 @@ fn toolbar_tools(
         Some(l) => l.size.map(|s| s.unwrap_or(doc.font_size)),
         None => Some(doc.font_size),
     };
+    // A tool for the text was used: what is typed next is for the text.
+    let mut used = false;
     let width = ui.available_width().min(ui.clip_rect().width()).max(28.);
     let tools: Vec<Tool> = TOOLS
         .into_iter()
         .filter(|t| opacity || *t != Tool::Opacity)
         .collect();
     let height = toolbar_height(width, tools.len());
-    ui.allocate_ui_with_layout(
+    let tools = ui.allocate_ui_with_layout(
         Vec2::new(width, height),
         egui::Layout::top_down(egui::Align::Min),
         |ui| {
@@ -3483,6 +3485,7 @@ fn toolbar_tools(
                     match tool {
                         Tool::Bold | Tool::Italic | Tool::Underline | Tool::Strike => {
                             if response.clicked() {
+                                used = true;
                                 doc.toggle_format(match tool {
                                     Tool::Bold => 0,
                                     Tool::Italic => 1,
@@ -3532,6 +3535,7 @@ fn toolbar_tools(
                                                             )
                                                             .clicked()
                                                         {
+                                                            used = true;
                                                             doc.font_name = name.into();
                                                             ui.memory_mut(|m| m.close_popup());
                                                         }
@@ -3551,6 +3555,7 @@ fn toolbar_tools(
                                                         )
                                                         .clicked()
                                                     {
+                                                        used = true;
                                                         doc.font_size = pt / 0.75;
                                                         ui.memory_mut(|m| m.close_popup());
                                                     }
@@ -3584,6 +3589,7 @@ fn toolbar_tools(
                                                         if color_chip(ui, name, c, highlight)
                                                             .clicked()
                                                         {
+                                                            used = true;
                                                             doc.paint_selection(highlight, k as u8);
                                                             ui.memory_mut(|m| m.close_popup());
                                                         }
@@ -3631,8 +3637,10 @@ fn toolbar_tools(
                 }
             });
         },
-    )
-    .response
+    );
+    // Selected cells keep it by themselves.
+    doc.undo_focus |= used && looks.is_none();
+    tools.response
 }
 /// What a tool offers for the selected cells; false: the same as for text.
 fn cell_tool(ui: &mut egui::Ui, tool: Tool, looks: &Looks, picked: &mut cell_look::Picked) -> bool {

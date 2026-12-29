@@ -636,6 +636,37 @@ pub(super) mod tests {
         }
     }
 
+    /// A tool at the foot of the memo took the keyboard from the text: what
+    /// was typed after it was gone.
+    #[test]
+    fn the_text_goes_on_with_the_look_that_was_pressed() {
+        let mut d = Desk::new("앞\n\n\n", Table::new(1, 1), "", Vec2::new(420., 420.));
+        let foot = egui::pos2(8. + 2. * 30. + 14., 420. - 8. - 14.);
+        d.click(egui::pos2(100., 15.));
+        d.key(Key::Home, Modifiers::NONE);
+        for (text, press) in [("가", true), ("나", true), ("다", false)] {
+            d.text(text);
+            if press {
+                d.click(foot);
+            }
+        }
+        assert!(d.body.starts_with("가나다앞"), "{:?}", d.body);
+        let bold = |d: &Desk| -> String {
+            let tab = &d.doc.tabs[0];
+            let looks = winning_spans(&tab.spans, tab.body.chars().count());
+            let of = |k: u32| tab.spans.get(k as usize).is_some_and(|s| s.format.bold);
+            let all = tab.body.chars().zip(looks);
+            all.filter(|(_, k)| of(*k)).map(|(c, _)| c).collect()
+        };
+        assert_eq!(bold(&d), "나");
+        // What is selected stays so, and gets the look.
+        d.key(Key::ArrowLeft, Modifiers::SHIFT);
+        d.click(foot);
+        assert_eq!((d.doc.selection_range(), bold(&d)), (2..3, "나다".into()));
+        d.text("라");
+        assert!(d.body.starts_with("가나라앞"), "{:?}", d.body);
+    }
+
     #[test]
     fn a_cell_being_written_in_stays_so_while_it_is_styled() {
         let mut d = Desk::new("앞\n\n\n", Table::new(2, 2), "", Vec2::new(420., 420.));
