@@ -2,7 +2,7 @@
 //! table, a picture a picture, everything else is text.
 use crate::clipboard_history::Copied;
 use crate::composer::{Document, Picture, Table};
-use crate::table_edit::Piece;
+use crate::table_edit::{Piece, MAX_COLS, MAX_ROWS};
 use crate::*;
 
 /// Content is given at most this much room (points).
@@ -13,19 +13,35 @@ const AROUND: Vec2 = Vec2::new(36., 120.);
 /// The text and tables of a copy, as pasting it into a memo gives them.
 fn pieces(copy: &Copied) -> Vec<Piece> {
     let text = copy.text.clone().unwrap_or_default().replace("\r\n", "\n");
+    // One that is full may have had more: rather its text than a part of it.
+    let full = |p: &Piece| match p {
+        Piece::Table(t) => t.cells.len() >= MAX_ROWS || t.cells[0].len() >= MAX_COLS,
+        Piece::Text(_) => false,
+    };
+    let more = || {
+        let rows = table_edit::parse_tsv(text.trim_end_matches('\n'));
+        rows.len() > MAX_ROWS || rows.iter().any(|r| r.len() > MAX_COLS)
+    };
+    match with_tables(copy, &text) {
+        Some(pieces) if !(pieces.iter().any(full) && more()) => pieces,
+        _ => vec![Piece::Text(text)],
+    }
+}
+
+fn with_tables(copy: &Copied, text: &str) -> Option<Vec<Piece>> {
     if copy.kind == "table" {
         let html = copy.html.as_deref();
         if let Some(pieces) = html.and_then(table_edit::pieces_from_html) {
-            return pieces;
+            return Some(pieces);
         }
         let more = |t: &Table| t.cells.len() * t.cells[0].len() > 1;
         let table = html.and_then(Table::from_html).filter(more);
-        let table = table.or_else(|| text.contains('\t').then(|| Table::from_tsv(&text)));
+        let table = table.or_else(|| text.contains('\t').then(|| Table::from_tsv(text)));
         if let Some(table) = table {
-            return vec![Piece::Table(table)];
+            return Some(vec![Piece::Table(table)]);
         }
     }
-    vec![Piece::Text(text)]
+    None
 }
 
 /// Puts a copy into an empty document. Returns the room it would like.
@@ -202,6 +218,45 @@ mod tests {
         let size = around(ROOM, Vec2::new(1092., 566.));
         assert_eq!(size, Vec2::new(ROOM.x + AROUND.x, 538.));
         assert_eq!(around(ROOM, Vec2::INFINITY), ROOM + AROUND);
+    }
+
+    /// A table of a memo has 100 rows and 20 columns at most.
+    #[test]
+    fn nothing_of_a_large_sheet_is_left_out() {
+        let sheet = |rows: usize, cols: usize| {
+            let cell = |r: usize, c: usize| format!("r{r}c{c}");
+            let row = |r| (0..cols).map(|c| cell(r, c)).collect::<Vec<_>>();
+            let text: String = (0..rows).map(|r| row(r).join("\t") + "\r\n").collect();
+            let html: String = (0..rows)
+                .map(|r| format!("<tr><td>{}</td></tr>", row(r).join("</td><td>")))
+                .collect();
+            (text, format!("<table>{html}</table>"))
+        };
+        for (rows, cols, table) in [
+            (100, 20, true),
+            (101, 3, false),
+            (3, 21, false),
+            (150, 1, false),
+        ] {
+            for with_html in [true, false] {
+                let (text, html) = sheet(rows, cols);
+                let mut copy = copied("table", "", &text);
+                copy.html = with_html.then_some(html);
+                let mut a = app();
+                let i = a.sticker_from_copy(copy);
+                let tab = &a.data.notes[i].document.tabs[0];
+                let last = format!("r{}c{}", rows - 1, cols - 1);
+                assert_eq!(tab.blocks.len(), usize::from(table), "{rows} x {cols}");
+                if table {
+                    let Block::Table(t) = &tab.blocks[0] else {
+                        panic!("a table");
+                    };
+                    assert_eq!(t.cells[rows - 1][cols - 1].text, last);
+                } else {
+                    assert!(tab.body.contains(&last), "{rows} x {cols}");
+                }
+            }
+        }
     }
 
     /// Pictures of stickers made from a text, a table and a picture.
