@@ -5,6 +5,11 @@ use std::sync::{Mutex, OnceLock};
 
 static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
 static HOTKEYS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// What other threads leave for the frame loop (shortcuts, notifications) is
+/// there for all tests: one that leaves something writes this, one that runs
+/// the frame loop reads it.
+#[cfg(test)]
+pub static ALONE: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
 pub fn set(ctx: &eframe::egui::Context) {
     let _ = CTX.set(ctx.clone());
@@ -45,6 +50,7 @@ mod tests {
 
     #[test]
     fn pressed_shortcuts_are_handed_over_once() {
+        let _alone = ALONE.write().unwrap_or_else(|e| e.into_inner());
         HOTKEYS.lock().unwrap().extend([3, 7]);
         assert_eq!(take_hotkeys(), vec![3, 7]);
         assert!(take_hotkeys().is_empty());

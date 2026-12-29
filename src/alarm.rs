@@ -68,7 +68,10 @@ pub struct Alarms {
     pub toasted: Vec<usize>,
     /// Reminders of "내 기념일" that are showing.
     days: Vec<DayAlarm>,
+    /// When they were looked at last: by the clock of the frames, and by
+    /// that of the user.
     checked: f64,
+    looked: Option<NaiveDateTime>,
 }
 
 struct DayAlarm {
@@ -183,6 +186,11 @@ impl App {
         if self.desktop.mute && self.alarms.due.is_empty() {
             return None;
         }
+        // They are looked at once a second: what came due since is still to
+        // be seen, when that second is over.
+        let ago = |t: NaiveDateTime| (now - t).num_milliseconds() as f64 / 1000.;
+        let looked = self.alarms.looked.filter(|t| (0.0..1.).contains(&ago(*t)));
+        let since = looked.unwrap_or(now);
         self.data
             .notes
             .iter()
@@ -194,18 +202,19 @@ impl App {
                 // One that is showing: when it comes again.
                 let again = n
                     .reminder
-                    .and_then(|at| next_repeat(at, n.alarm_repeat, n.alarm_day, now));
+                    .and_then(|at| next_repeat(at, n.alarm_repeat, n.alarm_day, since));
                 n.reminder
                     .into_iter()
                     .chain(again)
                     .chain(early.map(|at| at - chrono::Duration::minutes(i64::from(n.alarm_lead))))
                     .chain(n.alarm_more.iter().copied())
             })
-            .chain(self.extra.my_days.iter().filter_map(|d| d.next(now)))
-            .map(|t| (t - now).num_milliseconds() as f64 / 1000. + 0.05)
+            .chain(self.extra.my_days.iter().filter_map(|d| d.next(since)))
+            .map(|t| (t - since).num_milliseconds() as f64 / 1000. + 0.05)
             .filter(|s| *s > 0.)
             .reduce(f64::min)
             .filter(|_| !self.desktop.mute)
+            .map(|s| looked.map_or(s, |t| s.max(1.05) - ago(t)))
     }
     /// "11월 18일 09:00" for the alarm showing for `i`, and what it is.
     fn alarm_text(&self, i: usize, kind: Kind) -> String {
@@ -396,6 +405,7 @@ impl App {
             // A repeating alarm that nobody answered rings again when it is
             // due again.
             let now = Local::now().naive_local();
+            self.alarms.looked = Some(now);
             for i in 0..self.data.notes.len() {
                 let n = &self.data.notes[i];
                 let last = last_repeat(n, now).filter(|_| n.alarm_repeat > 0 && !n.deleted);
@@ -865,6 +875,38 @@ mod tests {
             None,
             "muted: nothing to wait for"
         );
+    }
+    /// Alarms are looked at once a second: one that comes due before that
+    /// second is over is seen right after it, not half a minute later.
+    #[test]
+    fn an_alarm_is_not_late_because_something_was_drawn_just_before() {
+        let mut a = App::sample(Local::now().date_naive());
+        for n in a.data.notes.iter_mut() {
+            n.reminder = None;
+        }
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            a.alarms.checked = -9.;
+            a.alarms_frame(ctx, vec![]);
+        });
+        let looked = Local::now().naive_local();
+        let after = |ms| looked + chrono::Duration::milliseconds(ms);
+        a.data.notes[0].reminder = Some(after(10));
+        // The frame that was asked for its time came too soon to look.
+        let wait = a.next_alarm_in(after(110));
+        assert!(wait.is_some_and(|s| s > 0. && s < 1.), "{wait:?}");
+        // The same for one of 내 기념일.
+        a.data.notes[0].reminder = None;
+        let day = crate::anniversary::MyDay {
+            id: 100,
+            again: Some((after(10), looked.date())),
+            ..Default::default()
+        };
+        a.extra.my_days = vec![day];
+        let wait = a.next_alarm_in(after(110));
+        assert!(wait.is_some_and(|s| s > 0. && s < 1.), "{wait:?}");
+        // Much later they were surely looked at.
+        assert_eq!(a.next_alarm_in(after(5000)), None);
     }
     #[test]
     fn the_program_sleeps_until_a_memo_has_to_lock_again() {

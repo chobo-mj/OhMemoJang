@@ -17,7 +17,7 @@ pub use settings::Settings;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::mpsc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Sides of monitors on which no memo is hidden, by monitor and side.
@@ -26,6 +26,8 @@ pub(crate) type SidesOff = BTreeSet<(String, Side)>;
 const CORNER: f32 = 60.;
 const LEAVE: f64 = 0.48;
 const REVEAL: f64 = 0.095;
+/// How often the monitors are looked at, in seconds.
+const SCREENS: f64 = 2.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) enum Side {
@@ -84,10 +86,18 @@ pub struct Dock {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     home: Option<(String, Side, usize)>,
     /// Where the user dragged it to: it opens there, not beside its tab.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::storage::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     at: Option<[i32; 2]>,
     /// Hidden because it is folded, not because it was put here.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(
+        default,
+        deserialize_with = "crate::storage::lenient",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
     folded: bool,
 }
 
@@ -562,6 +572,8 @@ pub(crate) struct Runtime {
     reveal: Reveal,
     since: f64,
     touched: f64,
+    /// The pointer lay still on the strip or on the memo it shows.
+    still: bool,
     drag: Option<TabDrag>,
     scroll: usize,
     blocked_at: Option<Pos2>,
@@ -614,7 +626,7 @@ impl Runtime {
             self.last_off.clone_from(off);
             self.checked = None;
         }
-        if self.checked.is_none_or(|t| now - t >= 2.) {
+        if self.checked.is_none_or(|t| now - t >= SCREENS) {
             self.checked = Some(now);
             let screens = usable_screens(off);
             if !screens.is_empty() && self.screens != screens {
@@ -627,6 +639,8 @@ impl Runtime {
     fn watch(&mut self, ctx: &egui::Context, reach: u8) {
         // Only a small cursor sampler is active while the strip sleeps.
         // It never reads note content or mutates a window from its thread.
+        // It looks at the monitors as well: the program itself draws nothing
+        // while nothing happens.
         if self.watcher.is_none() {
             let screens = self.screens.clone();
             let (tx, rx) = mpsc::channel();
@@ -636,6 +650,7 @@ impl Runtime {
                     let mut previous = None;
                     let mut was_inside = false;
                     let mut front = native::front();
+                    let mut looked = Instant::now();
                     while let Err(mpsc::RecvTimeoutError::Timeout) =
                         rx.recv_timeout(Duration::from_millis(32))
                     {
@@ -658,6 +673,14 @@ impl Runtime {
                             }
                             was_inside = inside;
                         }
+                        // Until the program has taken them over, which starts
+                        // another thread in place of this one.
+                        if looked.elapsed().as_secs_f64() >= SCREENS {
+                            looked = Instant::now();
+                            if !same_screens(&native::screens(), &screens) {
+                                crate::wake::now();
+                            }
+                        }
                     }
                 })
                 .is_ok()
@@ -665,12 +688,20 @@ impl Runtime {
                 self.watcher = Some(tx);
             }
         }
-        ctx.request_repaint_after(if self.watcher.is_some() {
-            Duration::from_secs(2)
-        } else {
-            Duration::from_millis(50)
-        });
+        if self.watcher.is_none() {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
     }
+}
+
+/// Windows tells of the same monitors, or of none at all for a moment;
+/// whatever is switched off on them.
+fn same_screens(now: &[Screen], known: &[Screen]) -> bool {
+    let same = |(now, known): (&Screen, &Screen)| {
+        let off = known.off;
+        Screen { off, ..now.clone() } == *known
+    };
+    now.is_empty() || (now.len() == known.len() && now.iter().zip(known).all(same))
 }
 
 /// The monitors, with the sides told apart on which memos are hidden.
@@ -999,6 +1030,11 @@ impl App {
             pos: p, down, hit, ..
         } = sample;
         let modal = self.edge_modal();
+        if std::mem::take(&mut state.still) {
+            // It was there until now, although nobody looked.
+            state.touched = now;
+            state.reveal.touched = now;
+        }
         let body = state
             .reveal
             .current
@@ -1195,11 +1231,8 @@ impl App {
                 }
             }
         }
-        if layout.keeps_open(s.work, p, cfg.wake_px)
-            || over_body
-            || state.drag.is_some()
-            || state.reveal.current.is_some()
-        {
+        let on_band = layout.keeps_open(s.work, p, cfg.wake_px);
+        if on_band || over_body || state.drag.is_some() || state.reveal.current.is_some() {
             state.touched = now;
         }
         if now - state.touched >= LEAVE {
@@ -1207,16 +1240,23 @@ impl App {
             return;
         }
         self.paint_strip(root, state, &layout, shown, max_scroll, p, now);
-        root.request_repaint_after(Duration::from_millis(
-            if state.drag.is_some()
-                || now - state.since < 0.2
-                || state.reveal.pending.map(|a| a.0) != state.reveal.current
-            {
-                16
-            } else {
-                65
-            },
-        ));
+        // Somebody reads the memo, or left the pointer there: whatever comes
+        // next comes with an event. A look now and then, should one be lost.
+        state.still = !moved
+            && !down
+            && state.drag.is_none()
+            && now - state.since >= 0.2
+            && (over_body || (on_band && state.reveal.current == hover));
+        root.request_repaint_after(Duration::from_millis(if state.still {
+            1000
+        } else if state.drag.is_some()
+            || now - state.since < 0.2
+            || state.reveal.pending.map(|a| a.0) != state.reveal.current
+        {
+            16
+        } else {
+            65
+        }));
     }
 
     #[allow(clippy::too_many_arguments)]

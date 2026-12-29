@@ -10,8 +10,19 @@ const PATIENCE: std::time::Duration = std::time::Duration::from_millis(500);
 
 pub struct Clipboard(arboard::Clipboard);
 
+#[cfg(test)]
+thread_local! {
+    /// A test uses the whole program: the clipboard of whoever runs it is
+    /// neither read nor written.
+    pub static SHUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl Clipboard {
     pub fn new() -> Result<Self, arboard::Error> {
+        #[cfg(test)]
+        if SHUT.get() {
+            return Err(arboard::Error::ClipboardNotSupported);
+        }
         arboard::Clipboard::new().map(Self)
     }
 
