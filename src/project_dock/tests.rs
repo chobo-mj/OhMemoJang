@@ -525,7 +525,7 @@ fn a_new_memo_goes_into_the_project_and_away_again_if_left_blank() {
     let id = a.data.notes.len() - 1;
     assert_eq!((id, a.project_dock.selected), (before, Some(before)));
     assert_eq!(a.data.notes[id].project, Some(1));
-    assert_eq!(a.project_dock.write, Some(Field::Title));
+    assert!(a.project_dock.write_title);
     assert!(a.studio.windows.is_empty(), "no window opens");
     a.project_dock.prefs.open = true;
     a.drop_blank_drafts();

@@ -600,7 +600,7 @@ impl App {
         let day = self.completion_day(id, None);
         let mut done = self.data.notes[id].done_on(day);
         let locked = self.data.notes[id].locked;
-        let write = self.project_dock.write.take();
+        let write = std::mem::take(&mut self.project_dock.write_title);
         let mut act = None;
         let mut titled = false;
         ui.horizontal(|ui| {
@@ -622,22 +622,21 @@ impl App {
                 one_line(ui, rect, RichText::new(&n.title).size(16.).color(INK));
             } else {
                 let font = FontId::new(16., crate::desktop::family(ui, &n.document.font_name));
+                let field = ui.make_persistent_id("title");
+                composer::leave_title(ui, field, &mut n.document);
                 let title = ui.add(
                     TextEdit::singleline(&mut n.title)
+                        .id(field)
+                        .lock_focus(true)
                         .font(font)
                         .frame(false)
                         .desired_width(width)
                         .hint_text("제목"),
                 );
-                if write == Some(Field::Title) {
+                if write {
                     title.request_focus();
                 }
                 titled = title.changed();
-                if title.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    // With the next frame: the text would get this Enter too.
-                    self.project_dock.write = Some(Field::Body);
-                    ui.ctx().request_repaint();
-                }
             }
             if icons::icon_button_sized(ui, Icon::Sticky, "스티커로 꺼내기", 26.).clicked() {
                 act = Some(1);
@@ -664,9 +663,6 @@ impl App {
             look::divider(ui);
             ui.add_space(2.);
             let n = &mut self.data.notes[id];
-            if write == Some(Field::Body) {
-                n.document.requested_selection = Some(0..0);
-            }
             // In a low window the text needs the place of the tools.
             n.document.toolbar_visible = ui.available_height() >= 170.;
             let corner = 60.;

@@ -83,13 +83,6 @@ pub struct Window {
     fit_place: bool,
     /// The native window, once drawn.
     hwnd: Option<isize>,
-    /// Set when Enter is pressed in the sticker title; applied at the start
-    /// of the *next* frame, never the one Enter was pressed on. The title's
-    /// return_key handling does not remove that Enter (or a pending IME
-    /// commit) from this frame's input, so requesting focus on the body in
-    /// the same frame let its own TextEdit see the same event again and
-    /// insert a stray newline (or duplicate the just-composed character).
-    move_caret_to_body: bool,
     /// A new memo in the editor window: its title takes the keyboard.
     pub write_title: bool,
     /// When the window was last built in full, and `lists::CHANGES` then.
@@ -201,7 +194,6 @@ impl Window {
             last_pos: None,
             fit_place: false,
             hwnd: None,
-            move_caret_to_body: false,
             write_title: false,
             drawn_at: f64::NEG_INFINITY,
             drawn_changes: 0,
@@ -1651,10 +1643,6 @@ impl App {
                 self.drag_input(ctx);
                 self.studio.raw_date_drop =
                     (serial != self.schedule_drop_serial).then_some((i, ctx.input(|v| v.time)));
-                if w.move_caret_to_body {
-                    w.move_caret_to_body = false;
-                    self.data.notes[i].document.requested_selection = Some(0..0);
-                }
                 let maximized = ctx.input(|v| v.viewport().maximized.unwrap_or(false));
                 if changed {
                     w.native.cancel();
@@ -1936,8 +1924,13 @@ impl App {
                                         ui.label(RichText::new("★").color(STAR).size(17.))
                                             .on_hover_text("중요 메모");
                                     }
+                                    let n = &mut self.data.notes[i];
+                                    let field = ui.make_persistent_id("title");
+                                    crate::composer::leave_title(ui, field, &mut n.document);
                                     let title = ui.add(
-                                        egui::TextEdit::singleline(&mut self.data.notes[i].title)
+                                        egui::TextEdit::singleline(&mut n.title)
+                                            .id(field)
+                                            .lock_focus(true)
                                             .font(font)
                                             .frame(false)
                                             .desired_width(f32::INFINITY)
@@ -1949,17 +1942,10 @@ impl App {
                                     if title.secondary_clicked() {
                                         open_menu(ctx, &mut w);
                                     }
-                                    if title.lost_focus()
-                                        && ui.input(|v| v.key_pressed(egui::Key::Enter))
-                                    {
-                                        // Deferred to next frame; see
-                                        // `move_caret_to_body`'s doc comment.
-                                        w.move_caret_to_body = true;
-                                    }
                                 });
                             } else {
                                 let write = std::mem::take(&mut w.write_title);
-                                w.move_caret_to_body |= self.note_editor(ui, write);
+                                self.note_editor(ui, write);
                             }
                         });
                     self.memo_find(ctx, i, &mut w, paper);
@@ -2311,7 +2297,6 @@ impl App {
             || w.center
             || w.place.is_some()
             || w.edge_busy
-            || w.move_caret_to_body
             || w.swatch_drag.is_some()
             || w.calendar_bar
             || w.applied != Some(key)

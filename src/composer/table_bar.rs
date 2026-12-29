@@ -949,6 +949,49 @@ pub(super) mod tests {
         assert_eq!((d.head(), d.doc.undo_steps()), (Some(((1, 0), false)), 1));
     }
 
+    /// Whoever types fast goes on in the next cell at once: was the input
+    /// method off for a frame on the way there, the first letter came as a
+    /// Latin one.
+    #[test]
+    fn the_input_method_stays_on_from_cell_to_cell() {
+        use egui::{Event::Ime, ImeEvent::*};
+        for (key, to) in [(Key::Enter, (1, 0)), (Key::Tab, (0, 1))] {
+            for together in [true, false] {
+                let mut d = desk(2, 2, "");
+                let mut frame = |events: Vec<egui::Event>| {
+                    d.frame(events);
+                    assert!(d.ime_wanted(), "{key:?} {together} {:?}", d.head());
+                    d.head()
+                };
+                frame(vec![Ime(Enabled), Ime(Preedit("ㄱ".into()))]);
+                frame(vec![Ime(Preedit("가".into()))]);
+                let press = egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                };
+                let end = vec![Ime(Disabled), Ime(Commit("가".into())), Ime(Disabled)];
+                if together {
+                    frame([end, vec![press]].concat());
+                } else {
+                    frame(end);
+                    frame(vec![press]);
+                }
+                for _ in 0..3 {
+                    frame(vec![]);
+                }
+                assert_eq!(frame(vec![]), Some((to, false)));
+                frame(vec![Ime(Enabled), Ime(Preedit("ㄴ".into()))]);
+                frame(vec![Ime(Preedit("나".into()))]);
+                frame(vec![Ime(Disabled), Ime(Commit("나".into())), Ime(Disabled)]);
+                let all = texts(&d);
+                assert_eq!((all[0][0], all[to.0][to.1]), ("가", "나"));
+            }
+        }
+    }
+
     #[test]
     fn a_new_tab_leaves_what_was_written_in_a_cell_as_a_step() {
         let mut d = desk(2, 2, "");

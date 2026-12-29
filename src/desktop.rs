@@ -358,11 +358,14 @@ impl App {
                     if n.starred {
                         ui.label(RichText::new("★").color(crate::studio::STAR).size(20.));
                     }
+                    // Its own field: another memo shown in its place does
+                    // not take over the keyboard.
+                    let field = ui.make_persistent_id(("inline_title", i));
+                    crate::composer::leave_title(ui, field, &mut n.document);
                     let title = ui.add(
                         egui::TextEdit::multiline(&mut n.title)
-                            // Its own field: another memo shown in its place
-                            // does not take over the keyboard.
-                            .id_salt(("inline_title", i))
+                            .id(field)
+                            .lock_focus(true)
                             .font(egui::FontId::proportional(22.))
                             .desired_rows(1)
                             .desired_width((ui.available_width() - 34.).max(60.))

@@ -787,6 +787,8 @@ pub struct Document {
     /// The window the memo was used in last. It can be open in two (the list
     /// and its sticker): what is selected in it belongs to one of them.
     used_in: Option<egui::ViewportId>,
+    /// See [`leave_title`].
+    from_title: Option<FromTitle>,
     undo: UndoStack,
     undo_cursor: Option<usize>,
     /// The text takes the keyboard (back) in the next frame.
@@ -831,6 +833,7 @@ impl Default for Document {
             ime_opens: false,
             ime_begun: false,
             used_in: None,
+            from_title: None,
             undo: UndoStack::default(),
             undo_cursor: None,
             undo_focus: false,
@@ -1814,13 +1817,25 @@ fn content_impl(
     }
     let now = ui.input(|i| i.time);
     take_held_keys(ui, id);
+    let window = ui.ctx().viewport_id();
+    let mut from_title = false;
+    if let Some(way) = doc.from_title.take_if(|way| way.window == window) {
+        let ago = ui.ctx().cumulative_pass_nr().saturating_sub(way.pass);
+        from_title = ago == 0;
+        if from_title {
+            doc.from_title = Some(way);
+        } else if ago <= 5 {
+            ui.input_mut(|i| i.events.splice(..0, way.keys).for_each(drop));
+            doc.requested_tab.get_or_insert(doc.active);
+            doc.requested_selection.get_or_insert(0..0);
+        }
+    }
     let requested = doc.requested_selection.take();
     let requested_tab = doc.requested_tab.take();
     let requested_focus = requested.is_some();
     // Another window may show this memo as well. Only the one being used
     // says what is selected: the other one ended what was written in a cell,
     // and took the selected text from the tools.
-    let window = ui.ctx().viewport_id();
     let used = requested_focus
         || ui.input(|i| {
             !i.raw.dropped_files.is_empty() || i.events.iter().any(crate::storage::may_change)
@@ -2322,6 +2337,10 @@ fn content_impl(
     if left_open {
         ui.output_mut(|o| o.ime = None);
         ui.ctx().request_repaint();
+    }
+    if from_title {
+        // The title was drawn before: what comes next is for the text.
+        ui.memory_mut(|m| m.request_focus(text_id));
     }
     // The letters that keep the places of pictures and tables are something
     // else in other programs.
@@ -5350,6 +5369,65 @@ const CELL_KEYS: egui::EventFilter = egui::EventFilter {
     vertical_arrows: true,
     escape: true,
 };
+/// The keyboard is on its way from the title of a memo into its text.
+#[derive(Clone)]
+struct FromTitle {
+    window: egui::ViewportId,
+    /// The pass in which the key was pressed.
+    pass: u64,
+    /// What was typed behind it in the same frame.
+    keys: Vec<egui::Event>,
+}
+/// Enter and Tab lead from the title of a memo into its text. To be called
+/// before the title, the field `title`, is drawn.
+///
+/// The text takes the keyboard with the next frame: in this one it would get
+/// what the title still takes, the end of a syllable, once more. Until then
+/// the title keeps it, and with it the input method on: somebody who types on
+/// at once found Latin letters in the text, or nothing of it.
+pub(crate) fn leave_title(ui: &egui::Ui, title: Id, doc: &mut Document) {
+    use egui::Event;
+    if !ui.memory(|m| m.has_focus(title)) {
+        return;
+    }
+    let leads = |e: &Event| match e {
+        Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } => matches!(key, Key::Enter | Key::Tab) && modifiers.is_none(),
+        _ => false,
+    };
+    let typed = |e: &Event| match e {
+        Event::Key { pressed, .. } => *pressed,
+        Event::Text(_) | Event::Ime(_) | Event::Paste(_) | Event::Copy | Event::Cut => true,
+        _ => false,
+    };
+    let keys = ui.input_mut(|i| {
+        let at = i.events.iter().position(leads)?;
+        let behind = i.events.split_off(at).into_iter().skip(1);
+        let (keys, others): (Vec<_>, Vec<_>) = behind.partition(typed);
+        i.events.extend(others);
+        Some(keys)
+    });
+    if let Some(keys) = keys {
+        doc.from_title = Some(FromTitle {
+            window: ui.ctx().viewport_id(),
+            pass: ui.ctx().cumulative_pass_nr(),
+            keys,
+        });
+        ui.ctx().request_repaint();
+    }
+}
+/// The input method stays on for what is typed next, near `rect`.
+fn keep_ime(ctx: &egui::Context, rect: Rect) {
+    let cursor_rect = Rect::from_min_size(rect.min, Vec2::new(1., rect.height()));
+    let ime = egui::output::IMEOutput { rect, cursor_rect };
+    ctx.output_mut(|o| {
+        o.ime.get_or_insert(ime);
+    });
+}
 /// The keyboard goes to the selected cells, or to the field of one.
 fn give_keys(ctx: &egui::Context, id: Id) {
     ctx.memory_mut(|m| m.request_focus_with(id, CELL_KEYS));
@@ -5900,20 +5978,8 @@ fn table_widget(
             let selecting = grid_focus && sel.as_ref().is_some_and(|s| !s.editing);
             let opened = selecting && cx.opens;
             let from = sel.as_ref().map(|s| s.head);
-            if let Some(s) = sel.as_mut().filter(|_| selecting) {
-                // Windows has the IME on only for what takes text: without
-                // this the first letter of a Korean word came as a Latin one.
-                let rect = head_box(t, s);
-                let caret = Rect::from_min_size(rect.min, Vec2::new(1., rect.height()));
-                ctx.output_mut(|o| {
-                    o.ime = Some(egui::output::IMEOutput {
-                        rect,
-                        cursor_rect: caret,
-                    })
-                });
-                if opened {
-                    tbl_begin_edit(t, s, true, &ctx, edit_id(s.head.0, s.head.1));
-                }
+            if let Some(s) = sel.as_mut().filter(|_| opened) {
+                tbl_begin_edit(t, s, true, &ctx, edit_id(s.head.0, s.head.1));
             }
             let keys_on = selecting && !opened && !cx.ime;
             if keys_on {
@@ -6202,6 +6268,15 @@ fn table_widget(
                 let cell = head_box(t, s);
                 ui.scroll_to_rect(cell, None);
                 *cx.show = Some(cell);
+            }
+            // Windows has the IME on only for what takes text, and that is a
+            // selected cell too. Also in the frame that goes from one cell to
+            // another: else the next letter of a Korean word is a Latin one.
+            if let Some(s) = &sel {
+                let ids = [gid, edit_id(s.head.0, s.head.1)];
+                if ids.iter().any(|id| ui.memory(|m| m.has_focus(*id))) {
+                    keep_ime(&ctx, head_box(t, s));
+                }
             }
             // ---- context menu
             crate::float::context_menu(&resp, 230., |ui| {
@@ -9296,6 +9371,61 @@ mod inline_table_tests {
             vec![b(true)],
             vec![b(false)],
         ]
+    }
+    /// Whoever types on at once behind the title finds all of it in the text,
+    /// however the keys are spread over the frames: Latin letters stood there
+    /// before, or nothing.
+    #[test]
+    fn enter_and_tab_lead_from_the_title_into_the_text() {
+        let plain = |k| key(k, Modifiers::NONE);
+        for lead in [Key::Enter, Key::Tab] {
+            let all = [
+                composed(&["제", "목"]),
+                vec![plain(lead)],
+                composed(&["첫"]),
+                vec![egui::Event::Text(" ".into())],
+                composed(&["줄"]),
+                vec![plain(Key::Enter)],
+                composed(&["둘"]),
+            ]
+            .concat();
+            // All in one frame, a few at a time, or one by one.
+            for part in [all.len(), 7, 4, 3, 2, 1] {
+                let ctx = egui::Context::default();
+                let mut doc = Document::default();
+                let (mut title, mut body) = (String::new(), "있던 글".to_owned());
+                let (mut time, mut n) = (0., 0);
+                let mut frame = |events: Vec<egui::Event>, start: bool| {
+                    (time, n) = (time + 0.02, n + 1);
+                    let input = egui::RawInput {
+                        events,
+                        time: Some(time),
+                        ..Default::default()
+                    };
+                    let out = ctx.run(input, |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let field = ui.make_persistent_id("title");
+                            leave_title(ui, field, &mut doc);
+                            let line = egui::TextEdit::singleline(&mut title);
+                            let line = ui.add(line.id(field).lock_focus(true));
+                            if start {
+                                line.request_focus();
+                            }
+                            show(ui, &mut body, &mut doc, "titled");
+                        });
+                    });
+                    let ime = out.platform_output.ime.is_some();
+                    assert!(ime || start, "{lead:?} by {part}, frame {n}");
+                };
+                frame(vec![], true);
+                frame(vec![], false);
+                all.chunks(part)
+                    .for_each(|some| frame(some.to_vec(), false));
+                (0..6).for_each(|_| frame(vec![], false));
+                assert_eq!(title, "제목", "{lead:?} by {part}");
+                assert_eq!(body, "첫 줄\n둘있던 글", "{lead:?} by {part}");
+            }
+        }
     }
     /// The list shows a memo that also stands on the desktop.
     #[test]

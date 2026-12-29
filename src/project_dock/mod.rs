@@ -63,8 +63,8 @@ pub(crate) struct Dock {
     selected: Option<usize>,
     /// The list moves to that memo.
     reveal: bool,
-    /// The keyboard goes to the title, or to the text, of that memo.
-    write: Option<Field>,
+    /// The keyboard goes to the title of that memo.
+    write_title: bool,
     /// The row clicked last, and when: a second click soon after is still
     /// meant for it, although the memo that opened now lies there.
     clicked: Option<(usize, f64)>,
@@ -76,12 +76,6 @@ pub(crate) struct Dock {
     standing: Option<isize>,
     /// When it was last built, and after which input.
     drawn: Option<(f64, u64)>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Field {
-    Title,
-    Body,
 }
 
 impl Dock {
@@ -248,7 +242,7 @@ impl App {
         self.project_dock.prefs.expanded.insert(branch);
         if self.project_dock.prefs.inline_edit {
             self.select_dock_note(id);
-            self.project_dock.write = Some(Field::Title);
+            self.project_dock.write_title = true;
         } else {
             self.open_sticker(id, None);
         }
