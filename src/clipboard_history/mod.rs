@@ -1437,3 +1437,34 @@ mod live {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+#[cfg(test)]
+impl ClipboardHistory {
+    /// A page with these items (id, kind, summary, details, comment), for
+    /// pictures: nothing is collected behind it.
+    pub(crate) fn showing(items: &[(i64, &str, &str, &str, &str)]) -> Self {
+        let now = chrono::Local::now().timestamp_millis();
+        let item = |&(id, kind, summary, meta, comment): &(i64, &str, &str, &str, &str)| ItemMeta {
+            id,
+            captured_ms: now - id * 7 * 60_000,
+            kind: kind.into(),
+            summary: summary.into(),
+            meta: meta.into(),
+            bytes: 900 * id,
+            reduced: false,
+            has_thumb: false,
+            comment: comment.into(),
+            pinned: !comment.is_empty(),
+        };
+        let shared = Shared::new();
+        shared.collecting.store(true, Relaxed);
+        let mut all = Self::default();
+        all.items = items.iter().map(item).collect();
+        all.live = Some(Live {
+            shared: Arc::new(shared),
+            tx: channel().0,
+            rx: channel().1,
+        });
+        all
+    }
+}

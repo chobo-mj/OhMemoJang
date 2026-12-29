@@ -186,8 +186,30 @@ fn guide_pictures() {
     let minutes = (a.data.notes.iter()).position(|n| n.title == "11월 회의록");
     a.extra.wiki_panes = [rules, minutes];
     shoot(&mut a, &mut cam, "wiki");
+    a.page = 7;
+    a.clipboard = clipboard_history::ClipboardHistory::showing(&[
+        (
+            1,
+            "text",
+            "서울시 강남구 테헤란로 123, 7층",
+            "21자",
+            "본사 주소",
+        ),
+        (2, "image", "이미지 640×360", "640×360", ""),
+        (3, "table", "품목 | 수량 | 단가", "3×3", ""),
+        (4, "link", "https://example.com/report/2026", "", ""),
+        (5, "text", "다음 주 일정 확인하고 자료 보내기", "18자", ""),
+        (6, "text", "회의실 예약: 3층 대회의실, 오후 2시", "20자", ""),
+    ]);
+    // The pointer on a row shows its buttons.
+    let on_row = vec![egui::Event::PointerMoved(egui::pos2(700., 262.))];
+    cam.frame(on_row, |ctx| {
+        a.theme(ctx);
+        a.main_ui(ctx);
+    });
+    shoot(&mut a, &mut cam, "clipboard");
     a.settings = true;
-    a.settings_from = 1;
+    a.settings_from = 7;
     shoot(&mut a, &mut cam, "settings");
 }
 
