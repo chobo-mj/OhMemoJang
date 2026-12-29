@@ -226,7 +226,7 @@ pub fn loaded(saved: &[MyDay]) -> Vec<MyDay> {
     all
 }
 
-fn free_id(all: &[MyDay]) -> u32 {
+pub fn free_id(all: &[MyDay]) -> u32 {
     let last = all.iter().map(|d| d.id).max().unwrap_or(0);
     last.max(FIRST_OWN - 1) + 1
 }
