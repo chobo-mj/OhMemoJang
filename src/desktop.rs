@@ -895,16 +895,8 @@ impl App {
                 true,
                 &mut open,
                 |ui| {
-                    ui.horizontal(|ui| {
-                        crate::icons::paint_icon(
-                            ui.painter(),
-                            egui::Rect::from_min_size(ui.cursor().min, Vec2::splat(20.)),
-                            crate::icons::Icon::Lock,
-                            crate::ui::accent(ui),
-                        );
-                        ui.add_space(26.);
-                        ui.label(RichText::new(&self.data.notes[i].title).strong().size(15.));
-                    });
+                    let title = &self.data.notes[i].title;
+                    crate::ui::memo_head(ui, crate::icons::Icon::Lock, title);
                     if set {
                         crate::ui::hint(
                             ui,
@@ -1019,24 +1011,8 @@ impl App {
                 &mut open,
                 |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            crate::icons::paint_icon(
-                                ui.painter(),
-                                egui::Rect::from_min_size(ui.cursor().min, Vec2::splat(20.)),
-                                crate::icons::Icon::Alarm,
-                                crate::ui::accent(ui),
-                            );
-                            ui.add_space(26.);
-                            ui.label(
-                                RichText::new(if self.data.notes[i].title.is_empty() {
-                                    "새 메모"
-                                } else {
-                                    &self.data.notes[i].title
-                                })
-                                .strong()
-                                .size(15.),
-                            );
-                        });
+                        let title = &self.data.notes[i].title;
+                        crate::ui::memo_head(ui, crate::icons::Icon::Alarm, title);
                         ui.add_space(8.);
                         ui.horizontal_wrapped(|ui| {
                             let now = Local::now().naive_local();
@@ -1403,6 +1379,35 @@ pub fn color_choices(ui: &mut egui::Ui, color: &mut Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first line of a memo becomes its title, and that is often a whole
+    /// sentence: it made the dialogs about the memo wider than their windows,
+    /// with "적용" and the end of the week out of sight.
+    #[test]
+    fn a_long_title_leaves_everything_in_a_dialog_in_sight() {
+        let mut a = App::sample(Local::now().date_naive());
+        a.data.notes[0].title = "다음 주까지 정리해서 보내야 하는 자료와 담당자 목록 ".repeat(2);
+        let ctx = egui::Context::default();
+        for (button, open) in [
+            ("적용", App::open_schedule as fn(&mut App, usize)),
+            ("설정", App::open_reminder),
+            ("잠그기", App::ask_lock),
+        ] {
+            open(&mut a, 0);
+            let draw = |ctx: &egui::Context| a.desktop_dialogs(ctx);
+            let windows = crate::ui::tests::windows_with_texts(&ctx, draw);
+            let [(size, texts)] = &windows[..] else {
+                panic!("one dialog");
+            };
+            assert!(texts.iter().any(|t| t.0 == button), "{button}: {texts:?}");
+            for (text, at) in texts {
+                assert!(at.right() <= size.x, "{text:?} at {at:?} of {size:?}");
+            }
+            a.desktop.schedule = None;
+            a.desktop.reminder_target = None;
+            a.desktop.lock_target = None;
+        }
+    }
 
     fn purge_key(key: egui::Key) -> egui::Event {
         egui::Event::Key {

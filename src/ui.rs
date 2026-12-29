@@ -1445,6 +1445,23 @@ pub fn dialog_buttons(ui: &mut Ui, confirm: &str, cancel: &str) -> (bool, bool) 
     out
 }
 
+/// The head of a dialog about a memo. A title longer than the dialog is cut:
+/// it would make all of the dialog wider than its window.
+pub fn memo_head(ui: &mut Ui, icon: Icon, title: &str) {
+    ui.horizontal(|ui| {
+        let place = Rect::from_min_size(ui.cursor().min, Vec2::splat(20.));
+        crate::icons::paint_icon(ui.painter(), place, icon, accent(ui));
+        ui.add_space(26.);
+        let title = if title.is_empty() {
+            "새 메모"
+        } else {
+            title
+        };
+        let title = RichText::new(title).strong().size(15.);
+        ui.add(egui::Label::new(title).truncate());
+    });
+}
+
 /// Label + control on one aligned row.
 pub fn field(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
@@ -1793,6 +1810,39 @@ pub(crate) mod tests {
         });
         let _ = ctx.run(egui::RawInput::default(), run);
         DRAWN.with(|d| d.take())
+    }
+
+    thread_local! {
+        static SEEN: std::cell::RefCell<Vec<(Vec2, Vec<(String, Rect)>)>> =
+            const { std::cell::RefCell::new(vec![]) };
+    }
+    /// The windows `run` opens, each at the size it asks for: that size, and
+    /// where its texts are once it has settled.
+    pub(crate) fn windows_with_texts(
+        ctx: &egui::Context,
+        mut run: impl FnMut(&egui::Context),
+    ) -> Vec<(Vec2, Vec<(String, Rect)>)> {
+        ctx.set_embed_viewports(false);
+        egui::Context::set_immediate_viewport_renderer(|ctx, window| {
+            let id = window.ids.this;
+            let size = window.builder.inner_size.unwrap_or(Vec2::splat(400.));
+            let mut draw = window.viewport_ui_cb;
+            let mut input = egui::RawInput {
+                viewport_id: id,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            input.viewports.entry(id).or_default();
+            let out = ctx.run(input, |ctx| draw(ctx));
+            let mut texts = crate::date_line::tests::texts(&out);
+            texts.retain(|(_, ink)| ink.is_positive());
+            SEEN.with(|s| s.borrow_mut().push((size, texts)));
+        });
+        for _ in 0..3 {
+            SEEN.with(|s| s.take());
+            let _ = ctx.run(egui::RawInput::default(), &mut run);
+        }
+        SEEN.with(|s| s.take())
     }
 
     /// A new table is laid out twice in its first frame, and the second time
