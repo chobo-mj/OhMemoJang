@@ -15,7 +15,7 @@ struct Page {
 
 /// Raised whenever the guide text changes; guide memos written for an older
 /// version are replaced the next time the program starts.
-pub const GUIDE_VERSION: u32 = 23;
+pub const GUIDE_VERSION: u32 = 24;
 
 const PAGES: &[Page] = &[
     Page {
@@ -352,7 +352,7 @@ impl App {
 }
 
 /// [`print`]s of the pages that came with 2.7.1 and with 3.0.0.
-const OLD: [u64; 27] = [
+const OLD: [u64; 33] = [
     0x4cce0abe6db5b27d,
     0xe287bf862e3d1790,
     0x5f82441ea399cc09,
@@ -380,6 +380,13 @@ const OLD: [u64; 27] = [
     0x3410ec1dd15ecf74,
     0x6846df6fb3655754,
     0x32d660ce271290d1,
+    // Before 3.1.
+    0xdeecfa9f461599b7,
+    0x6b1a61b89a4f77f8,
+    0x2605b39c9bbd5378,
+    0xe50c66d21879aa11,
+    0x5b66f3736fe75b13,
+    0x3f7ac0de8c513cf0,
 ];
 
 #[cfg(test)]

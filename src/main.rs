@@ -233,6 +233,8 @@ fn program_fonts() -> egui::FontDefinitions {
             .get_mut(&egui::FontFamily::Proportional)
             .unwrap()
             .insert(0, "korean".into());
+        let monospace = fonts.families.entry(egui::FontFamily::Monospace);
+        monospace.or_default().push("korean".into());
     }
     for &(name, file, index) in composer::FONTS {
         if let Some(bytes) = font_file(file) {
@@ -243,6 +245,19 @@ fn program_fonts() -> egui::FontDefinitions {
                 egui::FontFamily::Name(name.into()),
                 vec![name.into(), "korean".into()],
             );
+        }
+    }
+    // Signs the others do not have (⋯ ✓ ▸ and whatever is pasted) would be
+    // drawn as an empty box.
+    if let Some(bytes) = font_file("seguisym.ttf") {
+        let data = egui::FontData::from_static(bytes);
+        fonts.font_data.insert("signs".into(), data.into());
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            fonts
+                .families
+                .entry(family)
+                .or_default()
+                .push("signs".into());
         }
     }
     let fallback = fonts.families[&egui::FontFamily::Proportional].clone();
@@ -1572,6 +1587,31 @@ mod workspace_layout_tests {
 #[cfg(test)]
 mod pane_width_tests {
     use super::*;
+
+    /// None of the signs the program writes is drawn as an empty box.
+    #[test]
+    fn every_sign_in_the_texts_has_a_shape() {
+        if !cfg!(windows) {
+            return;
+        }
+        let ctx = egui::Context::default();
+        ctx.set_fonts(program_fonts());
+        let _ = ctx.run(Default::default(), |_| {});
+        let names = [egui::FontFamily::Proportional, egui::FontFamily::Monospace];
+        let named = composer::FONTS
+            .iter()
+            .map(|f| egui::FontFamily::Name(f.0.into()));
+        for family in names.into_iter().chain(named) {
+            if !ctx.fonts(|f| f.families().contains(&family)) {
+                continue;
+            }
+            let font = egui::FontId::new(14., family);
+            for c in "·×–—‘’…›←↑→↓↻≡≤⋯⏰①⑬▶▸▾◀○●★☐☑⚠✓✕＋🎉👉👋💾🔓🔔🚩".chars()
+            {
+                assert!(ctx.fonts(|f| f.has_glyph(&font, c)), "{c} in {font:?}");
+            }
+        }
+    }
 
     #[test]
     fn workspace_widths_restore_after_a_fresh_context() {
