@@ -186,12 +186,15 @@ App
 
 - **바탕화면에 고정한 창(캘린더, 프로젝트 수첩):** 평범한 최상위 창이다. **탐색기 창(Progman, WorkerW)에는 아무것도 넣지 않는다.** 넣었던 창은 탐색기가 다시 그려지거나 멈출 때 바탕화면에 잔상을 남겼고, 24H2부터는 구조가 바뀌어 동작하지도 않았다. 지금은 `win_style::stand_on_desktop`이 창을 Progman 바로 위에 두고, 앞 창이 바뀔 때(이벤트 훅)와 Win+D 뒤에 그 자리를 지킨다. 대신 그 자리의 바탕화면 아이콘은 가려진다. 캘린더는 키보드를 받지 않고(`WS_EX_NOACTIVATE`), 수첩은 글을 써야 하므로 받는다(`stand_on_desktop(hwnd, keys)`). 받아도 앞으로 나오지 않도록 창에 `OhMemoJang.Level` 속성을 달고, winit 사본의 `WM_WINDOWPOSCHANGING`이 순서 바꾸기를 막는다. 지난번에 고정한 창은 시작할 때 첫 그림부터 그 자리에 있고 포커스를 가져가지 않는다.
 - **모니터 목록:** `EnumDisplayMonitors`로 얻는다.
+- **한글 입력:** Windows는 음절을 끝낸 키를 음절과 함께 넘기고, 바쁜 PC에서는 여러 키가 한 프레임에 몰려온다. 편집기는 키를 온 순서대로 한 프레임에 하나씩 받고 나머지는 다음 프레임으로 미룬다(`keys_in_order`). 입력기는 글을 받는 칸이 있을 때만 켜지므로, 제목에서 본문으로(`leave_title`), 칸에서 칸으로 넘어가는 프레임에도 켜 두어야 첫 글자가 영문이 되지 않는다.
+- **풍선 도움말:** 처음 뜨는 프레임에 큰 자리를 잡고 크기를 재므로, 마우스와 그 아래 단추 사이에 끼지 않게 했다(vendor/egui `Order::allow_interaction`).
 - **좌표 단위:** 창의 자리는 바탕화면 전체의 물리 픽셀, 창 안은 포인트다.
 
 ## 8. 테스트와 검증
 
 - **화면 그림(`picture.rs`):** 창을 띄우지 않고 프로그램의 화면을 실제 글꼴과 그리기로 `target/pictures`에 PNG로 남긴다. `cargo test main_screens -- --ignored`. 화면을 고친 테스트마다 이런 그림 테스트(`#[ignore]`)를 둔다.
-- **단위 테스트(`cargo test`, 800여 개):** 일정·반복·완료, 끌어놓기, 찾아 바꾸기, 저장·복원·잠금, 알람, 클립보드 저장소, 목록, 창 순서, 화면 배치를 다룬다. `cargo test --no-default-features`는 예전 목록 화면을 검사한다.
+- **단위 테스트(`cargo test`, 950여 개):** 일정·반복·완료, 끌어놓기, 찾아 바꾸기, 저장·복원·잠금, 알람, 클립보드 저장소, 목록, 창 순서, 화면 배치를 다룬다. `cargo test --no-default-features`는 예전 목록 화면을 검사한다.
+- **프로그램 전체 시험(`program_tests.rs`):** 창 없이 프로그램을 통째로 돌린다. 시계는 누군가 요청한 다음 프레임으로 건너뛰므로, 가만히 있을 때 몇 번 깨어나는지 셀 수 있다. 손으로 돌리는 `random_use_of_the_whole_program`(`SEED`, `RUNS`, `STEPS`)은 아무 조작이나 하면서 멈춤·잃은 데이터·쉬지 않는 화면을 찾는다.
 - **정적 검사:** `cargo clippy --all-targets -- -D warnings`와 `cargo fmt --all --check`. 릴리즈 작업도 같은 검사를 한다.
 - **수동 검증:** 실제 Windows PC에서 확인하고 결과를 `docs/WORKLOG-*.md`에 남긴다. `OHMEMOJANG_SANDBOX=1`과 별도 `APPDATA`·`LOCALAPPDATA`로 시작하면 사용자의 데이터·레지스트리·시작 메뉴·전역 단축키를 건드리지 않는 시험용 복사본이 뜬다.
 - **테스트 시계:** `OMNIMEMOJANG_TEST_NOW="YYYY-MM-DD HH:MM:SS"`로 매일 메모의 시계를 지정할 수 있다.
