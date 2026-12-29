@@ -867,6 +867,56 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn escape_closes_a_sticker_that_does_not_show_its_table() {
+        use crate::picture::Camera;
+        for locked in [false, true] {
+            let mut a = crate::App::sample(chrono::Local::now().date_naive());
+            let mut n = crate::Note::new("표", None, 0);
+            n.document.tabs[0].insert_table(0..0, Table::new(2, 2));
+            n.body = n.document.tabs[0].body.clone();
+            a.data.notes.push(n);
+            let id = a.data.notes.len() - 1;
+            a.studio.open(id, None);
+            a.studio.windows.get_mut(&id).unwrap().mode = crate::studio::Mode::Sticker;
+            let mut cam = Camera::new(Vec2::splat(20.));
+            cam.size_of("표", Vec2::new(300., 240.));
+            let mut run = |a: &mut crate::App, frames: Vec<Vec<egui::Event>>| {
+                for events in frames {
+                    cam.send("표", events);
+                    cam.frame(vec![], |ctx| {
+                        a.theme(ctx);
+                        a.detached_note(ctx);
+                    });
+                }
+                a.studio.windows[&id].open
+            };
+            run(&mut a, vec![vec![]; 4]);
+            let grid = LAST_TABLE_RECT.with(|r| r.get()).unwrap();
+            let cell = Camera::click(grid.min + Vec2::new(20., 16.));
+            run(&mut a, cell.into());
+            assert!(a.data.notes[id].document.keys_in_cells);
+            if locked {
+                a.data.notes[id].locked = true;
+            } else {
+                a.studio.windows.get_mut(&id).unwrap().fold();
+            }
+            let escape = |pressed| {
+                vec![egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }]
+            };
+            for open in [true, false] {
+                let now = run(&mut a, vec![escape(true), escape(false)]);
+                assert_eq!(now, open, "locked: {locked}");
+            }
+        }
+    }
+
+    #[test]
     fn a_korean_word_can_be_typed_on_a_selected_cell() {
         use egui::{Event::Ime, ImeEvent::*};
         let mut d = desk(2, 2, "");
@@ -897,6 +947,128 @@ pub(super) mod tests {
         d.key(Key::Enter, Modifiers::NONE);
         assert_eq!(texts(&d), [["가나", ""], ["", ""]]);
         assert_eq!((d.head(), d.doc.undo_steps()), (Some(((1, 0), false)), 1));
+    }
+
+    #[test]
+    fn a_new_tab_leaves_what_was_written_in_a_cell_as_a_step() {
+        let mut d = desk(2, 2, "");
+        d.text("가");
+        // The only icon beside the one tab.
+        let plus = d.ctx.viewport(|v| {
+            let mut all = v.prev_pass.widgets.layers().flat_map(|(_, w)| w.iter());
+            let icon = all.find(|w| w.sense.senses_click() && w.rect.width() == 22.);
+            icon.expect("a button for a new tab").rect.center()
+        });
+        // Pressed and let go while a frame took long.
+        let button = |pressed| egui::Event::PointerButton {
+            pos: plus,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        d.frame(vec![egui::Event::PointerMoved(plus)]);
+        d.frame(vec![button(true), button(false)]);
+        assert_eq!((d.doc.tabs.len(), d.doc.undo_steps()), (2, 1));
+        d.doc.undo();
+        assert_eq!(texts(&d)[0][0], "");
+    }
+
+    #[test]
+    fn ctrl_z_while_writing_brings_no_text_of_an_earlier_time() {
+        let mut d = desk(2, 2, "");
+        let write = |d: &mut Desk, text: &str| {
+            d.text(text);
+            // The field keeps what rested for a second.
+            (0..40).for_each(|_| d.frame(vec![]));
+        };
+        write(&mut d, "가나");
+        d.key(Key::Enter, Modifiers::NONE);
+        d.key(Key::Z, CTRL);
+        d.key(Key::ArrowUp, Modifiers::NONE);
+        write(&mut d, "다");
+        assert_eq!(texts(&d)[0][0], "다");
+        for _ in 0..3 {
+            d.key(Key::Z, CTRL);
+            assert_eq!((d.head(), texts(&d)[0][0]), (Some(((0, 0), true)), ""));
+        }
+        d.key(Key::Y, CTRL);
+        assert_eq!(texts(&d)[0][0], "다");
+    }
+
+    /// In a frame that took long, letters come together with the click after
+    /// them: the clicked cell was opened for them and lost what was in it.
+    #[test]
+    fn what_was_typed_before_a_click_does_not_empty_the_clicked_cell() {
+        for writing in [false, true] {
+            let mut t = Table::new(2, 2);
+            t.cells[0][1].text = "있던 글".into();
+            let mut d = Desk::new("앞\n\n\n", t, "", Vec2::new(420., 420.));
+            d.click(d.cell(0, 0));
+            if writing {
+                d.text("가");
+            }
+            // Two clicks at once would be a double click.
+            (0..8).for_each(|_| d.frame(vec![]));
+            let pos = d.cell(0, 1);
+            let press = egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            };
+            let typed = egui::Event::Text("7".into());
+            d.frame(vec![typed, egui::Event::PointerMoved(pos), press]);
+            d.button(pos, false);
+            d.frame(vec![]);
+            assert_eq!(d.head(), Some(((0, 1), false)));
+            assert_eq!(texts(&d)[0][1], "있던 글", "{writing}");
+        }
+    }
+
+    /// Windows goes on composing when the mouse leaves a field in the middle
+    /// of a syllable. That emptied the clicked cell, or wrote it there.
+    #[test]
+    fn a_syllable_left_with_the_mouse_is_nothing_for_the_clicked_cell() {
+        use egui::{Event::Ime, ImeEvent::*};
+        let ends = |with: &str| vec![Ime(Disabled), Ime(Commit(with.into())), Ime(Disabled)];
+        // Handed over once more, ended with nothing, or left to the next key.
+        for late in [ends("동"), ends(""), vec![]] {
+            for from_text in [false, true] {
+                let mut t = Table::new(2, 2);
+                t.cells[0][1].text = "있던 글".into();
+                let mut d = Desk::new("앞\n\n\n", t, "", Vec2::new(420., 420.));
+                let text = egui::pos2(100., 15.);
+                d.click(if from_text { text } else { d.cell(0, 0) });
+                for e in [Enabled, Preedit("도".into()), Preedit("동".into())] {
+                    d.frame(vec![Ime(e)]);
+                }
+                let next = d.cell(0, 1);
+                d.frame(vec![egui::Event::PointerMoved(next)]);
+                d.button(next, true);
+                d.button(next, false);
+                assert!(!d.ime_wanted(), "what makes Windows end the syllable");
+                d.frame(late.clone());
+                assert!(d.ime_wanted(), "for what is typed next");
+                let down = egui::Event::Key {
+                    key: Key::ArrowDown,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                };
+                let ended = if late.is_empty() { ends("동") } else { vec![] };
+                d.frame([ended, vec![down]].concat());
+                d.frame(vec![]);
+                assert_eq!(d.head(), Some(((1, 1), false)));
+                d.frame(vec![Ime(Enabled), Ime(Preedit("가".into()))]);
+                d.frame(ends("가"));
+                d.key(Key::Enter, Modifiers::NONE);
+                let left = if from_text { "" } else { "동" };
+                assert_eq!(texts(&d), [[left, "있던 글"], ["", "가"]]);
+                let first = d.body.lines().next();
+                assert_eq!(first, Some(if from_text { "앞동" } else { "앞" }));
+            }
+        }
     }
 
     /// After a frame that took long, all that was typed comes at once.

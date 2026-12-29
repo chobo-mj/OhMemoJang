@@ -977,7 +977,11 @@ fn events(
         events.retain(|event| !matches!(event, Event::Key { key: Key::Tab, .. }));
     }
 
-    if state.ime_enabled {
+    // OhMemoJang: Windows hands over a syllable before the key that ended it, and the vendored
+    // winit keeps back the keys the IME takes for itself. So all is taken in the order it came:
+    // with the IME first, letters typed behind a space went before it or were lost when a frame
+    // took long, and an arrow right behind a syllable did nothing.
+    if state.ime_enabled && os != OperatingSystem::Windows {
         remove_ime_incompatible_events(&mut events);
         // Process IME events first:
         events.sort_by_key(|e| !matches!(e, Event::Ime(_)));
