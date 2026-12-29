@@ -762,6 +762,67 @@ fn one_that_is_out_is_drawn_and_one_in_its_tab_is_not() {
     assert!(desk.dock(0).is_none() && desk.dock(1).is_some());
 }
 
+#[test]
+fn a_folded_and_pinned_memo_is_found_where_it_was_after_a_restart() {
+    let mut desk = Desk::new(&[Mode::Sticker], true);
+    desk.app.desktop.edge.hide_folded = true;
+    desk.hover(0, 1);
+    desk.drag_to(0, pos2(600., 300.));
+    desk.app.data.notes[0].topmost = true;
+    desk.w(0).fold();
+    desk.frame(0.05, (600., 700.), None, ELSEWHERE, false);
+    // The folded one is dragged elsewhere.
+    desk.w(0).last_pos = Some(pos2(900., 50.));
+    desk.frame(0.05, (600., 700.), None, ELSEWHERE, false);
+    let mut w = Window::from_session(&desk.w(0).session(0));
+    let cfg = desk.app.desktop.edge;
+    w.follow_member(cfg, &Runtime::default(), 0, true, false);
+    assert_eq!(w.mode, Mode::Title);
+    assert_eq!(w.place, Some(pos2(900., 50.)));
+    // As a sticker it still opens where that was.
+    assert_eq!(w.dock.unwrap().at, Some([600, 300]));
+}
+
+/// Nothing asks for frames once all is quiet, in tabs and out of them.
+#[test]
+fn an_idle_program_asks_for_no_frames() {
+    let modes = [
+        Mode::Sticker,
+        Mode::Sticker,
+        Mode::Title,
+        Mode::Editor,
+        Mode::Sticker,
+    ];
+    let mut desk = Desk::new(&modes, true);
+    desk.w(4).leave_edge(false);
+    desk.app.desktop.edge.hide_folded = true;
+    desk.app.data.notes[1].topmost = true;
+    desk.app.studio.edge.screens = vec![screen()];
+    desk.app.open_sticker(0, None);
+    desk.draw();
+    for front in [ELSEWHERE, hwnd(4), hwnd(1), None] {
+        for _ in 0..100 {
+            desk.frame(0.05, (600., 700.), None, front, false);
+        }
+        assert!(desk.shown(0) && desk.shown(1) && !desk.shown(2));
+        let mut state = std::mem::take(&mut desk.state);
+        let sample = Pointer {
+            pos: pos2(600., 700.),
+            down: false,
+            hit: None,
+            front,
+        };
+        let ctx = desk.ctx.clone();
+        // egui itself asks for a second pass of a new context only.
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            desk.app.edge_input(ctx, &mut state, desk.now, sample);
+        });
+        desk.state = state;
+        let wait = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert!(wait > Duration::from_secs(1000), "{front:?}: {wait:?}");
+    }
+}
+
 /// `cargo test --offline edge_pictures -- --ignored --nocapture`
 #[test]
 #[ignore]
