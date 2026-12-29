@@ -1150,8 +1150,8 @@ impl Document {
         }
     }
     /// Change one thing about each selected character (`edit`), keeping the
-    /// rest of its formatting.
-    fn restyle(&mut self, edit: impl Fn(&mut Format)) {
+    /// rest of its formatting. `what`: the name of the step to undo.
+    fn restyle(&mut self, what: &'static str, edit: impl Fn(&mut Format)) {
         let tab = &mut self.tabs[self.active];
         let chars = tab.body.chars().count();
         let range = self.selection.start.min(chars)..self.selection.end.min(chars);
@@ -1175,7 +1175,43 @@ impl Document {
                 }),
             }
         }
-        tab.spans.extend(runs);
+        if !runs.is_empty() {
+            let (tab, spans) = (self.active, tab.spans.clone());
+            self.tabs[tab].spans.extend(runs);
+            let before = UndoKind::Style { tab, spans };
+            self.undo.push(what, before, f64::NEG_INFINITY);
+        }
+    }
+    /// The text and formats of the tab that is shown, for a step to undo.
+    fn body_now(&self) -> UndoKind {
+        let t = &self.tabs[self.active];
+        UndoKind::Body {
+            tab: self.active,
+            text: t.body.clone(),
+            spans: t.spans.clone(),
+        }
+    }
+    /// Puts a picture in the place of what is selected; the caret goes
+    /// behind it.
+    fn drop_picture(&mut self, picture: Picture) {
+        let (range, before) = (self.selection.clone(), self.body_now());
+        let tab = &mut self.tabs[self.active];
+        let caret = tab.insert_picture(range.clone(), picture);
+        crate::catalog::remap_spans(&mut tab.spans, range.start, range.end, 1);
+        self.undo.push("그림 넣기", before, f64::NEG_INFINITY);
+        self.selection = caret..caret;
+        self.requested_tab = Some(self.active);
+        self.requested_selection = Some(caret..caret);
+    }
+    /// Lets the next frame write `text` behind what is selected, as if it was
+    /// typed: with a step to undo, and the formats after it move along.
+    fn write_next(&mut self, ctx: &egui::Context, id: Id, text: &str) {
+        let at = self.selection.end;
+        self.requested_tab = Some(self.active);
+        self.requested_selection = Some(at..at);
+        let events = vec![egui::Event::Text(text.into())];
+        ctx.data_mut(|d| d.insert_temp(id.with("edit_menu_events"), events));
+        ctx.request_repaint();
     }
     /// The selected cells of the tab that is shown: which block, and where.
     fn selected_cells(&self) -> Option<(usize, crate::table_edit::Rng)> {
@@ -1237,23 +1273,7 @@ impl Document {
         if self.selection.is_empty() {
             set(&mut self.format);
         } else {
-            self.restyle(set);
-        }
-    }
-    fn paint_selection_with_history(&mut self, highlight: bool, index: u8, now: f64) {
-        if self.selection.is_empty() || self.selected_cells().is_some() {
-            self.paint_selection(highlight, index);
-            return;
-        }
-        let tab = self.active;
-        let spans = self.tabs[tab].spans.clone();
-        self.paint_selection(highlight, index);
-        if spans != self.tabs[tab].spans {
-            self.undo.push(
-                if highlight { "형광펜" } else { "글자색" },
-                UndoKind::Style { tab, spans },
-                now,
-            );
+            self.restyle(if highlight { "형광펜" } else { "글자색" }, set);
         }
     }
 
@@ -1288,7 +1308,8 @@ impl Document {
         if !self.selection.is_empty() {
             // Only this one style changes; colors and the other styles of
             // each selected character stay.
-            self.restyle(|f| *flag(f, kind) = on);
+            let what = ["굵게", "기울임", "밑줄", "취소선"][kind.min(3)];
+            self.restyle(what, |f| *flag(f, kind) = on);
         }
     }
     /// What the font dialog starts from: the memo's font and size, and the
@@ -1373,6 +1394,7 @@ impl Document {
             self.selection = end..end;
             (self.tsel, self.selected_cell) = (None, None);
         }
+        let steps = self.undo.next;
         let (mut now, mut was) = (c.format.clone(), c.start.clone());
         for kind in 0..4 {
             let on = *flag(&mut now, kind);
@@ -1387,6 +1409,12 @@ impl Document {
             if new != old && new != MIXED {
                 self.paint_selection(highlight, new);
             }
+        }
+        // All of it is one step: the first knows how it was before.
+        let entries = &mut self.undo.entries;
+        if let Some(first) = entries.iter().position(|e| e.seq > steps) {
+            entries.truncate(first + 1);
+            entries[first].label = "글꼴";
         }
         (self.tsel, self.selected_cell) = cells;
         if c.tab == self.active {
@@ -2316,6 +2344,7 @@ fn content_impl(
                 .on_hover_text("체크 상태 바꾸기")
                 .clicked()
         {
+            doc.undo.push("체크", doc.body_now(), f64::NEG_INFINITY);
             replace_chars(
                 &mut doc.tabs[doc.active].body,
                 idx..idx + 1,
@@ -2410,8 +2439,7 @@ fn content_impl(
             ui.close_menu();
         }
         if ui.button("체크박스 삽입").clicked() {
-            let pos = doc.selection.end;
-            replace_chars(&mut doc.tabs[doc.active].body, pos..pos, "☐ ");
+            doc.write_next(ui.ctx(), id, "☐ ");
             ui.close_menu();
         }
         // In a sticker, the memo's own actions too (the host acts on them).
@@ -2455,11 +2483,7 @@ fn content_impl(
         });
         for path in paths {
             match picture_from_file(&path, doc.image_scale, doc.image_fit) {
-                Ok(p) => {
-                    let range = doc.selection.clone();
-                    let caret = doc.tabs[doc.active].insert_picture(range, p);
-                    doc.selection = caret..caret;
-                }
+                Ok(p) => doc.drop_picture(p),
                 Err(e) => doc.status = e,
             }
         }
@@ -2710,7 +2734,7 @@ fn sticker_selection_popup(
         doc.selection = a.index..b.index;
         output.state.cursor.set_char_range(Some(range));
         ctx.memory_mut(|m| m.request_focus(text_id));
-        doc.paint_selection_with_history(highlight, index, ui.input(|i| i.time));
+        doc.paint_selection(highlight, index);
         ctx.request_repaint();
     } else {
         let viewport = if embedded {
@@ -3415,11 +3439,7 @@ fn toolbar_tools(
                                                         if color_chip(ui, name, c, highlight)
                                                             .clicked()
                                                         {
-                                                            doc.paint_selection_with_history(
-                                                                highlight,
-                                                                k as u8,
-                                                                ui.input(|i| i.time),
-                                                            );
+                                                            doc.paint_selection(highlight, k as u8);
                                                             ui.memory_mut(|m| m.close_popup());
                                                         }
                                                     }
@@ -6712,10 +6732,7 @@ mod tests {
         assert_eq!((tab.body.as_str(), r), (start, 1..7));
         // A line touched only at its beginning stays; nothing to take, nothing taken.
         let r = shift_lines(&mut tab, &(0..3), false);
-        assert_eq!(
-            (tab.body.as_str(), r.end),
-            ("  가나\n다라\n마바\n사아", 5)
-        );
+        assert_eq!((tab.body.as_str(), r.end), ("  가나\n다라\n마바\n사아", 5));
         tab.body = "a\nb".to_owned();
         assert_eq!(shift_lines(&mut tab, &(0..3), true), 0..3);
         assert_eq!(tab.body, "a\nb");
@@ -6864,7 +6881,10 @@ mod tests {
         let tab = &doc.tabs[0];
         assert_eq!(tab.body, before.body.replace("사과", "감"));
         let at = |k: usize| tab.spans[k].range.clone();
-        assert_eq!((at(0), at(1)), (6..7, last - 2 * 7999 + 6..last - 2 * 7999 + 7));
+        assert_eq!(
+            (at(0), at(1)),
+            (6..7, last - 2 * 7999 + 6..last - 2 * 7999 + 7)
+        );
         doc.undo();
         assert_eq!(doc.tabs[0].body, before.body);
         assert_eq!(doc.tabs[0].spans, before.spans);
@@ -8317,10 +8337,38 @@ mod inline_table_tests {
         // what is written is plain.
         for (text, bold, selected, event, after, now) in [
             ("가나나다", 1..3, 1..1, write("나"), "가나나나다", 2..4),
-            ("가나나다", 1..2, 1..1, key(Key::Delete, none), "가나다", 0..0),
-            ("가나나다", 1..2, 3..3, key(Key::Backspace, none), "가나다", 1..2),
-            ("가나나다", 2..3, 2..2, key(Key::Backspace, none), "가나다", 1..2),
-            ("가가가나", 2..3, 2..2, key(Key::Backspace, ctrl), "가나", 0..1),
+            (
+                "가나나다",
+                1..2,
+                1..1,
+                key(Key::Delete, none),
+                "가나다",
+                0..0,
+            ),
+            (
+                "가나나다",
+                1..2,
+                3..3,
+                key(Key::Backspace, none),
+                "가나다",
+                1..2,
+            ),
+            (
+                "가나나다",
+                2..3,
+                2..2,
+                key(Key::Backspace, none),
+                "가나다",
+                1..2,
+            ),
+            (
+                "가가가나",
+                2..3,
+                2..2,
+                key(Key::Backspace, ctrl),
+                "가나",
+                0..1,
+            ),
             ("20일, 21일", 0..3, 0..2, write("2"), "2일, 21일", 1..2),
             ("올해 2026", 3..7, 3..7, write("2027"), "올해 2027", 0..0),
             ("올해 2026", 3..7, 3..7, egui::Event::Cut, "올해 ", 0..0),
@@ -8365,6 +8413,99 @@ mod inline_table_tests {
         let state = egui::TextEdit::load_state(&ctx, text).unwrap();
         let elsewhere = (CCursorRange::one(CCursor::new(9)), String::new());
         assert!(!state.undoer().has_undo(&elsewhere), "{:?}", state.undoer());
+    }
+    /// Looks, ticks and pictures are steps to undo like what is written: else
+    /// Ctrl+Z took back what was written before them.
+    #[test]
+    fn every_change_of_a_memo_is_a_step_of_its_own() {
+        let ctrl = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::CTRL,
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let (ctx, mut doc, mut body) = focused_memo("☐ 할 일\n강조 ");
+        let marked = Format {
+            highlight: 1,
+            ..Default::default()
+        };
+        doc.tabs[0].spans = vec![Span {
+            range: 6..8,
+            format: marked,
+        }];
+        let mut time = 1.;
+        let mut run = |doc: &mut Document, frames: Vec<Vec<egui::Event>>| {
+            for events in frames.into_iter().chain([vec![], vec![]]) {
+                time += 0.5;
+                ui_frame(&ctx, doc, &mut body, events, time);
+            }
+            let tab = &doc.tabs[0];
+            let shown = winning_spans(&tab.spans, tab.body.chars().count());
+            let of = |k: &u32| tab.spans.get(*k as usize).map(|s| s.format.clone());
+            let looks: Vec<Format> = shown.iter().map(|k| of(k).unwrap_or_default()).collect();
+            let high = |(c, f): (char, &Format)| (f.highlight > 0).then_some(c);
+            let high: String = tab.body.chars().zip(&looks).filter_map(high).collect();
+            assert_eq!(high, "강조", "the mark stays on its word: {:?}", tab.body);
+            (tab.body.clone(), looks)
+        };
+        let mut states = vec![run(&mut doc, vec![vec![egui::Event::Text("글".into())]])];
+        // A box is ticked.
+        let on = egui::pos2(18., 18.);
+        let over = egui::Event::PointerMoved(on);
+        let click = vec![vec![over, button(on, true)], vec![button(on, false)]];
+        states.push(run(&mut doc, click));
+        assert!(states[1].0.starts_with("☑ 할 일\n강조 글"), "{states:?}");
+        // The word is made bold, and then something else of it is changed.
+        for (key, kind) in [(Key::B, 0), (Key::U, 2)] {
+            doc.requested_selection = Some(6..8);
+            let mut state = run(&mut doc, vec![vec![], vec![ctrl(key)]]);
+            assert!(*flag(&mut state.1[6], kind) && !*flag(&mut state.1[5], kind));
+            states.push(state);
+        }
+        // Several things at once in the dialog for fonts: one step.
+        let mut choice = doc.font_choice();
+        choice.format.italic = true;
+        choice.format.color = 3;
+        doc.apply_font_choice(&choice);
+        states.push(run(&mut doc, vec![]));
+        // A picture is dropped before it, and a box put there from the menu.
+        doc.requested_selection = Some(5..6);
+        run(&mut doc, vec![]);
+        doc.drop_picture(Picture::from_rgba(
+            0,
+            "p".into(),
+            vec![9; 16],
+            [2, 2],
+            1.,
+            false,
+        ));
+        // Else a change made between two frames is taken for an old one.
+        doc.first_tab_changed = true;
+        states.push(run(&mut doc, vec![]));
+        let id = doc.tabs[0].body.chars().nth(5).and_then(picture_id);
+        assert_eq!((id, doc.selection_range()), (Some(0), 6..6));
+        let mut memo = None;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default()
+                .show(ctx, |ui| memo = Some(ui.make_persistent_id("tbl_ui_test")));
+        });
+        doc.write_next(&ctx, memo.unwrap(), "☐ ");
+        states.push(run(&mut doc, vec![]));
+        assert!(states[6].0.contains("☐ 강조"), "{states:?}");
+        assert_eq!(doc.undo_steps(), states.len());
+        for back in states[..states.len() - 1].iter().rev() {
+            assert_eq!(&run(&mut doc, vec![vec![ctrl(Key::Z)]]), back);
+        }
+        for again in &states[1..] {
+            assert_eq!(&run(&mut doc, vec![vec![ctrl(Key::Y)]]), again);
+        }
     }
     /// The IME hands over the syllable it still composed together with the
     /// key that ends it.
@@ -8490,8 +8631,8 @@ mod inline_table_tests {
         doc.tabs[0].body = "색연습".into();
         doc.selection = 1..3;
 
-        doc.paint_selection_with_history(false, 1, 0.1);
-        doc.paint_selection_with_history(true, 2, 0.2);
+        doc.paint_selection(false, 1);
+        doc.paint_selection(true, 2);
         let styled = doc.tabs[0].spans.clone();
         assert_eq!(
             (
