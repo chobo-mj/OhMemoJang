@@ -77,6 +77,13 @@ fn day_words(
     Some(ui.fonts(|f| f.layout_job(job)))
 }
 
+/// The middle of the day's number in `cell`.
+pub(crate) fn number_at(ui: &egui::Ui, cell: Rect) -> egui::Pos2 {
+    // Under the names of the weekdays, which stand further in there.
+    let roomy = ui::variant(ui) == 2 && ui.ctx().viewport_id() != crate::main_viewport();
+    cell.min + Vec2::new(if roomy { 19. } else { 17. }, NUMBER)
+}
+
 impl App {
     /// Returns the vacations, for [`Self::date_buttons`].
     pub(crate) fn date_lines(&mut self, ui: &mut egui::Ui, grid: Grid) -> Vec<Strip> {
@@ -142,9 +149,7 @@ impl App {
             tone.ink
         }
         .gamma_multiply(fade);
-        // Under the names of the weekdays, which stand further in there.
-        let roomy = ui::variant(ui) == 2 && ui.ctx().viewport_id() != crate::main_viewport();
-        let number = rect.min + Vec2::new(if roomy { 19. } else { 17. }, NUMBER);
+        let number = number_at(ui, rect);
         if weekday == 0 {
             ui.painter().text(
                 pos2(number.x, rect.top() + WEEK),
@@ -336,6 +341,32 @@ pub(crate) mod tests {
         assert_eq!(week_of(d("2027-12-26")), 52);
         // 2025 began on a Wednesday: its first row is in week 1 already.
         assert_eq!(week_of(d("2024-12-29")), 1);
+    }
+
+    /// Sundays and holidays are red also where the program's own color is
+    /// brown or indigo, and are not taken for Saturdays and 패데.
+    #[test]
+    fn red_days_are_red_and_blue_ones_blue_in_every_look() {
+        let red = |c: Color32| c.r() > c.g().max(c.b()).saturating_add(60);
+        let blue = |c: Color32| c.b() > c.r().saturating_add(60);
+        for (look, dark) in [(0, false), (1, false), (2, false), (0, true)] {
+            for theme in 0..=crate::calendar_dock::THEMES.len() {
+                let mut a = App::sample(d("2026-12-25"));
+                (a.light_theme, a.dark) = (look, dark);
+                (a.cal.theme, a.cal.painting) = (theme, true);
+                let ctx = egui::Context::default();
+                let _ = ctx.run(Default::default(), |ctx| {
+                    a.theme(ctx);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let (_, sun, sat, _) = a.calendar_tone(ui);
+                        for sun in [sun, ui::red(ui)] {
+                            assert!(red(sun), "{sun:?} {look} {dark} {theme}");
+                        }
+                        assert!(blue(sat), "{sat:?} {look} {dark} {theme}");
+                    });
+                });
+            }
+        }
     }
 
     /// The week's number is clear of the number below it, whatever the font

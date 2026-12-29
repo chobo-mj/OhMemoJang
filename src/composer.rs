@@ -1567,8 +1567,9 @@ pub fn show(
     show_with(ui, legacy_body, doc, id, 0.)
 }
 /// Like [`show`] for panes inside the main window: no window-opacity tool,
-/// and `trailing_space` kept free at the right of the tool row for the
-/// caller's own buttons.
+/// and `trailing_space` kept free at the right of the lowest row for the
+/// caller's own buttons. That is the last row of the tools if it leaves them
+/// room, else the tabs, else an empty one.
 pub fn show_with(
     ui: &mut egui::Ui,
     legacy_body: &mut String,
@@ -1591,7 +1592,22 @@ pub fn show_with(
             .max_rect(bounds)
             .layout(egui::Layout::bottom_up(egui::Align::Min)),
     );
-    render_footer(&mut footer_ui, doc, id, trailing_space, true, true, false);
+    let room = width - trailing_space;
+    let beside_tools = doc.toolbar_visible && last_tools_width(width, TOOLS.len() - 1) <= room;
+    let beside_tabs = tabs_least_width(ui, doc) <= room;
+    let tools_first = beside_tools || !beside_tabs || !doc.toolbar_visible;
+    if trailing_space > 0. && !beside_tools && !beside_tabs {
+        footer_ui.add_space(28.);
+    }
+    render_footer(
+        &mut footer_ui,
+        doc,
+        id,
+        trailing_space,
+        tools_first,
+        true,
+        false,
+    );
     let content_bottom =
         (footer_ui.min_rect().top() - ui.spacing().item_spacing.y).max(bounds.top());
     let content_rect =
@@ -3055,12 +3071,14 @@ fn expire_status(ui: &egui::Ui, doc: &mut Document, id: Id) {
             .request_repaint_after(std::time::Duration::from_secs_f64(left));
     }
 }
+/// `tools_first`: they come before the tabs in the direction of `ui`, which
+/// is upwards in a pane.
 fn render_footer(
     ui: &mut egui::Ui,
     doc: &mut Document,
     id: Id,
     trailing_space: f32,
-    bottom_up: bool,
+    tools_first: bool,
     divider: bool,
     opacity: bool,
 ) -> egui::Response {
@@ -3100,21 +3118,18 @@ fn render_footer(
                 ui.add_space(1.);
             }
         };
-        if bottom_up {
+        if tools_first {
             if doc.toolbar_visible {
                 tools(ui, doc);
                 line(ui);
             }
             tab_row(ui, doc);
-            status(ui, doc);
         } else {
-            status(ui, doc);
             tab_row(ui, doc);
-            if doc.toolbar_visible {
-                line(ui);
-                tools(ui, doc);
-            }
+            line(ui);
+            tools(ui, doc);
         }
+        status(ui, doc);
     })
     .response
 }
@@ -3145,10 +3160,17 @@ const TOOLS: [Tool; 8] = [
 pub fn footer_tools_height(width: f32) -> f32 {
     toolbar_height(width, TOOLS.len())
 }
+fn tool_columns(width: f32, count: usize) -> usize {
+    (((width.max(28.) + 2.) / 30.).floor() as usize).clamp(1, count)
+}
 fn toolbar_height(width: f32, count: usize) -> f32 {
-    let columns = (((width.max(28.) + 2.) / 30.).floor() as usize).clamp(1, count);
-    let rows = count.div_ceil(columns);
+    let rows = count.div_ceil(tool_columns(width, count));
     rows as f32 * 28. + rows.saturating_sub(1) as f32 * 2.
+}
+/// How wide the last row of the tools is, with the space after it.
+fn last_tools_width(width: f32, count: usize) -> f32 {
+    let last = (count - 1) % tool_columns(width, count) + 1;
+    last as f32 * 30.
 }
 fn toolbar(ui: &mut egui::Ui, doc: &mut Document, id: Id, opacity: bool) -> egui::Response {
     // While cells are selected the tools are for them.
@@ -3628,19 +3650,40 @@ fn paint_tool(painter: &egui::Painter, rect: egui::Rect, tool: Tool, color: Colo
     }
 }
 
+/// The name of a tab, cut at `most`.
+fn tab_name(ui: &egui::Ui, text: &str, ink: Color32, most: f32) -> std::sync::Arc<egui::Galley> {
+    let font = FontId::proportional(12.5);
+    let mut job = egui::text::LayoutJob::simple_singleline(text.into(), font, ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(most);
+    ui.fonts(|f| f.layout_job(job))
+}
+/// How many tabs of these widths have room; one is there in any case.
+fn tabs_in<'a>(widths: impl Iterator<Item = &'a f32>, room: f32) -> usize {
+    let mut used = 0.;
+    let fit = widths.take_while(|w| {
+        used += **w;
+        used <= room
+    });
+    fit.count().max(1)
+}
+/// The least room the row of tabs takes: one of them, and the icons beside it.
+fn tabs_least_width(ui: &egui::Ui, doc: &Document) -> f32 {
+    let mut count = 0;
+    let mut widest = 0_f32;
+    for tab in doc.tabs.iter().filter(|t| !t.hidden) {
+        let name = tab_name(ui, &short(&tab.title, 10), Color32::BLACK, f32::INFINITY);
+        widest = widest.max(name.size().x + 16.);
+        count += 1;
+    }
+    widest + if count > 1 { 3. } else { 1. } * (22. + 3.)
+}
 /// A compact tab chip: the selected one is lifted, the rest are plain text.
 /// A document tab: plain text, the selected one carries an underline.
-fn tab_chip(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
+fn tab_chip(ui: &mut egui::Ui, text: &str, selected: bool, most: f32) -> egui::Response {
     let ink = ui.visuals().text_color();
-    let galley = ui.painter().layout_no_wrap(
-        text.into(),
-        FontId::proportional(12.5),
-        if selected {
-            ink
-        } else {
-            ink.gamma_multiply(0.55)
-        },
-    );
+    let faint = ink.gamma_multiply(0.55);
+    let galley = tab_name(ui, text, if selected { ink } else { faint }, most);
+    let cut = galley.elided;
     let (rect, r) =
         ui.allocate_exact_size(Vec2::new(galley.size().x + 16., 24.), egui::Sense::click());
     if r.hovered() && !selected {
@@ -3658,6 +3701,7 @@ fn tab_chip(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
             Stroke::new(2.0_f32, ink.gamma_multiply(0.8)),
         );
     }
+    let r = if cut { r.on_hover_text(text) } else { r };
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 /// A small round icon button used beside the tabs.
@@ -3689,14 +3733,28 @@ fn tabs(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
             .filter(|(_, t)| !t.hidden)
             .map(|(i, _)| i)
             .collect();
-        let limit = ((ui.available_width() - 82.) / 82.).floor().max(1.) as usize;
-        let max_scroll = visible.len().saturating_sub(limit);
+        // Each with the gap after it; behind them is the icon for a new one,
+        // and at both ends an arrow if there are more than have room.
+        let (width, icon) = (ui.available_width() + 3., 22. + 3.);
+        let widths = visible.iter().map(|&i| {
+            let name = short(&doc.tabs[i].title, 10);
+            tab_name(ui, &name, Color32::BLACK, f32::INFINITY).size().x + 16. + 3.
+        });
+        let mut widths: Vec<f32> = widths.collect();
+        let whole = visible.len() < 2 || widths.iter().sum::<f32>() <= width - icon;
+        let room = width - if whole { 1. } else { 3. } * icon;
+        widths.iter_mut().for_each(|w| *w = w.min(room));
+        let max_scroll = visible
+            .len()
+            .saturating_sub(tabs_in(widths.iter().rev(), room));
         doc.tab_scroll = doc.tab_scroll.min(max_scroll);
+        let limit = tabs_in(widths.iter().skip(doc.tab_scroll), room);
         if max_scroll > 0 && tab_icon(ui, crate::icons::Icon::ChevronLeft, "이전 탭").clicked() {
             doc.tab_scroll = doc.tab_scroll.saturating_sub(1);
         }
         for &i in visible.iter().skip(doc.tab_scroll).take(limit) {
-            let r = tab_chip(ui, &short(&doc.tabs[i].title, 10), doc.active == i);
+            let name = short(&doc.tabs[i].title, 10);
+            let r = tab_chip(ui, &name, doc.active == i, (room - 16. - 3.).max(1.));
             if r.clicked() {
                 doc.active = i;
                 doc.selected_cell = None;
@@ -3749,7 +3807,8 @@ fn tabs(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
         .clicked()
         {
             doc.add_tab();
-            doc.tab_scroll = max_scroll + 1;
+            // To the end.
+            doc.tab_scroll = visible.len();
         }
     });
     if let Some(i) = delete {
@@ -4982,7 +5041,7 @@ fn copy_range(
     };
     done
 }
-fn put_on_clipboard(html: Option<String>, text: String) -> Result<(), arboard::Error> {
+pub(crate) fn put_on_clipboard(html: Option<String>, text: String) -> Result<(), arboard::Error> {
     #[cfg(test)]
     {
         tests::CLIPBOARD_HTML.with(|h| *h.borrow_mut() = html);
@@ -6550,8 +6609,61 @@ fn shortcut_substitution(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    /// Tabs were taken for 82 points each: those with long names went on
+    /// under the buttons in the corner of the memo.
+    #[test]
+    fn the_tabs_stay_in_their_row_whatever_their_names() {
+        let long = "아주 긴 탭 이름이에요";
+        for names in [
+            vec!["본문"],
+            vec!["본문", "회의"],
+            vec![long; 6],
+            vec!["본문", long, "회", "자료 모음", "업무 노트 정리", "끝"],
+        ] {
+            for width in (150..=700).step_by(10) {
+                let mut doc = Document::default();
+                doc.tabs[0].title = names[0].into();
+                for name in &names[1..] {
+                    doc.push_tab((*name).into());
+                }
+                let ctx = egui::Context::default();
+                let frame = |doc: &mut Document| {
+                    let size = Vec2::new(width as f32, 60.);
+                    let input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        ..Default::default()
+                    };
+                    let out = ctx.run(input, |ctx| {
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE)
+                            .show(ctx, |ui| tabs(ui, doc, Id::new("tabs")));
+                    });
+                    let texts = crate::date_line::tests::texts(&out);
+                    ctx.viewport(|v| {
+                        let all = v.prev_pass.widgets.layers().flat_map(|(_, w)| w.iter());
+                        for w in all.filter(|w| w.sense.senses_click()) {
+                            assert!(w.rect.right() <= width as f32, "{names:?} {:?}", w.rect);
+                        }
+                    });
+                    texts.into_iter().map(|t| t.0).collect::<Vec<_>>()
+                };
+                // From one end to the other every tab comes into sight.
+                let (first, mut seen) = (frame(&mut doc), 0);
+                for at in 0..names.len() {
+                    doc.tab_scroll = at;
+                    let shown = frame(&mut doc).len();
+                    assert!(shown >= 1 && doc.tab_scroll <= at);
+                    seen = seen.max(doc.tab_scroll + shown);
+                }
+                assert_eq!(seen, names.len(), "{names:?} at {width}");
+                // The first of them is where it was; a new one is seen at once.
+                doc.tab_scroll = 0;
+                assert_eq!(frame(&mut doc), first);
+            }
+        }
+    }
     #[test]
     fn tab_moves_all_selected_lines_and_replaces_none() {
         let start = "가나\n다라\n마바\n사아";
@@ -6727,9 +6839,9 @@ mod tests {
         pub(super) static CLIPBOARD_PICTURE: std::cell::RefCell<Option<Picture>> =
             const { std::cell::RefCell::new(None) };
         /// Stands in for the clipboard's HTML (`None`: no HTML).
-        pub(super) static CLIPBOARD_TEXT: std::cell::RefCell<Option<String>> =
+        pub(crate) static CLIPBOARD_TEXT: std::cell::RefCell<Option<String>> =
             const { std::cell::RefCell::new(None) };
-        pub(super) static CLIPBOARD_HTML: std::cell::RefCell<Option<String>> =
+        pub(crate) static CLIPBOARD_HTML: std::cell::RefCell<Option<String>> =
             const { std::cell::RefCell::new(None) };
     }
     #[test]

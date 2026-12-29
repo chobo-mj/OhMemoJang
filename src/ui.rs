@@ -14,6 +14,8 @@ const CORAL: Color32 = Color32::from_rgb(217, 87, 56);
 
 pub const MEMO_YELLOW: Color32 = Color32::from_rgb(255, 218, 95);
 const OCHRE: Color32 = Color32::from_rgb(117, 79, 10);
+/// Red days where the accent is another color.
+const RED: Color32 = Color32::from_rgb(204, 62, 56);
 
 /// The colors of a window: those of the program, or of its own theme (the
 /// calendar's).
@@ -23,6 +25,8 @@ pub struct Palette {
     pub accent: Color32,
     /// Links, Saturdays.
     pub blue: Color32,
+    /// Sundays and holidays.
+    pub red: Color32,
     /// Behind groups of settings and other quiet areas.
     pub faint_bg: Color32,
     pub dark: bool,
@@ -35,6 +39,7 @@ impl Palette {
             tone: theme_tone(true, brighter),
             accent: CORAL,
             blue: Color32::from_rgb(56, 110, 196),
+            red: CORAL,
             faint_bg: if brighter {
                 Color32::from_rgb(54, 54, 52)
             } else {
@@ -54,6 +59,7 @@ impl Palette {
             } else {
                 BLUE
             },
+            red: if variant == 1 { CORAL } else { RED },
             faint_bg: match variant {
                 0 => Color32::WHITE,
                 1 => Color32::from_rgb(250, 250, 248),
@@ -92,6 +98,9 @@ pub fn accent(ui: &Ui) -> Color32 {
 }
 pub fn blue(ui: &Ui) -> Color32 {
     palette(ui).blue
+}
+pub fn red(ui: &Ui) -> Color32 {
+    palette(ui).red
 }
 pub fn t(ui: &Ui) -> Tone {
     palette(ui).tone
@@ -1445,6 +1454,41 @@ pub fn dialog_buttons(ui: &mut Ui, confirm: &str, cancel: &str) -> (bool, bool) 
     out
 }
 
+/// The head of a dialog about a memo. A title longer than the dialog is cut:
+/// it would make all of the dialog wider than its window.
+pub fn memo_head(ui: &mut Ui, icon: Icon, title: &str) {
+    ui.horizontal(|ui| {
+        let place = Rect::from_min_size(ui.cursor().min, Vec2::splat(20.));
+        crate::icons::paint_icon(ui.painter(), place, icon, accent(ui));
+        ui.add_space(26.);
+        let title = if title.is_empty() {
+            "새 메모"
+        } else {
+            title
+        };
+        let title = RichText::new(title).strong().size(15.);
+        ui.add(egui::Label::new(title).truncate());
+    });
+}
+
+/// What stands at the right end of a row, and `rest` in the room it leaves:
+/// a long name there is cut and does not run under the buttons.
+pub fn row_ends(ui: &mut Ui, end: impl FnOnce(&mut Ui), rest: impl FnOnce(&mut Ui)) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        end(ui);
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), rest);
+    });
+}
+/// A name in the rest of its row, but for `after` points; cut if it is longer.
+pub fn cut_name(ui: &mut Ui, name: RichText, after: f32) -> Response {
+    let room = (ui.available_width() - after).max(20.);
+    ui.scope(|ui| {
+        ui.set_max_width(room);
+        ui.add(egui::Label::new(name).truncate())
+    })
+    .inner
+}
+
 /// Label + control on one aligned row.
 pub fn field(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
@@ -1487,7 +1531,7 @@ pub fn month_grid(ui: &mut Ui, month: &mut chrono::NaiveDate, day: &mut chrono::
             *s,
             FontId::proportional(11.5),
             match i {
-                0 => accent(ui),
+                0 => red(ui),
                 6 => blue(ui),
                 _ => c.faint,
             },
@@ -1532,7 +1576,7 @@ pub fn month_grid(ui: &mut Ui, month: &mut chrono::NaiveDate, day: &mut chrono::
             if selected {
                 Color32::WHITE
             } else if wd == 0 || names.holiday.is_some() {
-                accent(ui)
+                red(ui)
             } else if wd == 6 || names.blue {
                 blue(ui)
             } else {
@@ -1793,6 +1837,73 @@ pub(crate) mod tests {
         });
         let _ = ctx.run(egui::RawInput::default(), run);
         DRAWN.with(|d| d.take())
+    }
+
+    /// Texts and where they are.
+    type Texts = Vec<(String, Rect)>;
+    thread_local! {
+        static SEEN: std::cell::RefCell<Vec<(Vec2, Texts)>> =
+            const { std::cell::RefCell::new(vec![]) };
+    }
+    /// The windows `run` opens, each at the size it asks for: that size, and
+    /// where its texts are once it has settled.
+    pub(crate) fn windows_with_texts(
+        ctx: &egui::Context,
+        run: impl FnMut(&egui::Context),
+    ) -> Vec<(Vec2, Vec<(String, Rect)>)> {
+        sized_windows_with_texts(ctx, None, run)
+    }
+    /// The texts of the one window `run` opens, made as large as `size`.
+    pub(crate) fn window_with_texts(
+        ctx: &egui::Context,
+        size: Vec2,
+        run: impl FnMut(&egui::Context),
+    ) -> Vec<(String, Rect)> {
+        let mut windows = sized_windows_with_texts(ctx, Some(size), run);
+        assert_eq!(windows.len(), 1);
+        windows.remove(0).1
+    }
+    fn sized_windows_with_texts(
+        ctx: &egui::Context,
+        given: Option<Vec2>,
+        mut run: impl FnMut(&egui::Context),
+    ) -> Vec<(Vec2, Vec<(String, Rect)>)> {
+        ctx.set_embed_viewports(false);
+        egui::Context::set_immediate_viewport_renderer(move |ctx, window| {
+            let id = window.ids.this;
+            let asked = window.builder.inner_size.unwrap_or(Vec2::splat(400.));
+            let size = given.unwrap_or(asked);
+            let mut draw = window.viewport_ui_cb;
+            let mut input = egui::RawInput {
+                viewport_id: id,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            input.viewports.entry(id).or_default();
+            let out = ctx.run(input, |ctx| draw(ctx));
+            let mut texts = crate::date_line::tests::texts(&out);
+            texts.retain(|(_, ink)| ink.is_positive());
+            SEEN.with(|s| s.borrow_mut().push((size, texts)));
+        });
+        for _ in 0..3 {
+            SEEN.with(|s| s.take());
+            let _ = ctx.run(egui::RawInput::default(), &mut run);
+        }
+        SEEN.with(|s| s.take())
+    }
+
+    /// No two of the texts lie on one another, and none leaves `width`.
+    pub(crate) fn assert_apart(texts: &[(String, Rect)], width: f32) {
+        for (k, (a, at)) in texts.iter().enumerate() {
+            assert!(
+                at.right() <= width,
+                "{a:?} ends at {} of {width}",
+                at.right()
+            );
+            for (b, other) in &texts[..k] {
+                assert!(!at.intersects(*other), "{b:?} {other:?} and {a:?} {at:?}");
+            }
+        }
     }
 
     /// A new table is laid out twice in its first frame, and the second time

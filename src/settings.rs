@@ -629,7 +629,7 @@ impl App {
                             h.date.format("%Y년 %-m월 %-d일")
                         };
                         ui.label(day.to_string());
-                        ui.label(RichText::new(&h.name).strong());
+                        ui.label(RichText::new(crate::shorten(&h.name, 24)).strong());
                         if icons::small_icon(ui, Icon::Close, "삭제").clicked() {
                             remove = Some(k);
                         }
@@ -932,4 +932,37 @@ fn color_turns(ui: &mut egui::Ui, turn: &mut usize) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The names of one's own days can be long: they widened the page, and the
+    /// bells and switches at its right end were gone.
+    #[test]
+    fn a_long_name_of_a_day_leaves_the_switches_in_sight() {
+        let long = "부서 사람들과 함께 정한 이번 해의 마지막 쉬는 날 ".repeat(2);
+        let mut a = App::sample(NaiveDate::from_ymd_opt(2026, 12, 29).unwrap());
+        a.extra.my_holidays.push(crate::holidays::MyHoliday {
+            date: a.day,
+            name: long.clone(),
+            yearly: true,
+        });
+        a.extra.my_days.push(crate::anniversary::MyDay {
+            id: 100,
+            name: long,
+            date: a.day,
+            lead: vec![0, 1, 3, 7],
+            ..Default::default()
+        });
+        let ctx = egui::Context::default();
+        a.settings_here(&ctx, CALENDAR);
+        let windows = crate::ui::tests::windows_with_texts(&ctx, |ctx| a.settings_dialog(ctx));
+        let [(size, texts)] = &windows[..] else {
+            panic!("one dialog");
+        };
+        assert!(texts.iter().any(|t| t.0 == "내 기념일"), "{texts:?}");
+        crate::ui::tests::assert_apart(texts, size.x);
+    }
 }

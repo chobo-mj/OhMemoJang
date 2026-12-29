@@ -19,6 +19,8 @@ pub const GRID_MIN: f32 = 430.;
 pub const SIDE_BY_SIDE: f32 = GRID_MIN + 232.;
 /// What the list of a day below the month has before the weeks grow taller.
 const DAY_LIST: f32 = 320.;
+/// Under which the width of the board's tools is kept.
+const BOARD_TOOLS: &str = "board_tools";
 
 impl App {
     /// What the list shows, on one line: the project, the ways to look at it,
@@ -757,7 +759,7 @@ impl App {
             _ => 122.,
         };
         // Beside the day's list it has the whole height for itself.
-        let alone = side == Some(true) || (self.cal.painting && self.cal.horizontal);
+        let alone = side == Some(true) || (self.cal.painting && self.cal.beside);
         // What is left below the headings, however far it is scrolled.
         let room = ui.clip_rect().height() - (ui.cursor().top() - start) - 6.;
         // A day with two memos shows at least one of them by name.
@@ -1088,7 +1090,7 @@ impl App {
             let room = ui.available_width() - 90.;
             if *names != Default::default() && room > 30. {
                 let color = if names.holiday.is_some() {
-                    ui::accent(ui)
+                    ui::red(ui)
                 } else {
                     tone.muted
                 };
@@ -1530,8 +1532,11 @@ impl App {
             && n.date.is_some();
         let band_drag = if standing { standing_move } else { band_on };
         let done = days.iter().all(|&d| n.done_on(Some(d)));
-        let fill = if self.dark {
-            Color32::from_rgb(52, 50, 46)
+        // The calendar's window can have a look of its own.
+        let dark = self.cal.active().map_or(self.dark, |look| look.dark);
+        let fill = if dark {
+            // A trace of its color: that tells the project.
+            ui::lerp_color(Color32::from_rgb(52, 50, 46), n.color, 0.22)
         } else {
             n.color
         };
@@ -1579,7 +1584,7 @@ impl App {
                 font_id: egui::FontId::proportional(self.prefs.cal_font),
                 color: if done {
                     tone.faint
-                } else if self.dark {
+                } else if dark {
                     tone.ink
                 } else {
                     INK
@@ -1625,7 +1630,7 @@ impl App {
         } else {
             None
         };
-        let border = (!self.dark && pale(fill))
+        let border = (!dark && pale(fill))
             .then(|| Stroke::new(1.0_f32, ui::lerp_color(fill, Color32::BLACK, 0.42)));
         let paint = |painter: &egui::Painter, rect: Rect, fill| {
             painter.rect_filled(rect, corners, fill);
@@ -1796,7 +1801,7 @@ impl App {
                 tone.accent_soft = t.select;
                 (tone, t.sun, t.sat, t.today)
             }
-            None => (tone, ui::accent(ui), ui::BLUE, ui::accent(ui)),
+            None => (tone, ui::red(ui), ui::BLUE, ui::accent(ui)),
         }
     }
     pub(crate) fn calendar_matches(&self, n: &Note, day: NaiveDate) -> bool {
@@ -1867,6 +1872,38 @@ impl App {
     }
 }
 impl App {
+    /// What stands at the end of the board's first row, or of a row of its own
+    /// where the choices leave it no room.
+    fn board_tools(&mut self, ui: &mut egui::Ui) {
+        let row = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("+ 메모").clicked() {
+                let id = self.add_note(None);
+                let project = self.board_project_filter.filter(|&p| p != NO_PROJECT);
+                self.assign_project(id, project);
+                // In the middle of what is seen.
+                let at = self.extra.scene.center() - Vec2::new(127., 76.);
+                self.data.notes[id].pos = at.to_vec2().max(Vec2::ZERO);
+            }
+            if ui.button("자동 정렬").clicked() {
+                self.auto_layout();
+            }
+            if ui
+                .add(
+                    egui::Slider::new(&mut self.extra.zoom, 0.4..=1.8)
+                        .show_value(false)
+                        .text("배율"),
+                )
+                .on_hover_text("Ctrl + 휠로도 확대/축소")
+                .changed()
+            {
+                let center = self.extra.scene.center();
+                self.extra.scene =
+                    Rect::from_center_size(center, self.extra.scene_size / self.extra.zoom);
+            }
+            ui.min_rect().width()
+        });
+        ui.data_mut(|d| d.insert_temp(egui::Id::new(BOARD_TOOLS), row.inner));
+    }
     pub fn board(&mut self, ui: &mut egui::Ui) {
         if self.board_project_filter.is_some_and(|id| {
             id != NO_PROJECT
@@ -1876,6 +1913,7 @@ impl App {
         }) {
             self.board_project_filter = None;
         }
+        let mut tools_below = false;
         ui.horizontal(|ui| {
             ui::segmented(ui, &mut self.extra.board_tab, &["관계", "트리"]);
             let previous = self.board_project_filter;
@@ -1916,36 +1954,17 @@ impl App {
                 if ui::pill(ui, self.extra.created_basis, "생성시간 표시").clicked() {
                     self.extra.created_basis = !self.extra.created_basis;
                 }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.extra.board_tab == 0 {
-                    if ui.button("+ 메모").clicked() {
-                        let id = self.add_note(None);
-                        let project = self.board_project_filter.filter(|&p| p != NO_PROJECT);
-                        self.assign_project(id, project);
-                        // In the middle of what is seen.
-                        let at = self.extra.scene.center() - Vec2::new(127., 76.);
-                        self.data.notes[id].pos = at.to_vec2().max(Vec2::ZERO);
-                    }
-                    if ui.button("자동 정렬").clicked() {
-                        self.auto_layout();
-                    }
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut self.extra.zoom, 0.4..=1.8)
-                                .show_value(false)
-                                .text("배율"),
-                        )
-                        .on_hover_text("Ctrl + 휠로도 확대/축소")
-                        .changed()
-                    {
-                        let center = self.extra.scene.center();
-                        self.extra.scene =
-                            Rect::from_center_size(center, self.extra.scene_size / self.extra.zoom);
-                    }
+                // As wide as they were last; about that at first.
+                let tools = ui.data(|d| d.get_temp(egui::Id::new(BOARD_TOOLS)));
+                tools_below = ui.available_width() < tools.unwrap_or(340.);
+                if !tools_below {
+                    self.board_tools(ui);
                 }
-            });
+            }
         });
+        if tools_below {
+            ui.horizontal(|ui| self.board_tools(ui));
+        }
         if self.extra.board_tab == 1 {
             ui.add_space(10.);
             self.relation_tree(ui);
@@ -2639,6 +2658,45 @@ mod column_picker_tests {
 #[cfg(test)]
 mod schedule_button_tests {
     use super::*;
+    /// The smallest main window leaves the board 742 points: its tools lay on
+    /// the choices beside them.
+    #[test]
+    fn the_tools_of_the_board_have_room_in_every_window() {
+        for width in (600..=1400).step_by(20) {
+            let mut a = App::sample(Local::now().date_naive());
+            let ctx = egui::Context::default();
+            ctx.set_fonts(crate::program_fonts());
+            let mut buttons = vec![];
+            for _ in 0..3 {
+                let size = Vec2::new(width as f32, 600.);
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    a.theme(ctx);
+                    egui::CentralPanel::default().show(ctx, |ui| a.board(ui));
+                });
+                buttons = ctx.viewport(|v| {
+                    // The cards have a layer and places of their own.
+                    let all = v.prev_pass.widgets.get_layer(egui::LayerId::background());
+                    let senses = |s: Sense| s.senses_click() || s.senses_drag();
+                    all.filter(|w| senses(w.sense) && w.rect.height() < 40.)
+                        .map(|w| w.rect)
+                        .filter(|r| r.bottom() < 80.)
+                        .collect::<Vec<_>>()
+                });
+            }
+            assert!(buttons.len() >= 8, "{} at {width}", buttons.len());
+            for (k, a) in buttons.iter().enumerate() {
+                for b in &buttons[..k] {
+                    let both = a.intersect(*b);
+                    let apart = both.width() < 1. || both.height() < 1.;
+                    assert!(apart, "{a:?} and {b:?} at {width}");
+                }
+            }
+        }
+    }
     #[test]
     fn new_schedule_button_creates_a_dated_note_and_opens_its_editor() {
         let today = Local::now().date_naive();

@@ -188,24 +188,7 @@ impl App {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            crate::icons::paint_icon(
-                                ui.painter(),
-                                egui::Rect::from_min_size(ui.cursor().min, egui::Vec2::splat(20.)),
-                                crate::icons::Icon::Calendar,
-                                crate::ui::accent(ui),
-                            );
-                            ui.add_space(26.);
-                            ui.label(
-                                RichText::new(if title.is_empty() {
-                                    "새 메모"
-                                } else {
-                                    &title
-                                })
-                                .strong()
-                                .size(15.),
-                            );
-                        });
+                        crate::ui::memo_head(ui, crate::icons::Icon::Calendar, &title);
                         ui.add_space(10.);
                         let times = (s.start_hm, s.end_hm);
                         let hm = (!s.all_day).then_some(&mut s.start_hm);

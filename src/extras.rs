@@ -398,25 +398,26 @@ impl App {
         });
         ui.add_space(4.);
         ui.horizontal(|ui| {
+            let mut project = self.data.notes[i].project;
             egui::ComboBox::from_id_salt(("memo_project", i))
                 .width(170.)
                 .selected_text(format!(
                     "# {}",
-                    self.data.notes[i]
-                        .project
+                    project
                         .and_then(|p| self.data.projects.get(p).map(String::as_str))
                         .unwrap_or("프로젝트 없음")
                 ))
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.data.notes[i].project, None, "프로젝트 없음");
+                    ui.selectable_value(&mut project, None, "프로젝트 없음");
                     for (p, name) in self.data.projects.iter().enumerate() {
                         if !self.extra.hidden_projects.contains(&p)
                             && !self.extra.deleted_projects.contains(&p)
                         {
-                            ui.selectable_value(&mut self.data.notes[i].project, Some(p), name);
+                            ui.selectable_value(&mut project, Some(p), name);
                         }
                     }
                 });
+            self.assign_project(i, project);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(t) = self.editor_completion() {
                     if ui
@@ -867,16 +868,9 @@ impl App {
                             ui.set_min_height(34.);
                             let tone = crate::ui::t(ui);
                             self.project_color_button(ui, p);
-                            ui.label(if hidden {
-                                RichText::new(&self.data.projects[p]).color(tone.faint)
-                            } else {
-                                RichText::new(&self.data.projects[p])
-                            });
-                            if hidden {
-                                crate::ui::chip(ui, "숨김", tone.field, tone.muted);
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
+                            let name = RichText::new(&self.data.projects[p]);
+                            crate::ui::row_ends(
+                                ui,
                                 |ui| {
                                     if crate::icons::small_icon(
                                         ui,
@@ -918,6 +912,14 @@ impl App {
                                                 .collect();
                                         }
                                         self.project_filter = None;
+                                    }
+                                },
+                                |ui| {
+                                    if hidden {
+                                        crate::ui::cut_name(ui, name.color(tone.faint), 50.);
+                                        crate::ui::chip(ui, "숨김", tone.field, tone.muted);
+                                    } else {
+                                        crate::ui::cut_name(ui, name, 0.);
                                     }
                                 },
                             );
@@ -1279,6 +1281,101 @@ mod tests {
         assert_eq!(a.data.notes[0].project, Some(1));
         assert_eq!(a.data.notes[1].project, Some(1));
         assert!(a.data.notes[1].deleted);
+    }
+
+    /// "+ 새 일정" opens the editor window: a project chosen in its head takes
+    /// the new memo in as one chosen in a sticker's menu does.
+    #[test]
+    fn a_project_chosen_in_the_editor_gives_a_new_memo_its_color() {
+        let mut a = app();
+        a.color_project(0, Some([0xE5, 0x73, 0x73]));
+        let project = format!("# {}", a.data.projects[0]);
+        let name = a.data.projects[0].clone();
+        let i = a.new_schedule(NaiveDate::from_ymd_opt(2026, 11, 9).unwrap());
+        let ctx = egui::Context::default();
+        let frame = |a: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(700., 500.),
+                )),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| a.date_controls(ui, i));
+            });
+            crate::date_line::tests::texts(&out)
+        };
+        for choice in ["# 프로젝트 없음", &name] {
+            frame(&mut a, vec![]);
+            let shown = frame(&mut a, vec![]);
+            let found = shown.iter().find(|t| t.0 == choice);
+            let at = found.unwrap_or_else(|| panic!("no {choice}")).1.center();
+            for events in crate::picture::Camera::click(at) {
+                frame(&mut a, events);
+            }
+        }
+        assert_eq!(a.data.notes[i].project, Some(0));
+        assert_eq!(a.data.notes[i].color, Color32::from_rgb(0xE5, 0x73, 0x73));
+        assert!(frame(&mut a, vec![]).iter().any(|t| t.0 == project));
+    }
+
+    /// The names of projects and memos can be longer than their rows: they are
+    /// cut before the buttons at the right end.
+    #[test]
+    fn a_long_name_never_lies_under_the_buttons_of_its_row() {
+        use crate::ui::tests::{assert_apart, windows_with_texts};
+        const LONG: &str = "하반기 신제품 출시 준비와 홈페이지 개편을 함께 하는 아주 긴 이름의 ";
+        let mut a = app();
+        a.data.notes = vec![].into();
+        a.data.projects = vec!["짧은 것".into(), LONG.repeat(2), LONG.repeat(2)];
+        a.extra.hidden_projects.insert(2);
+        a.extra.project_manager = true;
+        let ctx = egui::Context::default();
+        let windows = windows_with_texts(&ctx, |ctx| a.extra_windows(ctx));
+        let [(size, texts)] = &windows[..] else {
+            panic!("one window");
+        };
+        assert_apart(texts, size.x);
+        let count = |name: &str| texts.iter().filter(|t| t.0 == name).count();
+        assert_eq!((count("이름 바꾸기"), count("숨김")), (3, 1));
+        // The field for a new one is empty and says what it is for.
+        assert_eq!(count("새 프로젝트 이름"), 1);
+
+        // A memo with a table, completed on one day of its schedule.
+        let day = NaiveDate::from_ymd_opt(2026, 11, 9).unwrap();
+        let mut n = Note::new(&LONG.repeat(2), Some(day), 0);
+        n.body.clear();
+        n.duration = 2;
+        n.occurrence_completed
+            .insert(day, day.and_hms_opt(9, 0, 0).unwrap());
+        let tab = &mut n.document.tabs[0];
+        tab.insert_table(0..0, crate::composer::Table::new(1, 1));
+        n.body = tab.body.clone();
+        a.data.notes.push(n);
+        a.journal_date = day.to_string();
+        for page in [0, 1] {
+            a.extra.utilities_tab = page;
+            let ctx = egui::Context::default();
+            let mut texts = vec![];
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(720., 600.),
+                    )),
+                    ..Default::default()
+                };
+                let out = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| a.utilities(ui));
+                });
+                texts = crate::date_line::tests::texts(&out);
+            }
+            texts.retain(|t| t.1.is_positive());
+            assert!(texts.iter().any(|t| t.0.contains("신제품")), "{page}");
+            assert_apart(&texts, 720.);
+        }
     }
 
     #[test]

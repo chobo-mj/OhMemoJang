@@ -26,6 +26,10 @@ pub struct CalTheme {
     pub sat: Color32,
 }
 
+/// What a month of seven days and the list of a day need beside each other,
+/// with the handle between them.
+const BESIDE: f32 = 280. + 12. + 220.;
+
 /// Index 0 follows the app's own look.
 pub const THEMES: [CalTheme; 3] = [
     CalTheme {
@@ -97,6 +101,7 @@ impl CalTheme {
             },
             accent: self.today,
             blue: self.sat,
+            red: self.sun,
             faint_bg: self.card,
             ..base
         }
@@ -165,6 +170,8 @@ pub struct Dock {
     /// True: the detached window shows the grid and the day's memos side by
     /// side instead of stacked.
     pub horizontal: bool,
+    /// They are now: the window has room for it.
+    pub beside: bool,
     /// Fraction of the horizontal layout's width given to the day-detail
     /// pane on the right. Kept as a fraction (not pixels) so the split stays
     /// proportional as the window is resized.
@@ -203,6 +210,7 @@ impl Default for Dock {
             standing: None,
             focus_requested: false,
             horizontal: false,
+            beside: false,
             split_frac: 1. / 3.,
             stand_on_start: false,
         }
@@ -383,6 +391,9 @@ impl App {
                     bottom: 14,
                 }))
                 .show(ctx, |ui| {
+                    // In a narrow window the day's schedule goes below by
+                    // itself, as in the main window.
+                    self.cal.beside = self.cal.horizontal && ui.available_width() >= BESIDE;
                     pressed = self.calendar_toolbar(ui);
                     crate::tutorial::mark(ui.ctx(), crate::tutorial::Spot::Stand, pressed.button);
                     ui.add_space(2.);
@@ -399,7 +410,7 @@ impl App {
                             });
                     }
                     self.cal.painting = true;
-                    if self.cal.horizontal {
+                    if self.cal.beside {
                         self.calendar_horizontal(ui);
                     } else {
                         egui::ScrollArea::vertical()
@@ -519,10 +530,10 @@ impl App {
         }
     }
     /// Right-click anywhere in the calendar window: month, 1-week or
-    /// 2-week view (the same setting as Settings › Calendar), plus
-    /// "캘린더 분리하기" to pin the calendar to the desktop (the same action
-    /// as the toolbar's stand icon). Returns whether that entry was clicked,
-    /// so the caller can pin the window the same way the toolbar does.
+    /// 2-week view (the same setting as Settings › Calendar), "바탕화면에
+    /// 고정" to pin the calendar to the desktop (the same action as the
+    /// toolbar's stand icon), and the rest of its settings. Returns whether it
+    /// is to be pinned, which the caller does the same way the toolbar does.
     fn calendar_view_menu(&mut self, ctx: &egui::Context) -> bool {
         let id = egui::Id::new("calendar_view_menu");
         let (secondary, pointer) =
@@ -535,7 +546,7 @@ impl App {
             }
             return false;
         }
-        let mut separate = false;
+        let (mut separate, mut settings) = (false, false);
         crate::float::menu(ctx, id, |ui| {
             ui.label(RichText::new("보기 단위").size(12.).color(ui::t(ui).muted));
             for (k, label) in ["한 달", "1주", "2주"].into_iter().enumerate() {
@@ -556,7 +567,12 @@ impl App {
             {
                 separate = true;
             }
+            let entry = egui::Button::new("캘린더 설정").frame(false);
+            settings = ui.add(entry).clicked();
         });
+        if settings {
+            self.settings_here(ctx, crate::settings::CALENDAR);
+        }
         separate
     }
     /// The bar of the calendar window: what it looks like at the left, what
@@ -625,7 +641,11 @@ impl App {
                     if icons::toggle_icon_sized(
                         ui,
                         icons::Icon::SplitView,
-                        "달력과 메모를 나란히",
+                        if row.width() >= BESIDE {
+                            "달력과 메모를 나란히"
+                        } else {
+                            "달력과 메모를 나란히 · 창을 넓히면 보여요"
+                        },
                         side,
                         32.,
                     )
@@ -968,6 +988,260 @@ mod standing_tests {
             frame(&mut app, 0.3, vec![button(to, false)]);
             assert_eq!(app.data.notes[i].date, dropped.pred_opt());
             assert_eq!(app.data.notes[i].duration, 3);
+        }
+    }
+
+    /// The calendar on the desktop never has the keyboard: the word of a
+    /// vacation is asked for in a small window there. The rest is as anywhere.
+    #[test]
+    fn a_vacation_on_the_desktop_is_named_and_pulled_longer() {
+        use crate::date_line::tests::grid_frame;
+        use egui::{Event, PointerButton};
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let mut app = App::sample(day);
+        app.data.notes = vec![].into();
+        app.toggle_vacation(day);
+        app.cal.standing = Some(Standing { hwnd: 0 });
+        app.cal.painting = true;
+        let ctx = egui::Context::default();
+        let hand = |app: &mut App, events| grid_frame(app, &ctx, Vec2::new(900., 760.), events);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let list = |app: &App| {
+            let list = &app.extra.vacations.list;
+            list.iter()
+                .map(|v| (v.first, v.last, v.name.clone()))
+                .collect::<Vec<_>>()
+        };
+        let dialog = egui::Context::default();
+        let ask = |app: &mut App, events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let out = dialog.run(input, |ctx| app.desktop_dialogs(ctx));
+            crate::date_line::tests::texts(&out)
+        };
+        for (keep, name) in [(false, "휴가"), (true, "제주도")] {
+            hand(&mut app, vec![]);
+            let texts = hand(&mut app, vec![]);
+            let word = texts.iter().find(|t| t.0 == "휴가").unwrap().1.center();
+            hand(&mut app, vec![Event::PointerMoved(word)]);
+            hand(&mut app, vec![button(word, true)]);
+            hand(&mut app, vec![button(word, false)]);
+            for _ in 0..3 {
+                ask(&mut app, vec![]);
+            }
+            // The word is selected: it is written over.
+            let texts = ask(&mut app, vec![Event::Text("제주도".into())]);
+            assert!(texts.iter().any(|t| t.0 == "휴가 이름"));
+            if keep {
+                let enter = Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                };
+                ask(&mut app, vec![enter]);
+            } else {
+                let cancel = texts.iter().find(|t| t.0 == "취소").unwrap();
+                for events in crate::picture::Camera::click(cancel.1.center()) {
+                    ask(&mut app, events);
+                }
+            }
+            assert_eq!(list(&app), [(day, day, name.to_owned())]);
+            assert!(ask(&mut app, vec![]).is_empty(), "it is closed");
+        }
+
+        let cell = |app: &App, day| {
+            let cells = &app.cal_cells.values().next().unwrap().1;
+            cells.iter().find(|c| c.1 == day).unwrap().0
+        };
+        let later = day + chrono::Duration::days(2);
+        let from = cell(&app, day).right_top() + Vec2::new(-4., 15.);
+        let to = cell(&app, later).center_top() + Vec2::new(0., 15.);
+        hand(&mut app, vec![Event::PointerMoved(from)]);
+        hand(&mut app, vec![button(from, true)]);
+        hand(&mut app, vec![Event::PointerMoved(to)]);
+        hand(&mut app, vec![]);
+        hand(&mut app, vec![button(to, false)]);
+        assert_eq!(list(&app), [(day, later, "제주도".to_owned())]);
+    }
+
+    /// The calendar's window can be light in a dark program: schedules were
+    /// dark letters on dark bands there.
+    #[test]
+    fn schedules_can_be_read_in_every_look_of_the_calendar() {
+        fn walk(shape: &egui::Shape, under: &mut Color32, read: &mut Vec<(Color32, Color32)>) {
+            match shape {
+                egui::Shape::Vec(all) => all.iter().for_each(|s| walk(s, under, read)),
+                egui::Shape::Rect(r) if r.fill != Color32::TRANSPARENT => *under = r.fill,
+                egui::Shape::Text(t) if t.galley.job.text == "보고서" => {
+                    read.push((*under, t.galley.job.sections[0].format.color));
+                }
+                _ => {}
+            }
+        }
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let light =
+            |c: Color32| (2 * i32::from(c.r()) + 5 * i32::from(c.g()) + i32::from(c.b())) / 8;
+        for (dark, theme) in (0..=THEMES.len()).flat_map(|t| [(false, t), (true, t)]) {
+            let mut app = App::sample(day);
+            app.dark = dark;
+            (app.cal.theme, app.cal.painting) = (theme, true);
+            let i = app.data.notes.len();
+            // The day itself is full.
+            app.data.notes.push(Note::new("보고서", day.succ_opt(), i));
+            let ctx = egui::Context::default();
+            let out = ctx.run(Default::default(), |ctx| {
+                match app.cal.active() {
+                    Some(own) => app.look().apply_with(ctx, own.palette()),
+                    None => app.theme(ctx),
+                }
+                egui::CentralPanel::default().show(ctx, |ui| app.calendar_grid(ui));
+            });
+            let (mut under, mut read) = (Color32::TRANSPARENT, vec![]);
+            out.shapes
+                .iter()
+                .for_each(|s| walk(&s.shape, &mut under, &mut read));
+            assert!(!read.is_empty());
+            for (band, ink) in read {
+                let apart = (light(band) - light(ink)).abs();
+                assert!(
+                    apart > 110,
+                    "{ink:?} on {band:?}: dark {dark}, theme {theme}"
+                );
+            }
+        }
+    }
+
+    /// With the day's list beside the month, Saturday was outside of a
+    /// window narrower than 552 points, and nothing told so.
+    #[test]
+    fn the_whole_week_is_in_sight_at_every_width() {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let mut beside = vec![];
+        for width in (480..=720).step_by(8) {
+            let mut app = App::sample(day);
+            app.day = day;
+            app.cal.state = DockState::Window;
+            app.cal.horizontal = true;
+            let ctx = egui::Context::default();
+            ctx.set_fonts(crate::program_fonts());
+            let size = Vec2::new(width as f32, 600.);
+            let texts = crate::ui::tests::window_with_texts(&ctx, size, |ctx| {
+                app.theme(ctx);
+                app.calendar_dock(ctx);
+            });
+            let find = |s: &str| texts.iter().find(|t| t.0 == s).unwrap().1;
+            let (saturday, list) = (find("토"), find("12월 16일 수"));
+            assert!(saturday.right() < width as f32 - 20., "{width}");
+            let below = list.top() > saturday.bottom();
+            assert!(below || saturday.right() < list.left(), "{width}");
+            assert!(!list.intersects(find("+ 스티커")), "{width}");
+            beside.push(!below);
+        }
+        // Wide enough for both it is beside the month, as he wants it.
+        assert!(beside.is_sorted() && !beside[0] && beside[9..].iter().all(|&b| b));
+    }
+
+    /// The options of the calendar, 내 기념일 among them, open over its own
+    /// window: nobody has to leave it for the main one.
+    #[test]
+    fn the_settings_of_the_calendar_open_over_its_window() {
+        use crate::picture::Camera;
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let mut app = App::sample(day);
+        app.cal.read_place(&crate::storage::SettingsRec {
+            cal_state: 1,
+            cal_px: Some([0., 0., 480., 420.]),
+            ..Default::default()
+        });
+        let mut cam = Camera::new(Vec2::splat(20.));
+        let mut run = |cam: &mut Camera, window: &str, events| {
+            cam.send(window, events);
+            cam.frame(vec![], |ctx| {
+                app.theme(ctx);
+                app.calendar_dock(ctx);
+            });
+            app.desktop.settings_dialog
+        };
+        let (calendar, menu) = ("OhMemoJang · 캘린더", "메모 메뉴");
+        for _ in 0..2 {
+            run(&mut cam, calendar, vec![]);
+        }
+        let blank = cam.find(calendar, "15").unwrap() + Vec2::new(30., 30.);
+        for mut events in Camera::click(blank) {
+            for e in &mut events {
+                if let egui::Event::PointerButton { button, .. } = e {
+                    *button = egui::PointerButton::Secondary;
+                }
+            }
+            run(&mut cam, calendar, events);
+        }
+        for _ in 0..4 {
+            run(&mut cam, calendar, vec![]);
+        }
+        let entry = cam.find(menu, "캘린더 설정").expect("in the menu");
+        let mut opened = None;
+        for events in Camera::click(entry) {
+            opened = run(&mut cam, menu, events);
+        }
+        assert_eq!(opened, Some(crate::settings::CALENDAR));
+    }
+
+    /// The pointer on a vacation of the calendar on the desktop, and the
+    /// window in which its word is written.
+    #[test]
+    #[ignore]
+    fn vacation_on_the_desktop_pictures() {
+        use crate::picture::Camera;
+        const CALENDAR: &str = "OhMemoJang · 캘린더";
+        for dark in [false, true] {
+            let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+            let mut app = App::sample(day);
+            app.dark = dark;
+            app.toggle_vacation(day);
+            app.toggle_vacation(day + chrono::Duration::days(1));
+            app.cal.read_place(&crate::storage::SettingsRec {
+                cal_state: 1,
+                cal_px: Some([0., 0., 860., 720.]),
+                ..Default::default()
+            });
+            app.cal.standing = Some(Standing { hwnd: 0 });
+            let mut cam = Camera::new(Vec2::splat(100.));
+            let run = |app: &mut App, cam: &mut Camera, events| {
+                cam.send(CALENDAR, events);
+                cam.frame(vec![], |ctx| {
+                    app.theme(ctx);
+                    app.calendar_dock(ctx);
+                    app.desktop_dialogs(ctx);
+                });
+            };
+            for _ in 0..3 {
+                run(&mut app, &mut cam, vec![]);
+            }
+            let cells = &app.cal_cells.values().next().unwrap().1;
+            let cell = cells.iter().find(|c| c.1 == day).unwrap().0;
+            // It is known in pixels, two of them to a point here.
+            let word = cell.min / 2. + Vec2::new(40., 20.);
+            for _ in 0..3 {
+                run(&mut app, &mut cam, vec![egui::Event::PointerMoved(word)]);
+            }
+            let name = |n: &str| format!("desk_{n}{}", if dark { "_dark" } else { "" });
+            cam.save(CALENDAR, &name("vacation"));
+            for events in Camera::click(word) {
+                run(&mut app, &mut cam, events);
+            }
+            for _ in 0..3 {
+                run(&mut app, &mut cam, vec![]);
+            }
+            cam.save("휴가 이름", &name("vacation_word"));
         }
     }
 

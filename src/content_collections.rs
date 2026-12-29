@@ -28,6 +28,8 @@ impl ContentKey {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ContentAction {
     Copy,
+    /// Tables as nothing but text, the cells divided by tabs.
+    CopyText,
     CopyTableImage,
     Export,
     Open,
@@ -41,6 +43,9 @@ fn content_action_buttons(ui: &mut egui::Ui, image: bool, count: usize) -> Optio
         .clicked()
     {
         return Some(ContentAction::Copy);
+    }
+    if !image && ui.button("텍스트로 복사").clicked() {
+        return Some(ContentAction::CopyText);
     }
     let save = if image {
         "선택 이미지 PNG 저장"
@@ -387,37 +392,36 @@ impl App {
                             } else {
                                 RichText::new(&source_title).strong()
                             };
-                            response = Some(ui.add(
-                                egui::Label::new(label.size(13.5)).sense(egui::Sense::click()),
-                            ));
-                            if !selection_mode {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if crate::ui::pill(ui, false, "이미지로 복사").clicked()
-                                        {
-                                            single = Some((ContentAction::CopyTableImage, key));
-                                        }
-                                        if crate::ui::pill(ui, false, "표로 복사").clicked() {
-                                            single = Some((ContentAction::Copy, key));
-                                        }
-                                        if crate::ui::pill(ui, false, "원본 메모").clicked() {
-                                            single = Some((ContentAction::Open, key));
-                                        }
-                                        pin = crate::icons::toggle_icon(
-                                            ui,
-                                            crate::icons::Icon::Pin,
-                                            if pinned {
-                                                "고정 해제"
-                                            } else {
-                                                "맨 위에 고정"
-                                            },
-                                            pinned,
-                                        )
-                                        .clicked();
+                            let buttons = |ui: &mut egui::Ui| {
+                                if selection_mode {
+                                    return;
+                                }
+                                for (name, action) in [
+                                    ("이미지로 복사", ContentAction::CopyTableImage),
+                                    ("텍스트로 복사", ContentAction::CopyText),
+                                    ("표로 복사", ContentAction::Copy),
+                                    ("원본 메모", ContentAction::Open),
+                                ] {
+                                    if crate::ui::pill(ui, false, name).clicked() {
+                                        single = Some((action, key));
+                                    }
+                                }
+                                pin = crate::icons::toggle_icon(
+                                    ui,
+                                    crate::icons::Icon::Pin,
+                                    if pinned {
+                                        "고정 해제"
+                                    } else {
+                                        "맨 위에 고정"
                                     },
-                                );
-                            }
+                                    pinned,
+                                )
+                                .clicked();
+                            };
+                            crate::ui::row_ends(ui, buttons, |ui| {
+                                let title = egui::Label::new(label.size(13.5)).truncate();
+                                response = Some(ui.add(title.sense(egui::Sense::click())));
+                            });
                         });
                         ui.add_space(8.);
                         egui::ScrollArea::horizontal()
@@ -772,7 +776,7 @@ impl App {
                     });
                 });
             }
-            ContentAction::Copy | ContentAction::Export => {
+            ContentAction::Copy | ContentAction::CopyText | ContentAction::Export => {
                 let tables = sources.iter().filter_map(|&(i, t, b)| {
                     match &self.data.notes[i].document.tabs[t].blocks[b] {
                         Block::Table(table) => Some(table),
@@ -780,12 +784,14 @@ impl App {
                     }
                 });
                 let (html, plain) = table_batch_formats(tables);
-                if action == ContentAction::Copy {
-                    let result = crate::clipboard_copy::Clipboard::new()
-                        .and_then(|mut clipboard| clipboard.set_html(html, Some(plain)));
-                    self.toast = result
-                        .map(|_| format!("표 {}개를 복사했어요", keys.len()))
-                        .unwrap_or_else(|e| format!("복사 실패: {e}"));
+                if action != ContentAction::Export {
+                    let looks = action == ContentAction::Copy;
+                    let as_text = if looks { "" } else { "텍스트로 " };
+                    self.toast =
+                        match crate::composer::put_on_clipboard(looks.then_some(html), plain) {
+                            Ok(()) => format!("표 {}개를 {as_text}복사했어요", keys.len()),
+                            Err(e) => format!("복사 실패: {e}"),
+                        };
                 } else {
                     let html = format!(
                         "<!doctype html><meta charset=\"utf-8\"><title>OhMemoJang</title>\n{html}"
@@ -1080,6 +1086,49 @@ mod tests {
         assert_eq!(old_key.pin(), replacement.pin());
         assert!(!app.delete_content(&[old_key, replacement]));
         assert_eq!(app.content_source(replacement), Some((0, 0, 0)));
+    }
+
+    /// As from the bar over a table in its memo.
+    #[test]
+    fn a_collected_table_is_copied_as_it_is_or_as_text() {
+        use crate::composer::tests::{CLIPBOARD_HTML, CLIPBOARD_TEXT};
+        let mut app = App::sample(Local::now().date_naive());
+        let mut table = Table::new(1, 2);
+        table.cells[0][0].text = "가".into();
+        table.cells[0][1].text = "나".into();
+        table.cells[0][1].fill = Some([255, 236, 100]);
+        app.data.notes[0].document.tabs[0].insert_table(0..0, table);
+        let ctx = egui::Context::default();
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(720., 400.),
+                )),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.content_tables(ui));
+            });
+            (crate::date_line::tests::texts(&out), app.toast.clone())
+        };
+        frame(vec![]);
+        for (button, looks, said) in [
+            ("표로 복사", true, "표 1개를 복사했어요"),
+            ("텍스트로 복사", false, "표 1개를 텍스트로 복사했어요"),
+        ] {
+            let (texts, _) = frame(vec![]);
+            let at = texts.iter().find(|t| t.0 == button).unwrap().1.center();
+            for events in crate::picture::Camera::click(at) {
+                frame(events);
+            }
+            assert_eq!(frame(vec![]).1, said);
+            let text = CLIPBOARD_TEXT.with(|t| t.borrow().clone());
+            assert_eq!(text.as_deref(), Some("가\t나\r\n"));
+            let html = CLIPBOARD_HTML.with(|h| h.borrow().clone());
+            assert_eq!(html.is_some_and(|h| h.contains("#FFEC64")), looks);
+        }
     }
 
     #[test]

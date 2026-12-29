@@ -1,7 +1,7 @@
 //! The work journal as a Markdown document: what was completed between two
 //! days, with everything a memo says about it. It is made to be read by
 //! someone who does not know the program, a language model for instance.
-use crate::composer::{placeholder, strip_pictures, Block, Document, Table};
+use crate::composer::{placeholder, strip_pictures, Block, Document, Span, Table};
 use crate::extras::comment_parts;
 use crate::*;
 use chrono::{Duration, NaiveDateTime};
@@ -76,7 +76,12 @@ fn table(t: &Table) -> String {
         out.push('|');
         for cell in row {
             let text = cell.text.trim().replace('|', "\\|").replace('\n', "<br>");
-            let _ = write!(out, " {text} |");
+            let sign = if cell.format.strike && !text.is_empty() {
+                "~~"
+            } else {
+                ""
+            };
+            let _ = write!(out, " {sign}{text}{sign} |");
         }
         out.push('\n');
         if r == 0 {
@@ -86,8 +91,42 @@ fn table(t: &Table) -> String {
     out
 }
 
+/// `body` with the signs for what is struck out in it, which tells what was
+/// done or dropped. They count only right beside letters and within a line.
+fn with_strikes(body: &str, spans: &[Span]) -> String {
+    let mut struck = vec![false; body.chars().count()];
+    for s in spans.iter().filter(|s| s.format.strike) {
+        let end = s.range.end.min(struck.len());
+        struck[s.range.start.min(end)..end].fill(true);
+    }
+    let mut out = String::with_capacity(body.len());
+    let mut run = String::new();
+    let finish = |out: &mut String, run: &mut String| {
+        let letters = run.trim();
+        if letters.is_empty() {
+            out.push_str(run);
+        } else {
+            let signed = format!("~~{letters}~~");
+            out.push_str(&run.replacen(letters, &signed, 1));
+        }
+        run.clear();
+    };
+    for (c, struck) in body.chars().zip(struck) {
+        // A letter that stands for a picture or a table is none of the text.
+        if struck && c != '\n' && !strip_pictures(c.encode_utf8(&mut [0; 4])).is_empty() {
+            run.push(c);
+        } else {
+            finish(&mut out, &mut run);
+            out.push(c);
+        }
+    }
+    finish(&mut out, &mut run);
+    out
+}
+
 /// What a text says, with its tables where they stand and its pictures named.
-fn written(body: &str, blocks: &[Block]) -> String {
+fn written(body: &str, spans: &[Span], blocks: &[Block]) -> String {
+    let body = with_strikes(body, spans);
     let mut out = String::new();
     let block = |c: char| {
         blocks.iter().find(|b| match b {
@@ -127,7 +166,7 @@ fn all_tabs(first: &str, doc: &Document) -> Vec<(String, String)> {
     let mut out = vec![];
     for (k, tab) in doc.tabs.iter().enumerate() {
         let body = if k == 0 { first } else { &tab.body };
-        let text = written(body, &tab.blocks);
+        let text = written(body, &tab.spans, &tab.blocks);
         if !text.trim().is_empty() {
             out.push((line(&tab.title), text));
         }
@@ -765,6 +804,40 @@ mod tests {
         );
         assert_eq!(month(d("2026-02-14")), (d("2026-02-01"), d("2026-02-28")));
         assert_eq!(month(d("2026-12-14")), (d("2026-12-01"), d("2026-12-31")));
+    }
+
+    /// Striking something out is how one says that it is done or dropped: who
+    /// reads the document has to know.
+    #[test]
+    fn what_is_struck_out_is_marked() {
+        let mut a = worked();
+        let n = &mut a.data.notes[1];
+        n.body = "- 우유\n- 계란 두 판 \n식빵 😀 끝".into();
+        let strike = |range| Span {
+            range,
+            format: crate::composer::Format {
+                strike: true,
+                ..Default::default()
+            },
+        };
+        let mut table = Table::new(1, 2);
+        table.cells[0][0].text = "버린 안".into();
+        table.cells[0][0].format.strike = true;
+        table.cells[0][1].text = "남은 안".into();
+        let tab = &mut n.document.tabs[0];
+        tab.body = n.body.clone();
+        // Over a line's end with its space, twice over the same letters, and
+        // one that reaches past the end.
+        tab.spans = vec![strike(2..4), strike(7..19), strike(10..14), strike(20..99)];
+        tab.insert_table(21..21, table);
+        n.body = tab.body.clone();
+        let (text, _) = a.journal_markdown(d("2026-04-01"), d("2026-04-30"), false);
+        for wanted in [
+            "> - ~~우유~~\n> - ~~계란 두 판~~\n> ~~식빵 😀~~ ~~끝~~\n",
+            "> | ~~버린 안~~ | 남은 안 |",
+        ] {
+            assert!(text.contains(wanted), "without {wanted:?}:\n{text}");
+        }
     }
 
     #[test]
