@@ -97,7 +97,7 @@ impl App {
         // The same words again are a new message.
         self.toast_shown = (String::new(), 0.);
     }
-    fn take_back(&mut self, undo: Undo) {
+    pub(crate) fn take_back(&mut self, undo: Undo) {
         match undo {
             Undo::Schedule(i, was) => {
                 if let Some(n) = self.data.notes.get_mut(i) {

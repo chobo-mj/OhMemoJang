@@ -310,7 +310,11 @@ impl App {
                 } else {
                     self.toggle_vacation(day);
                 }
-                self.day = day;
+                // Two weeks begin with that of the chosen day: choosing one
+                // here would move the next day off from under the pointer.
+                if place == plus || self.prefs.cal_weeks != 2 {
+                    self.day = day;
+                }
             }
         }
     }

@@ -945,6 +945,143 @@ mod tests {
         }
     }
 
+    /// Any sequence of clicks, pulls, moves, words and undos leaves what a
+    /// simple list of days says, and no memo is touched.
+    #[test]
+    fn whatever_is_done_the_days_are_right() {
+        type Days = std::collections::BTreeMap<NaiveDate, String>;
+        fn days(app: &App) -> Days {
+            let mut all = Days::new();
+            let mut last = None;
+            for v in &app.extra.vacations.list {
+                assert!(v.first <= v.last && last < Some(v.first), "{last:?} {v:?}");
+                last = Some(v.last);
+                for d in v.first.iter_days().take_while(|d| *d <= v.last) {
+                    all.insert(d, v.word().to_owned());
+                }
+            }
+            all
+        }
+        for seed in 1..=12_u64 {
+            let mut dice = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut roll = |n: usize| {
+                dice ^= dice << 13;
+                dice ^= dice >> 7;
+                dice ^= dice << 17;
+                (dice >> 20) as usize % n
+            };
+            let mut h = Hand::new();
+            let mut memo = Note::new("일정", Some(d("2026-12-15")), 0);
+            memo.duration = 9;
+            h.app.data.notes.push(memo);
+            h.frame(vec![]);
+            let mut model = Days::new();
+            let mut before = None;
+            for step in 0..40 {
+                let cells = h.app.cal_cells.values().next().unwrap().1.clone();
+                let (cell, day) = cells[roll(cells.len())];
+                let (over, target) = cells[roll(cells.len())];
+                let line = |r: Rect| pos2(r.right() - 14., r.top() + 26.);
+                let here = h.app.extra.vacations.on(day).cloned();
+                let what = roll(6);
+                let was = model.clone();
+                let mut said = false;
+                match (what, here) {
+                    (0 | 1, here) => {
+                        h.go(cell.center());
+                        h.click(h.at("휴"));
+                        if here.is_some() {
+                            model.remove(&day);
+                            said = true;
+                        } else {
+                            model.insert(day, WORD.into());
+                        }
+                    }
+                    (2, Some(v)) => {
+                        h.drag(line(cell), line(over));
+                        h.drop(line(over));
+                        for d in v.first.iter_days().take_while(|d| *d <= v.last) {
+                            model.remove(&d);
+                        }
+                        for d in v.first.iter_days().take_while(|d| *d <= v.last) {
+                            model.insert(d + (target - day), v.word().into());
+                        }
+                        said = target != day;
+                    }
+                    (3, Some(v)) => {
+                        let left = roll(2) == 0;
+                        let at = if left { v.first } else { v.last };
+                        let Some((r, _)) = cells.iter().find(|c| c.1 == at) else {
+                            continue;
+                        };
+                        let x = if left { r.left() + 4. } else { r.right() - 4. };
+                        h.drag(pos2(x, r.top() + 26.), line(over));
+                        h.drop(line(over));
+                        for d in v.first.iter_days().take_while(|d| *d <= v.last) {
+                            model.remove(&d);
+                        }
+                        let keep = if left { v.last } else { v.first };
+                        let (a, b) = (keep.min(target), keep.max(target));
+                        for d in a.iter_days().take_while(|d| *d <= b) {
+                            model.insert(d, v.word().into());
+                        }
+                        said = target != at;
+                    }
+                    (4, Some(v)) if cells.iter().any(|c| c.1 == v.first) => {
+                        let r = cells.iter().find(|c| c.1 == v.first).unwrap().0;
+                        h.click(pos2(r.left() + 36., r.top() + 20.));
+                        assert!(h.app.extra.vacations.edit.is_some(), "{seed} {step}");
+                        let word = ["집", "여행", " ", "휴가"][roll(4)];
+                        h.frame(vec![Event::Text(word.into())]);
+                        h.key(Key::Enter);
+                        let word = if word == " " { WORD } else { word };
+                        for d in v.first.iter_days().take_while(|d| *d <= v.last) {
+                            model.insert(d, word.into());
+                        }
+                        if word == v.word() {
+                            continue;
+                        }
+                    }
+                    (5, _) => {
+                        let mine = matches!(h.app.undo, Some((_, message::Undo::Vacations(_))));
+                        assert_eq!(mine, before.is_some(), "{seed} {step}");
+                        if let Some((_, undo)) = h.app.undo.take() {
+                            h.app.take_back(undo);
+                            model = before.take().unwrap();
+                        }
+                        assert_eq!(days(&h.app), model, "{seed} {step}");
+                        continue;
+                    }
+                    _ => continue,
+                }
+                assert_eq!(days(&h.app), model, "{seed} {step} {what} {day} {target}");
+                if model != was || said {
+                    before = said.then_some(was);
+                }
+                assert_eq!(h.app.data.notes.len(), 1);
+                let n = &h.app.data.notes[0];
+                assert_eq!((n.date, n.duration), (Some(d("2026-12-15")), 9));
+                assert!(h.app.range_drag.is_none() && h.app.band_resize.is_none());
+            }
+        }
+    }
+
+    /// With two weeks on the screen, [휴] in the second one does not move
+    /// the days away from under the pointer.
+    #[test]
+    fn days_off_can_be_marked_one_after_the_other_in_two_weeks() {
+        let mut h = Hand::new();
+        h.app.prefs.cal_weeks = 2;
+        h.frame(vec![]);
+        for day in ["2026-12-09", "2026-12-10", "2026-12-11"] {
+            let at = h.cell(day).center();
+            h.go(at);
+            h.click(h.at("휴"));
+            assert_eq!(h.cell(day).center(), at);
+        }
+        assert_eq!(h.list(), ["9~11 휴가"]);
+    }
+
     #[test]
     fn vacations_and_days_are_saved_with_the_memos() {
         let mut a = App::sample(d("2026-12-16"));
