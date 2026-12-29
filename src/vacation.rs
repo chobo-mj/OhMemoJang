@@ -1066,6 +1066,35 @@ mod tests {
         }
     }
 
+    /// The month turned while a box is carried or its end is pulled, over
+    /// the year's end.
+    #[test]
+    fn a_box_goes_into_a_month_turned_to_meanwhile() {
+        let line = |r: Rect| pos2(r.center().x, r.top() + 26.);
+        for (end, want) in [
+            (false, ("2027-01-14", "2027-01-15")),
+            (true, ("2026-12-28", "2027-01-15")),
+        ] {
+            let mut h = Hand::new();
+            h.app.toggle_vacation(d("2026-12-28"));
+            h.app.toggle_vacation(d("2026-12-29"));
+            h.frame(vec![]);
+            let r = h.cell("2026-12-29");
+            let from = if end {
+                pos2(r.right() - 4., r.top() + 26.)
+            } else {
+                line(r)
+            };
+            h.drag(from, line(h.cell("2026-12-30")));
+            h.app.month = d("2027-01-01");
+            h.frame(vec![]);
+            let to = line(h.cell("2027-01-15"));
+            h.go(to);
+            h.drop(to);
+            assert_eq!(h.app.extra.vacations.list, [v(want.0, want.1, WORD)]);
+        }
+    }
+
     /// With two weeks on the screen, [휴] in the second one does not move
     /// the days away from under the pointer.
     #[test]
