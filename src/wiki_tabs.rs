@@ -467,6 +467,80 @@ mod tests {
         }
     }
 
+    /// One press ends the writing of a name and already does its work.
+    #[test]
+    fn a_tab_is_opened_or_dragged_while_another_is_being_renamed() {
+        let press = |at, pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let moved = egui::Event::PointerMoved;
+        for drag in [false, true] {
+            let mut a = app(4);
+            a.extra.wiki_tabs[0] = "이름이 조금 더 긴 탭".into();
+            let ctx = egui::Context::default();
+            let mut time = 0.;
+            let mut frame = |a: &mut App, events: Vec<egui::Event>| {
+                time += 0.1;
+                let input = egui::RawInput {
+                    time: Some(time),
+                    events,
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), Vec2::new(700., 300.))),
+                    ..Default::default()
+                };
+                a.targets.clear();
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| a.wiki_tabs_bar(ui));
+                });
+                let tab = |t: &dragging::Target| match t.kind {
+                    dragging::Destination::WikiTab(k) => (k, t.rect),
+                    _ => unreachable!(),
+                };
+                a.targets
+                    .iter()
+                    .map(tab)
+                    .collect::<std::collections::HashMap<_, _>>()
+            };
+            a.extra.wiki_rename = Some(WikiRename::Tab(0));
+            a.extra.wiki_rename_focus = true;
+            frame(&mut a, vec![]);
+            frame(&mut a, vec![egui::Event::Text("가".into())]);
+            assert!(a.extra.wiki_tabs[0].contains('가'), "written in");
+            let tabs = frame(&mut a, vec![]);
+            let at = tabs[&3].center();
+            frame(&mut a, vec![moved(at), press(at, true)]);
+            if drag {
+                let tabs = frame(&mut a, vec![moved(at + Vec2::new(-20., 0.))]);
+                let to = tabs[&1].left_center() + Vec2::new(5., 0.);
+                frame(&mut a, vec![moved(to)]);
+                frame(&mut a, vec![press(to, false)]);
+                assert_eq!(a.shown_wiki_tabs(), [0, 3, 1, 2]);
+            } else {
+                frame(&mut a, vec![press(at, false)]);
+                assert_eq!(a.extra.wiki_tab, 3);
+            }
+            assert!(a.extra.wiki_rename.is_none());
+        }
+    }
+
+    #[test]
+    fn a_hidden_tab_that_was_deleted_comes_back_into_the_bar() {
+        let mut a = app(3);
+        a.data.notes[0].wiki = true;
+        a.data.notes[0].folder = None;
+        a.data.notes[0].wiki_tab = Some(1);
+        a.hide_wiki_tab(1);
+        // It is open once more, and deleted there.
+        a.open_wiki_tab(1);
+        a.trash_wiki_tab(1);
+        a.open_wiki_tab(a.first_wiki_tab());
+        assert_eq!(a.shown_wiki_tabs(), [0, 2]);
+        a.restore_note(0);
+        assert_eq!(a.shown_wiki_tabs(), [0, 1, 2]);
+    }
+
     /// Pictures of the bar: a tab on its way, the hidden ones, and the menu.
     #[test]
     #[ignore]
