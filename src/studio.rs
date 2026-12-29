@@ -2114,7 +2114,10 @@ impl App {
                         Mode::Sticker => !focused || self.data.notes[i].body.contains('\n'),
                         _ => crate::ui::keyboard_left(ctx),
                     };
-                    if written && (w.dock.is_none() || w.stay.out || focused || w.edge_busy) {
+                    // Folded or closed, the caret may still be in the text.
+                    let ends = w.is_folded() || !w.open;
+                    let used = w.dock.is_none() || w.stay.out || focused || w.edge_busy;
+                    if ends || (written && used) {
                         self.name_by_first_line(i);
                     }
                 }
@@ -2748,6 +2751,50 @@ pub fn project_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// One line written, and the button pressed with the caret still in it:
+    /// the folded memo, its tab and the lists show that line, not "새 메모".
+    #[test]
+    fn a_line_just_written_names_the_memo_that_is_folded_or_closed() {
+        // The buttons at the right of its top.
+        for (x, folds) in [(344., true), (376., false)] {
+            let mut a = App::sample(Local::now().date_naive());
+            let i = a.new_sticker();
+            let ctx = egui::Context::default();
+            ctx.set_embed_viewports(false);
+            let [press, release] = crate::picture::Camera::click(Pos2::new(x, 18.));
+            for events in [
+                vec![],
+                vec![],
+                vec![egui::Event::Text("우유 사기".into())],
+                press,
+                release,
+                vec![],
+            ] {
+                egui::Context::set_immediate_viewport_renderer(move |ctx, window| {
+                    let id = window.ids.this;
+                    let mut input = egui::RawInput {
+                        viewport_id: id,
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400., 400.))),
+                        ..Default::default()
+                    };
+                    input.viewports.entry(id).or_default().focused = Some(true);
+                    if id == viewport(i) {
+                        input.events = events.clone();
+                    }
+                    let mut draw = window.viewport_ui_cb;
+                    let _ = ctx.run(input, |ctx| draw(ctx));
+                });
+                let _ = ctx.run(Default::default(), |ctx| {
+                    a.studio.edge.main_blocked = true;
+                    a.render_note_windows(ctx);
+                });
+            }
+            assert_eq!(a.data.notes[i].body, "우유 사기");
+            let w = &a.studio.windows[&i];
+            assert_eq!((w.is_folded(), w.open), (folds, folds));
+            assert_eq!(a.data.notes[i].title, "우유 사기");
+        }
+    }
     #[test]
     fn the_daily_memos_do_not_take_the_keyboard() {
         let today = daily_day(daily_now());
