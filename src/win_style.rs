@@ -1069,6 +1069,7 @@ mod tests {
             ctx.data_mut(|d| d.insert_temp(key, h as isize));
         }
         // The calendar is drawn before the memos, which have the keyboard.
+        let keys = std::cell::Cell::new(memo);
         let frame = |to: HWND, events: Vec<Event>| {
             for h in all {
                 let mut input = egui::RawInput {
@@ -1078,7 +1079,7 @@ mod tests {
                 if h == to {
                     input.events = events.clone();
                 }
-                input.viewports.entry(id(h)).or_default().focused = Some(h == memo);
+                input.viewports.entry(id(h)).or_default().focused = Some(h == keys.get());
                 let _ = ctx.run(input, note_host);
             }
             host(&ctx).unwrap().hwnd as HWND
@@ -1094,6 +1095,8 @@ mod tests {
             assert_eq!(frame(calendar, vec![button(pressed)]), calendar);
         }
         assert_eq!(frame(memo, vec![]), calendar);
+        // From what is asked there the keyboard goes back to the memo.
+        assert_eq!(crate::chrome::owner(&ctx), Some(memo as isize));
         for used in [
             button(true),
             Event::Text("가".into()),
@@ -1102,6 +1105,10 @@ mod tests {
             assert_eq!(frame(memo, vec![used]), memo);
             assert_eq!(frame(calendar, vec![button(true)]), calendar);
         }
+        // Another program has it.
+        keys.set(std::ptr::null_mut());
+        frame(calendar, vec![button(true)]);
+        assert_eq!(crate::chrome::owner(&ctx), Some(calendar as isize));
         close(&all);
     }
 
