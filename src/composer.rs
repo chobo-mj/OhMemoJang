@@ -7,6 +7,11 @@ use eframe::egui::{
 };
 use std::{hash::Hash, ops::Range, path::Path};
 
+mod cell_look;
+mod links;
+mod table_bar;
+use cell_look::{Look, Looks};
+
 /// Fonts offered throughout the app (the toolbar's font picker, the
 /// settings page's font pills), each mapped from a file under
 /// `C:/Windows/Fonts` by `main.rs`'s font loader. `index` selects a face
@@ -93,7 +98,7 @@ pub struct Span {
     pub range: Range<usize>,
     pub format: Format,
 }
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Cell {
     pub text: String,
     pub format: Format,
@@ -111,6 +116,8 @@ pub struct Cell {
     /// Text color (RGB); none keeps the theme's text color.
     pub text_color: Option<[u8; 3]>,
     pub align: CellAlign,
+    /// Font size in the memo's unit; none follows the memo's.
+    pub size: Option<f32>,
 }
 /// Horizontal alignment of a cell's text. `Default` reads as left.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -165,18 +172,46 @@ impl Cell {
             fill: None,
             text_color: None,
             align: CellAlign::Default,
+            size: None,
+        }
+    }
+    /// An empty cell that looks like this one.
+    pub(crate) fn blank_like(&self) -> Self {
+        Self {
+            text: String::new(),
+            col_span: 1,
+            row_span: 1,
+            covered: false,
+            ..self.clone()
         }
     }
 }
+/// Font sizes a memo or a cell can have: 6 to 48 points.
+pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 8. ..=64.;
 /// The cell's fill and the color its text is drawn in: its own text color,
 /// else black or white for contrast against its fill, else the theme's.
 fn cell_colors(cell: &Cell, theme_text: Color32) -> (Option<Color32>, Color32) {
+    let luma = |c: Color32| {
+        (299 * u32::from(c.r()) + 587 * u32::from(c.g()) + 114 * u32::from(c.b())) / 1000
+    };
     let fill = cell.fill.map(|c| Color32::from_rgb(c[0], c[1], c[2]));
     let text = match (cell.text_color, fill) {
-        (Some(c), _) => Color32::from_rgb(c[0], c[1], c[2]),
+        (Some(c), _) => {
+            let own = Color32::from_rgb(c[0], c[1], c[2]);
+            // Black on a dark memo and white on a light one cannot be read.
+            let lost = if luma(theme_text) > 140 {
+                luma(own) < 40
+            } else {
+                luma(own) > 240
+            };
+            if lost && fill.is_none() {
+                theme_text
+            } else {
+                own
+            }
+        }
         (None, Some(f)) => {
-            let luma = (299 * f.r() as u32 + 587 * f.g() as u32 + 114 * f.b() as u32) / 1000;
-            if luma > 140 {
+            if luma(f) > 140 {
                 Color32::BLACK
             } else {
                 Color32::WHITE
@@ -221,7 +256,6 @@ impl Table {
             positioned: false,
         }
     }
-    /// `row_manual` always has one entry per row.
     /// Every row as long as the longest, with a width for each column: what
     /// the editor counts on. A saved table may be another way (tables of old
     /// versions had rows of any length), and must not end the program.
@@ -236,6 +270,7 @@ impl Table {
             for (c, cell) in row.iter_mut().enumerate() {
                 cell.row_span = cell.row_span.clamp(1, rows - r);
                 cell.col_span = cell.col_span.clamp(1, columns - c);
+                cell.size = cell.size.filter(|s| FONT_SIZES.contains(s));
             }
         }
         let usual = self.col_widths.first().copied().unwrap_or(120.);
@@ -245,9 +280,18 @@ impl Table {
                 *w = 120.;
             }
         }
+        if !(8. ..=4000.).contains(&self.row_height) {
+            self.row_height = 32.;
+        }
         self.row_manual.resize(rows, 0.);
+        for h in &mut self.row_manual {
+            if !(0. ..=4000.).contains(h) {
+                *h = 0.;
+            }
+        }
         self
     }
+    /// `row_manual` always has one entry per row.
     pub fn fit_rows(&mut self) {
         self.row_manual.resize(self.cells.len(), 0.);
     }
@@ -620,6 +664,22 @@ impl UndoStack {
         }
         self.push("본문 편집", UndoKind::Body { tab, text, spans }, now);
     }
+    /// A change of the look of some cells. One that follows the mouse
+    /// (`live`: a color being mixed) is one step until it rests.
+    fn push_look(&mut self, look: Look, live: bool, before: UndoKind, now: f64) {
+        let label = look.label();
+        if let (true, true, Some(last)) = (live, self.redo.is_empty(), self.entries.last_mut()) {
+            if let (UndoKind::Table { tab, bi, .. }, UndoKind::Table { tab: t, bi: b, .. }) =
+                (&last.kind, &before)
+            {
+                if (tab, bi, last.label) == (t, b, label) && now - last.at < 1. {
+                    last.at = now;
+                    return;
+                }
+            }
+        }
+        self.push(label, before, now);
+    }
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -672,7 +732,6 @@ pub struct Document {
     tab_scroll: usize,
     ime: bool,
     zoom_until: f64,
-    aliases: Vec<(String, String)>,
     first_tab_changed: bool,
     selected_picture: Option<u32>,
     /// Where a right click on the picture asked for its toolbar.
@@ -681,6 +740,9 @@ pub struct Document {
     /// to (list helpers, undo, pastes) is followed here.
     last_caret: usize,
     tsel: Option<TSel>,
+    /// A tool of the memo was used on the selected cells: the keyboard stays
+    /// with them.
+    keep_cells: bool,
     undo: UndoStack,
     undo_cursor: Option<usize>,
     /// The text takes the keyboard (back) in the next frame.
@@ -714,12 +776,12 @@ impl Default for Document {
             tab_scroll: 0,
             ime: false,
             zoom_until: 0.,
-            aliases: vec![],
             first_tab_changed: false,
             selected_picture: None,
             picture_tool_at: None,
             last_caret: 0,
             tsel: None,
+            keep_cells: false,
             undo: UndoStack::default(),
             undo_cursor: None,
             undo_focus: false,
@@ -1073,9 +1135,56 @@ impl Document {
         }
         tab.spans.extend(runs);
     }
-    /// Color (`highlight`: false) or highlight the selected text. With
-    /// nothing selected, the color is for what is typed next.
+    /// The selected cells of the tab that is shown: which block, and where.
+    fn selected_cells(&self) -> Option<(usize, crate::table_edit::Rng)> {
+        let table = |bi: usize| match self.tabs.get(self.active)?.blocks.get(bi)? {
+            Block::Table(t) => Some(t),
+            Block::Picture(_) => None,
+        };
+        let inside =
+            |t: &Table, (r, c): (usize, usize)| r < t.cells.len() && c < crate::table_edit::cols(t);
+        if let Some(s) = self.tsel.as_ref().filter(|s| s.tab == self.active) {
+            let t = table(s.bi).filter(|t| inside(t, s.anchor) && inside(t, s.head))?;
+            return Some((s.bi, s.range(t)));
+        }
+        let (bi, r, c) = self.selected_cell?;
+        let t = table(bi).filter(|t| inside(t, (r, c)))?;
+        Some((bi, crate::table_edit::span_rect(t, r, c)))
+    }
+    fn cell_looks(&self) -> Option<Looks> {
+        let (bi, rng) = self.selected_cells()?;
+        match &self.tabs[self.active].blocks[bi] {
+            Block::Table(t) => Some(Looks::of(t, rng)),
+            Block::Picture(_) => None,
+        }
+    }
+    /// Changes the look of the selected cells, as one step to undo. False
+    /// when no cell is selected.
+    fn look_at_cells(&mut self, look: Look, live: bool, now: f64) -> bool {
+        let Some((bi, rng)) = self.selected_cells() else {
+            return false;
+        };
+        let tab = self.active;
+        if let Block::Table(t) = &mut self.tabs[tab].blocks[bi] {
+            let typing = self.tsel.as_ref().filter(|s| s.editing);
+            let before = before_look(t, typing, (tab, bi));
+            look.apply(t, rng);
+            self.undo.push_look(look, live, before, now);
+        }
+        true
+    }
+    /// Color (`highlight`: false) or highlight the selected text; of cells,
+    /// the text color or the fill. With nothing selected, the color is for
+    /// what is typed next.
     pub fn paint_selection(&mut self, highlight: bool, k: u8) {
+        let look = if highlight {
+            Look::Fill(cell_look::color_at(k, &HIGHLIGHTS))
+        } else {
+            Look::Ink(cell_look::color_at(k, &TEXT_COLORS))
+        };
+        if self.look_at_cells(look, false, f64::NEG_INFINITY) {
+            return;
+        }
         let set = |f: &mut Format| {
             if highlight {
                 f.highlight = k;
@@ -1083,14 +1192,14 @@ impl Document {
                 f.color = k;
             }
         };
-        if self.selected_cell.is_some() || self.selection.is_empty() {
+        if self.selection.is_empty() {
             set(&mut self.format);
         } else {
             self.restyle(set);
         }
     }
     fn paint_selection_with_history(&mut self, highlight: bool, index: u8, now: f64) {
-        if self.selection.is_empty() || self.selected_cell.is_some() {
+        if self.selection.is_empty() || self.selected_cells().is_some() {
             self.paint_selection(highlight, index);
             return;
         }
@@ -1107,8 +1216,12 @@ impl Document {
     }
 
     pub fn toggle_format(&mut self, kind: usize) {
+        if let Some(now) = self.cell_looks() {
+            self.look_at_cells(Look::toggle(kind, &now), false, f64::NEG_INFINITY);
+            return;
+        }
         // On a selection: on unless every selected character has it.
-        let on = if self.selected_cell.is_none() && !self.selection.is_empty() {
+        let on = if !self.selection.is_empty() {
             let tab = &self.tabs[self.active];
             let chars = tab.body.chars().count();
             let winner = winning_spans(&tab.spans, chars);
@@ -1123,17 +1236,14 @@ impl Document {
         self.set_format(kind, on);
     }
     /// Turn one style (`kind`: 0 bold, 1 italic, 2 underline, 3 strike) on
-    /// or off for the selection (or the selected table cell), and for what
-    /// is typed next.
+    /// or off for the selected cells, or for the selection and what is typed
+    /// next.
     fn set_format(&mut self, kind: usize, on: bool) {
+        if self.look_at_cells(Look::Flag(kind, on), false, f64::NEG_INFINITY) {
+            return;
+        }
         *flag(&mut self.format, kind) = on;
-        if let Some((b, r, c)) = self.selected_cell {
-            if let Some(Block::Table(t)) = self.tabs[self.active].blocks.get_mut(b) {
-                if let Some(cell) = t.cells.get_mut(r).and_then(|r| r.get_mut(c)) {
-                    cell.format = self.format.clone();
-                }
-            }
-        } else if !self.selection.is_empty() {
+        if !self.selection.is_empty() {
             // Only this one style changes; colors and the other styles of
             // each selected character stay.
             self.restyle(|f| *flag(f, kind) = on);
@@ -1144,9 +1254,15 @@ impl Document {
     /// has it, a color only when they share it), or of what is typed next.
     pub fn font_choice(&self) -> FontChoice {
         let tab = self.active.min(self.tabs.len().saturating_sub(1));
-        let cell = self.selected_cell.filter(|_| tab == self.active);
+        let cells = self.selected_cells().filter(|_| tab == self.active);
         let mut start = self.format.clone();
-        if let (None, Some(t)) = (cell, self.tabs.get(tab)) {
+        if let Some(looks) = self.cell_looks().filter(|_| cells.is_some()) {
+            start = Format {
+                color: cell_look::index_of(looks.ink, &TEXT_COLORS),
+                highlight: cell_look::index_of(looks.fill, &HIGHLIGHTS),
+                ..looks.format
+            };
+        } else if let Some(t) = self.tabs.get(tab) {
             let chars = t.body.chars().count();
             let range = self.selection.start.min(chars)..self.selection.end.min(chars);
             if !range.is_empty() {
@@ -1180,7 +1296,7 @@ impl Document {
             start,
             tab,
             selection: self.selection.clone(),
-            cell,
+            cells,
         }
     }
     /// The font dialog's "확인": the font and size for the whole memo, and
@@ -1198,14 +1314,22 @@ impl Document {
         }
         // The text may have been clicked elsewhere while the dialog was
         // open: the styles go to what was selected when it opened.
-        let (selection, cell) = (self.selection.clone(), self.selected_cell);
+        let selection = self.selection.clone();
+        let cells = (self.tsel.clone(), self.selected_cell);
         if c.tab == self.active {
             self.selection = c.selection.clone();
-            self.selected_cell = c.cell;
+            (self.tsel, self.selected_cell) = (None, None);
+            if let Some((bi, (r0, c0, r1, c1))) = c.cells {
+                let head = (r1, c1);
+                self.tsel = Some(TSel {
+                    head,
+                    ..TSel::at(c.tab, bi, (r0, c0))
+                });
+            }
         } else {
             let end = self.selection.end;
             self.selection = end..end;
-            self.selected_cell = None;
+            (self.tsel, self.selected_cell) = (None, None);
         }
         let (mut now, mut was) = (c.format.clone(), c.start.clone());
         for kind in 0..4 {
@@ -1222,17 +1346,9 @@ impl Document {
                 self.paint_selection(highlight, new);
             }
         }
-        if let Some((b, r, col)) = self.selected_cell {
-            // A cell keeps its colors in its own format.
-            if let Some(Block::Table(t)) = self.tabs[self.active].blocks.get_mut(b) {
-                if let Some(cell) = t.cells.get_mut(r).and_then(|r| r.get_mut(col)) {
-                    cell.format = self.format.clone();
-                }
-            }
-        }
+        (self.tsel, self.selected_cell) = cells;
         if c.tab == self.active {
             self.selection = selection;
-            self.selected_cell = cell;
         }
     }
 }
@@ -1258,7 +1374,7 @@ pub struct FontChoice {
     start: Format,
     tab: usize,
     selection: Range<usize>,
-    cell: Option<(usize, usize, usize)>,
+    cells: Option<(usize, crate::table_edit::Rng)>,
 }
 impl FontChoice {
     /// The text the preview shows: the selection's first line (up to 24
@@ -1267,7 +1383,7 @@ impl FontChoice {
         let picked = doc
             .tabs
             .get(self.tab)
-            .filter(|_| self.cell.is_none() && !self.selection.is_empty())
+            .filter(|_| self.cells.is_none() && !self.selection.is_empty())
             .map(|t| {
                 t.body
                     .chars()
@@ -1630,7 +1746,7 @@ fn content_impl(
     if std::mem::take(&mut doc.undo_focus) {
         ui.memory_mut(|m| m.request_focus(text_id));
     }
-    let before = doc.tabs[doc.active].body.clone();
+    let mut before = doc.tabs[doc.active].body.clone();
     let spans_before = doc.tabs[doc.active].spans.clone();
     let now = ui.input(|i| i.time);
     let mut table_undo_done = false;
@@ -2009,8 +2125,10 @@ fn content_impl(
             }
             paint_found(ui, doc, &output, marks);
             paint_pictures(ui, doc, id, &output, &pictures);
-            paint_tables(ui, doc, id, &output, &tables, &font, &bold_font);
-            show_links(ui, doc, id);
+            if paint_tables(ui, doc, id, &output, &tables, &font, &bold_font) {
+                // The text and its formats went along already.
+                before.clone_from(&doc.tabs[doc.active].body);
+            }
             show_blocks(ui, doc, id);
             output
         })
@@ -2137,8 +2255,14 @@ fn content_impl(
             );
         }
     }
+    links::open_under_mouse(
+        ui,
+        &output.response,
+        &output.galley,
+        output.galley_pos,
+        true,
+    );
     // A right click on a web address in the text: the menu offers the link.
-    let menu_link = id.with("menu_link");
     if output.response.secondary_clicked() {
         let link = output.response.interact_pointer_pos().and_then(|p| {
             let at = output
@@ -2148,24 +2272,12 @@ fn content_impl(
                 .index;
             url_at(&doc.tabs[doc.active].body, at)
         });
-        ui.data_mut(|d| d.insert_temp(menu_link, link));
+        links::offer(ui, output.response.id, link);
     }
     let response = output.response;
     crate::float::context_menu(&response, 220., |ui| {
-        if let Some(url) = ui
-            .data(|d| d.get_temp::<Option<String>>(menu_link))
-            .flatten()
-        {
-            if ui.button("링크 열기").clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(url.clone()));
-                ui.close_menu();
-            }
-            if ui.button("링크 주소 복사").clicked() {
-                ui.ctx().copy_text(url);
-                doc.status = "링크 주소를 복사했어요".into();
-                ui.close_menu();
-            }
-            ui.separator();
+        if links::menu(ui, response.id) {
+            doc.status = "링크 주소를 복사했어요".into();
         }
         for (label, keys, event) in [
             ("잘라내기", "Ctrl+X", egui::Event::Cut),
@@ -2662,35 +2774,13 @@ pub fn view(ui: &mut egui::Ui, legacy: &str, doc: &Document, id: impl Hash) {
         ui.visuals().text_color(),
     );
     job.wrap.max_width = ui.available_width();
-    let label = ui.add(egui::Label::new(job).selectable(true));
+    let label = links::label(ui, job);
     crate::float::context_menu(&label, 160., |ui| {
+        links::menu(ui, label.id);
         if ui.button("본문 복사").clicked() {
             ui.ctx().copy_text(body.to_owned());
         }
     });
-    let links = urls(body);
-    if !links.is_empty() {
-        ui.horizontal_wrapped(|ui| {
-            for url in links {
-                let name = doc
-                    .aliases
-                    .iter()
-                    .find(|(address, _)| address == &url)
-                    .map(|(_, name)| name.as_str())
-                    .unwrap_or(&url);
-                let r = ui
-                    .link(short(name, 36))
-                    .on_hover_text(format!("{url}\nCtrl+클릭: 주소 복사"));
-                if r.clicked() {
-                    if ui.input(|i| i.modifiers.ctrl) {
-                        ui.ctx().copy_text(url);
-                    } else {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-                    }
-                }
-            }
-        });
-    }
     for (bi, block) in tab.blocks.iter().enumerate() {
         ui.add_space(6.);
         match block {
@@ -2700,46 +2790,7 @@ pub fn view(ui: &mut egui::Ui, legacy: &str, doc: &Document, id: impl Hash) {
                 }
                 egui::ScrollArea::horizontal()
                     .id_salt(id.with(("view_table", active, bi)))
-                    .show(ui, |ui| {
-                        egui::Grid::new(id.with(("view_grid", active, bi)))
-                            .spacing([1., 1.])
-                            .striped(true)
-                            .show(ui, |ui| {
-                                for row in &table.cells {
-                                    for (c, cell) in row.iter().enumerate() {
-                                        if cell.covered {
-                                            continue;
-                                        }
-                                        let width: f32 = table
-                                            .col_widths
-                                            .get(c..(c + cell.col_span).min(table.col_widths.len()))
-                                            .map(|ws| ws.iter().sum())
-                                            .unwrap_or(120.)
-                                            .max(60.);
-                                        egui::Frame::NONE
-                                            .inner_margin(6.)
-                                            .stroke(Stroke::new(
-                                                1.0_f32,
-                                                ui.visuals().widgets.noninteractive.bg_stroke.color,
-                                            ))
-                                            .show(ui, |ui| {
-                                                ui.set_width(width);
-                                                let mut job = layout(
-                                                    &cell.text,
-                                                    &[],
-                                                    &cell.format,
-                                                    font.clone(),
-                                                    bold.clone(),
-                                                    ui.visuals().text_color(),
-                                                );
-                                                job.wrap.max_width = width;
-                                                ui.add(egui::Label::new(job).selectable(true));
-                                            });
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-                    });
+                    .show(ui, |ui| table_view(ui, table, doc));
             }
             Block::Picture(picture) => {
                 if picture.width == 0 || picture.height == 0 {
@@ -3071,6 +3122,36 @@ fn toolbar_height(width: f32, count: usize) -> f32 {
     rows as f32 * 28. + rows.saturating_sub(1) as f32 * 2.
 }
 fn toolbar(ui: &mut egui::Ui, doc: &mut Document, id: Id, opacity: bool) -> egui::Response {
+    // While cells are selected the tools are for them.
+    let looks = doc.cell_looks();
+    let mut picked = None;
+    let response = toolbar_tools(ui, doc, id, opacity, looks.as_ref(), &mut picked);
+    if let Some((look, live)) = picked {
+        doc.look_at_cells(look, live, ui.input(|i| i.time));
+    }
+    if looks.is_some() {
+        let pointer = ui.input(|i| {
+            let used = i.pointer.any_pressed() || i.pointer.any_released();
+            i.pointer.interact_pos().filter(|_| used)
+        });
+        doc.keep_cells |= pointer.is_some_and(|p| response.rect.contains(p));
+    }
+    response
+}
+fn toolbar_tools(
+    ui: &mut egui::Ui,
+    doc: &mut Document,
+    id: Id,
+    opacity: bool,
+    looks: Option<&Looks>,
+    picked: &mut cell_look::Picked,
+) -> egui::Response {
+    let shown = looks.map_or(&doc.format, |l| &l.format).clone();
+    // None: the cells differ.
+    let size = match looks {
+        Some(l) => l.size.map(|s| s.unwrap_or(doc.font_size)),
+        None => Some(doc.font_size),
+    };
     let width = ui.available_width().min(ui.clip_rect().width()).max(28.);
     let tools: Vec<Tool> = TOOLS
         .into_iter()
@@ -3088,35 +3169,37 @@ fn toolbar(ui: &mut egui::Ui, doc: &mut Document, id: Id, opacity: bool) -> egui
                 for tool in tools {
                     let (label, selected) = match tool {
                         Tool::Font => (format!("글꼴 · {}", doc.font_name), false),
-                        Tool::Size => {
-                            (format!("글자 크기 · {:.0} pt", doc.font_size * 0.75), false)
-                        }
+                        Tool::Size => match size {
+                            Some(size) => (format!("글자 크기 · {:.0} pt", size * 0.75), false),
+                            None => ("글자 크기".into(), false),
+                        },
                         Tool::Bold => (
                             format!("굵게 · {}", crate::keys::combo(crate::keys::Action::Bold)),
-                            doc.format.bold,
+                            shown.bold,
                         ),
                         Tool::Italic => (
                             format!(
                                 "기울임 · {}",
                                 crate::keys::combo(crate::keys::Action::Italic)
                             ),
-                            doc.format.italic,
+                            shown.italic,
                         ),
                         Tool::Underline => (
                             format!(
                                 "밑줄 · {}",
                                 crate::keys::combo(crate::keys::Action::Underline)
                             ),
-                            doc.format.underline,
+                            shown.underline,
                         ),
-                        Tool::Strike => ("취소선".into(), doc.format.strike),
+                        Tool::Strike => ("취소선".into(), shown.strike),
+                        Tool::Color if looks.is_some() => ("글자 색 · 채우기".into(), false),
                         Tool::Color => ("글자 색 · 형광펜".into(), false),
                         Tool::Opacity => {
                             (format!("메모 투명도 · {:.0}%", doc.opacity * 100.), false)
                         }
                     };
-                    let size_text =
-                        (tool == Tool::Size).then(|| format!("{:.0}", doc.font_size * 0.75));
+                    let size_text = (tool == Tool::Size)
+                        .then(|| size.map_or("–".into(), |s| format!("{:.0}", s * 0.75)));
                     let response = tool_button(ui, tool, &label, selected, size_text);
                     match tool {
                         Tool::Bold | Tool::Italic | Tool::Underline | Tool::Strike => {
@@ -3146,6 +3229,11 @@ fn toolbar(ui: &mut egui::Ui, doc: &mut Document, id: Id, opacity: bool) -> egui
                                 },
                                 |ui| {
                                     ui.set_min_width(170.);
+                                    if let Some(looks) = looks {
+                                        if cell_tool(ui, tool, looks, picked) {
+                                            return;
+                                        }
+                                    }
                                     match tool {
                                         Tool::Font => {
                                             ui.strong("글꼴");
@@ -3270,6 +3358,27 @@ fn toolbar(ui: &mut egui::Ui, doc: &mut Document, id: Id, opacity: bool) -> egui
         },
     )
     .response
+}
+/// What a tool offers for the selected cells; false: the same as for text.
+fn cell_tool(ui: &mut egui::Ui, tool: Tool, looks: &Looks, picked: &mut cell_look::Picked) -> bool {
+    match tool {
+        Tool::Size => {
+            ui.strong("글자 크기");
+            *picked = cell_look::size_panel(ui, looks);
+        }
+        Tool::Color => {
+            ui.strong("글자 색");
+            *picked = cell_look::ink_panel(ui, looks);
+            ui.add_space(4.);
+            ui.strong("채우기");
+            *picked = picked.or(cell_look::fill_panel(ui, looks));
+        }
+        _ => return false,
+    }
+    if picked.is_some_and(|(_, live)| !live) {
+        ui.memory_mut(|m| m.close_popup());
+    }
+    true
 }
 /// "투명도" with its slider and four presets, for a memo window's
 /// right-click menus. Returns whether the pointer is on it (a menu that
@@ -3649,51 +3758,6 @@ fn tabs(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
             doc.rename = None;
         }
     }
-}
-fn show_links(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
-    let urls = urls(&doc.tabs[doc.active].body);
-    if urls.is_empty() {
-        return;
-    }
-    ui.horizontal_wrapped(|ui| {
-        for url in urls {
-            let pos = doc
-                .aliases
-                .iter()
-                .position(|(u, _)| u == &url)
-                .unwrap_or_else(|| {
-                    doc.aliases.push((url.clone(), url.clone()));
-                    doc.aliases.len() - 1
-                });
-            let r = ui
-                .link(short(&doc.aliases[pos].1, 32))
-                .on_hover_text(format!("{url}\nCtrl+클릭: 주소 복사 · 우클릭: 이름 변경"));
-            if r.clicked() {
-                if ui.input(|i| i.modifiers.ctrl) {
-                    ui.ctx().copy_text(url.clone());
-                    doc.status = "링크 주소를 복사했어요".into();
-                } else {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(url.clone()));
-                }
-            }
-            crate::float::context_menu(&r, 200., |ui| {
-                ui.label("하이퍼링크 이름");
-                ui.add(
-                    egui::TextEdit::singleline(&mut doc.aliases[pos].1)
-                        .id(id.with(("alias", pos)))
-                        .desired_width(170.),
-                );
-                if ui.button("링크 열기").clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(url.clone()));
-                    ui.close_menu();
-                }
-                if ui.button("주소 복사").clicked() {
-                    ui.ctx().copy_text(url.clone());
-                    ui.close_menu();
-                }
-            });
-        }
-    });
 }
 /// Marks what the find bar found: every match, and the current one stronger.
 fn paint_found(
@@ -4215,17 +4279,11 @@ fn paint_pictures(
         doc.picture_tool_at = None;
     }
 }
-/// A positioned table's rough rendered height below its grid: the
-/// row/column/merge toolbar plus the surrounding spacing. Not exact (the
-/// toolbar's real height depends on the active theme's button metrics),
-/// but close enough that reserving this much room in the text rarely
-/// leaves a visible gap or overlap.
-const TABLE_TOOLBAR_H: f32 = 30.;
 #[derive(Clone, Copy, PartialEq)]
 struct TableSize {
     key: char,
-    /// The table's full, unclamped size: its grid (every column width
-    /// summed, every row's height) plus the toolbar. May be wider than
+    /// The table's full, unclamped size: every column width summed, every
+    /// row's height. May be wider than
     /// any wrap width `at` is asked for; `table_widget`'s own horizontal
     /// scroll area is what actually keeps it from overflowing.
     content: Vec2,
@@ -4249,9 +4307,7 @@ fn table_sizes_with(tab: &Tab, zoom: f32, measured: &dyn Fn(u32) -> Option<f32>)
                 key: placeholder(t.id),
                 content: Vec2::new(
                     t.col_widths.iter().sum::<f32>() * zoom + t.col_widths.len() as f32 + 2.,
-                    measured(t.id).unwrap_or({
-                        (t.row_height * zoom + 1.) * t.cells.len() as f32 + TABLE_TOOLBAR_H
-                    }),
+                    measured(t.id).unwrap_or((t.row_height * zoom + 1.) * t.cells.len() as f32),
                 ),
             }),
             _ => None,
@@ -4360,6 +4416,8 @@ struct TableCtx<'a> {
     bi: usize,
     ime: bool,
     now: f64,
+    /// The keyboard stays with the selected cells (see `keep_cells`).
+    keep: bool,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum TAct {
@@ -4377,66 +4435,19 @@ enum TAct {
     Unmerge,
     EqualCols,
     EqualRows,
-    AddRowEnd,
-    AddColEnd,
+    CopyText,
     CopyAll,
+    CopyAllText,
     Remove,
-    Align(CellAlign),
-}
-/// A table toolbar button. It claims drags as well as clicks: the body's
-/// text editor is under the toolbar, and a press that only clicks-through
-/// would give it the focus and drop the table's selection.
-fn toolbar_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(text)
-            .small()
-            .sense(Sense::click_and_drag()),
-    )
-}
-/// A small button with four text lines drawn left, centered or right.
-fn align_button(ui: &mut egui::Ui, align: CellAlign, active: bool, tip: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(22., 20.), Sense::click_and_drag());
-    let visuals = ui.style().interact_selectable(&resp, active);
-    ui.painter().rect_filled(
-        rect,
-        4.,
-        if active {
-            visuals.bg_fill
-        } else if resp.hovered() {
-            ui.visuals().widgets.hovered.bg_fill
-        } else {
-            Color32::TRANSPARENT
-        },
-    );
-    let color = ui.visuals().text_color();
-    let inner = rect.shrink2(Vec2::new(5., 4.));
-    for (i, frac) in [1.0_f32, 0.6, 1.0, 0.6].into_iter().enumerate() {
-        let w = inner.width() * frac;
-        let x0 = match align {
-            CellAlign::Center => inner.left() + (inner.width() - w) / 2.,
-            CellAlign::Right => inner.right() - w,
-            _ => inner.left(),
-        };
-        let y = inner.top() + i as f32 * (inner.height() / 3.);
-        ui.painter().line_segment(
-            [egui::pos2(x0, y), egui::pos2(x0 + w, y)],
-            Stroke::new(1.2_f32, color),
-        );
-    }
-    #[cfg(test)]
-    ALIGN_BUTTONS.with(|b| b.borrow_mut().push(rect));
-    resp.on_hover_text(tip)
-}
-#[cfg(test)]
-thread_local! {
-    /// Rects of the alignment buttons drawn in the last frame, for tests.
-    static ALIGN_BUTTONS: std::cell::RefCell<Vec<egui::Rect>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// A new look, and whether it still follows the mouse.
+    Look(Look, bool),
 }
 /// Paints each positioned table at its placeholder, the same way
 /// `paint_pictures` paints an image there, except what's painted is a live
 /// `table_widget` rather than a static texture: it is drawn in a floating
 /// `egui::Area` pinned to the reserved rect so its cells, buttons and
-/// context menus stay interactive.
+/// context menus stay interactive. True when a table was deleted, with its
+/// place in the text and a step to undo it.
 fn paint_tables(
     ui: &mut egui::Ui,
     doc: &mut Document,
@@ -4445,9 +4456,9 @@ fn paint_tables(
     tables: &[TableSize],
     font: &FontId,
     bold_font: &FontId,
-) {
+) -> bool {
     if tables.is_empty() {
-        return;
+        return false;
     }
     let wrap = output.galley.job.wrap.max_width;
     let origin = output.galley_pos.to_vec2();
@@ -4459,6 +4470,7 @@ fn paint_tables(
     let mut tsel = doc.tsel.take();
     let mut undo = std::mem::take(&mut doc.undo);
     let mut status = String::new();
+    let keep = std::mem::take(&mut doc.keep_cells);
     let mut delete_key = None;
     for (idx, c) in body.iter().enumerate() {
         let Some(size) = tables.iter().find(|t| t.key == *c) else {
@@ -4497,6 +4509,7 @@ fn paint_tables(
                 bi,
                 ime,
                 now,
+                keep,
             };
             removed = table_widget(&mut child, id, t, font, bold_font, zoom, &mut cx);
         }
@@ -4551,7 +4564,10 @@ fn paint_tables(
         }
         doc.selected_cell = None;
         doc.tsel = None;
+        table_removed(doc);
+        return true;
     }
+    false
 }
 fn show_blocks(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
     let font = font_id(ui, doc.font_size * doc.zoom, &doc.font_name, false);
@@ -4572,6 +4588,7 @@ fn show_blocks(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
     let mut tsel = doc.tsel.take();
     let mut undo = std::mem::take(&mut doc.undo);
     let mut status = String::new();
+    let keep = std::mem::take(&mut doc.keep_cells);
     for (bi, block) in doc.tabs[tab].blocks.iter_mut().enumerate() {
         // A positioned table renders inline at its placeholder (see
         // `paint_tables`); only a legacy, never-positioned one still
@@ -4588,6 +4605,7 @@ fn show_blocks(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
                     bi,
                     ime,
                     now,
+                    keep,
                 };
                 if table_widget(ui, id, t, &font, &bold_font, zoom, &mut cx) {
                     remove = Some(bi);
@@ -4615,7 +4633,13 @@ fn show_blocks(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
         }
         doc.selected_cell = None;
         doc.tsel = None;
+        table_removed(doc);
     }
+}
+/// The keyboard goes on in the text, where Ctrl+Z brings the table back.
+fn table_removed(doc: &mut Document) {
+    doc.undo_focus = true;
+    doc.status = "표를 삭제했어요 · Ctrl+Z로 되돌리기".into();
 }
 /// Where each row of a drawn table starts and how high it is.
 struct RowGeo {
@@ -4625,6 +4649,107 @@ struct RowGeo {
     total: f32,
 }
 const ROW_SPACING: f32 = 1.;
+/// Between the border of a cell and its text.
+const CELL_PAD: f32 = 6.;
+/// The left edge of every column, and the width of them all.
+fn column_places(widths: &[f32]) -> (Vec<f32>, f32) {
+    let mut left = 0.;
+    let mut places = Vec::with_capacity(widths.len());
+    for w in widths {
+        places.push(left);
+        left += w + ROW_SPACING;
+    }
+    (places, left)
+}
+/// The fonts of a cell: the memo's, in the cell's own size if it has one.
+fn cell_fonts(cell: &Cell, font: &FontId, bold_font: &FontId, zoom: f32) -> (FontId, FontId) {
+    let own = |f: &FontId| FontId {
+        size: cell.size.map_or(f.size, |s| s * zoom),
+        family: f.family.clone(),
+    };
+    (own(font), own(bold_font))
+}
+/// The text of a cell as it is written `wide`.
+fn cell_job(
+    cell: &Cell,
+    (font, bold_font): (FontId, FontId),
+    wide: f32,
+    color: Color32,
+) -> LayoutJob {
+    let mut job = layout(&cell.text, &[], &cell.format, font, bold_font, color);
+    job.wrap.max_width = wide;
+    // Rows are aligned around the place of the text: see `cell_text`.
+    job.halign = cell.align.egui();
+    job
+}
+/// The text of a cell in the box `cr`, and its place there.
+fn cell_text(
+    ui: &egui::Ui,
+    cell: &Cell,
+    fonts: (FontId, FontId),
+    cr: Rect,
+    color: Color32,
+) -> (egui::Pos2, std::sync::Arc<egui::Galley>) {
+    let wide = (cr.width() - 2. * CELL_PAD).max(8.);
+    let galley = ui.fonts(|f| f.layout_job(cell_job(cell, fonts, wide, color)));
+    let at = cr.min + Vec2::new(CELL_PAD + wide * cell.align.factor(), CELL_PAD);
+    (at, galley)
+}
+/// Black cell borders (a light gray on a dark theme).
+fn cell_line(ui: &egui::Ui) -> Stroke {
+    let dark = ui.visuals().dark_mode;
+    let line = if dark {
+        Color32::from_gray(200)
+    } else {
+        Color32::BLACK
+    };
+    Stroke::new(1.0_f32, line)
+}
+/// A table that is only looked at, as large as it is in the memo. Its text
+/// can be selected.
+pub fn table_view(ui: &mut egui::Ui, t: &Table, doc: &Document) {
+    let font = font_id(ui, doc.font_size, &doc.font_name, false);
+    let bold_font = font_id(ui, doc.font_size, &doc.font_name, true);
+    let widths = &t.col_widths;
+    let (col_x, wide) = column_places(widths);
+    let geo = row_geometry(ui, t, &font, &bold_font, widths, 1.);
+    let size = Vec2::new(wide, geo.total).max(Vec2::splat(1.));
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let line = cell_line(ui);
+    for (r, row) in t.cells.iter().enumerate() {
+        for (c, cell) in row.iter().enumerate() {
+            if cell.covered {
+                continue;
+            }
+            let place = crate::table_edit::span_rect(t, r, c);
+            let cr = cell_box(rect.min, &col_x, widths, &geo, place);
+            if !ui.is_rect_visible(cr) {
+                continue;
+            }
+            let (fill, color) = cell_colors(cell, ui.visuals().text_color());
+            if let Some(fill) = fill {
+                ui.painter().rect_filled(cr, 0., fill);
+            }
+            ui.painter()
+                .rect_stroke(cr, 0., line, egui::StrokeKind::Inside);
+            if cell.text.is_empty() {
+                continue;
+            }
+            let inside = cr.shrink(CELL_PAD);
+            let builder = egui::UiBuilder::new()
+                .id_salt((r, c))
+                .max_rect(inside)
+                .layout(egui::Layout::top_down(cell.align.egui()));
+            let mut cell_ui = ui.new_child(builder);
+            cell_ui.set_clip_rect(cr.shrink(1.).intersect(ui.clip_rect()));
+            let fonts = cell_fonts(cell, &font, &bold_font, 1.);
+            links::label(
+                &mut cell_ui,
+                cell_job(cell, fonts, inside.width().max(8.), color),
+            );
+        }
+    }
+}
 /// Row heights: a row the user resized keeps that height; any other is as
 /// high as its tallest cell needs (a cell with line breaks or long wrapped
 /// text), never less than the table's row height. A merged cell that needs
@@ -4643,30 +4768,29 @@ fn row_geometry(
     let mut need = vec![min_h; nr];
     let mut spans: Vec<(usize, usize, f32)> = vec![];
     let color = ui.visuals().text_color();
+    let one_line = |f: &FontId| ui.fonts(|x| x.row_height(f)) + 2. * CELL_PAD;
+    // A row grows for the memo's own letters only when it would cut them.
+    let usual = Some(one_line(font)).filter(|h| h - CELL_PAD + 1. > min_h);
     for (r, row) in t.cells.iter().enumerate() {
         for (c, cell) in row.iter().enumerate() {
-            if cell.covered || cell.text.is_empty() {
+            if cell.covered || cell.text.is_empty() && cell.size.is_none() {
                 continue;
             }
             let cs = cell.col_span.max(1).min(row.len() - c);
             let w: f32 = widths[c..c + cs].iter().sum::<f32>() + ROW_SPACING * (cs as f32 - 1.);
-            let avail = (w - 12.).max(8.);
+            let avail = (w - 2. * CELL_PAD).max(8.);
+            let fonts = cell_fonts(cell, font, bold_font, zoom);
             // Only a cell that can need a second line is laid out.
             let may_wrap = cell.text.contains('\n')
-                || cell.text.chars().count() as f32 * font.size * 0.5 > avail;
-            if !may_wrap {
-                continue;
-            }
-            let mut job = layout(
-                &cell.text,
-                &[],
-                &cell.format,
-                font.clone(),
-                bold_font.clone(),
-                color,
-            );
-            job.wrap.max_width = avail;
-            let h = ui.fonts(|f| f.layout_job(job)).size().y + 12.;
+                || cell.text.chars().count() as f32 * fonts.0.size * 0.5 > avail;
+            let h = if may_wrap {
+                let job = cell_job(cell, fonts, avail, color);
+                ui.fonts(|f| f.layout_job(job)).size().y + 2. * CELL_PAD
+            } else if cell.size.is_some() {
+                one_line(&fonts.0)
+            } else {
+                usual.unwrap_or(min_h)
+            };
             let rs = cell.row_span.max(1).min(nr - r);
             if rs == 1 {
                 need[r] = need[r].max(h);
@@ -4708,6 +4832,46 @@ fn cell_box(
         origin + Vec2::new(col_x[rg.3] + widths[rg.3], geo.y[rg.2] + geo.h[rg.2]),
     )
 }
+/// The commands for rows, columns and merges, in the menu of a right click
+/// and behind the last button of the bar.
+fn cells_menu(ui: &mut egui::Ui, t: &Table, s: &TSel) -> Option<TAct> {
+    use crate::icons::Icon;
+    let g = s.range(t);
+    let first = crate::table_edit::span_rect(t, g.0, g.1);
+    let (several, merged) = (first != g, first != (g.0, g.1, g.0, g.1));
+    let mut act = None;
+    for group in [
+        &[
+            (Icon::RowAbove, "위에 행 추가", TAct::RowAbove, true),
+            (Icon::RowBelow, "아래에 행 추가", TAct::RowBelow, true),
+            (Icon::ColLeft, "왼쪽에 열 추가", TAct::ColLeft, true),
+            (Icon::ColRight, "오른쪽에 열 추가", TAct::ColRight, true),
+        ][..],
+        &[
+            (Icon::RowDelete, "선택한 행 삭제", TAct::DelRows, true),
+            (Icon::ColDelete, "선택한 열 삭제", TAct::DelCols, true),
+        ],
+        &[
+            (Icon::CellsMerge, "선택한 셀 병합", TAct::Merge, several),
+            (Icon::CellsSplit, "병합 해제", TAct::Unmerge, merged),
+        ],
+        &[
+            (Icon::ColsEqual, "열 너비 일정하게", TAct::EqualCols, true),
+            (Icon::RowsEqual, "행 높이 일정하게", TAct::EqualRows, true),
+        ],
+    ] {
+        if act.is_none() && group[0].2 != TAct::RowAbove {
+            ui.separator();
+        }
+        for &(icon, label, a, on) in group {
+            let item = |ui: &mut egui::Ui| crate::icons::menu_item(ui, icon, label, None);
+            if ui.add_enabled_ui(on, item).inner.clicked() {
+                act = Some(a);
+            }
+        }
+    }
+    act
+}
 fn grid_cell(
     t: &Table,
     origin: egui::Pos2,
@@ -4722,6 +4886,15 @@ fn grid_cell(
     let r = geo.y.partition_point(|&top| top <= y).checked_sub(1)?;
     let c = col_x.iter().rposition(|&cx| cx <= x)?;
     (r < t.cells.len() && c < t.cells[0].len()).then(|| crate::table_edit::owner_of(t, r, c))
+}
+/// The table as it was before a new look: a cell being written in goes back
+/// to its text before that, which is a step of its own once it ends.
+fn before_look(t: &Table, typing: Option<&TSel>, (tab, bi): (usize, usize)) -> UndoKind {
+    let mut table = t.clone();
+    if let Some(s) = typing {
+        table.cells[s.head.0][s.head.1].text.clone_from(&s.orig);
+    }
+    UndoKind::Table { tab, bi, table }
 }
 /// Ends editing; the change becomes one undo step.
 fn tbl_commit(t: &mut Table, s: &mut TSel, cx: &mut TableCtx) {
@@ -4767,22 +4940,39 @@ fn tbl_begin_edit(t: &mut Table, s: &mut TSel, replace: bool, ctx: &egui::Contex
     st.store(ctx, edit_id);
     ctx.memory_mut(|m| m.request_focus(edit_id));
 }
-/// Copies cells as a table and as text. Returns whether they are on the
-/// clipboard: only then may a cut empty them.
-fn copy_range(t: &Table, rng: crate::table_edit::Rng, status: &mut String) -> bool {
-    let html = crate::table_edit::range_html(t, rng);
+/// Copies cells as a table and as text, or (`text_only`) as nothing but tab
+/// separated text. Returns whether they are on the clipboard: only then may
+/// a cut empty them.
+fn copy_range(
+    t: &Table,
+    rng: crate::table_edit::Rng,
+    text_only: bool,
+    status: &mut String,
+) -> bool {
+    let html = (!text_only).then(|| crate::table_edit::range_html(t, rng));
     let text = crate::table_edit::range_tsv(t, rng);
-    let copied =
-        crate::clipboard_copy::Clipboard::new().and_then(|mut c| c.set_html(html, Some(text)));
+    let copied = put_on_clipboard(html, text);
     let done = copied.is_ok();
     *status = match copied {
-        Ok(()) => "표 셀을 복사했어요".into(),
+        Ok(()) if text_only => "표를 텍스트로 복사했어요".into(),
+        Ok(()) => "표를 복사했어요".into(),
         Err(e) => format!("복사하지 못했어요: {e}"),
     };
     done
 }
-/// What a paste puts into a table: the clipboard's `<table>` markup when
-/// there is one, else the text split with Excel's quoting.
+fn put_on_clipboard(html: Option<String>, text: String) -> Result<(), arboard::Error> {
+    #[cfg(test)]
+    {
+        tests::CLIPBOARD_HTML.with(|h| *h.borrow_mut() = html);
+        tests::CLIPBOARD_TEXT.with(|t| *t.borrow_mut() = Some(text));
+        Ok(())
+    }
+    #[cfg(not(test))]
+    crate::clipboard_copy::Clipboard::new().and_then(|mut c| match html {
+        Some(html) => c.set_html(html, Some(text)),
+        None => c.set_text(text),
+    })
+}
 /// The `<table>` on the clipboard. The whole CF_HTML is read (its style
 /// block holds the fill, text color and alignment Excel puts in classes);
 /// the fragment arboard hands over has no style block.
@@ -4912,18 +5102,26 @@ fn insert_pieces(
     }
     at
 }
-fn clipboard_table(event_text: Option<&str>) -> Option<Table> {
-    let html = clipboard_html_table();
-    if html.is_some() {
-        return html;
+/// What a paste puts into a table: the clipboard's `<table>` markup when
+/// there is one, else (true: it has no looks) the text split with Excel's
+/// quoting.
+fn clipboard_table(event_text: Option<&str>) -> Option<(Table, bool)> {
+    if let Some(table) = clipboard_html_table() {
+        return Some((table, false));
     }
-    let text = event_text.map(str::to_owned).or_else(|| {
+    #[cfg(test)]
+    let on_clipboard = || tests::CLIPBOARD_TEXT.with(|t| t.borrow().clone());
+    #[cfg(not(test))]
+    let on_clipboard = || {
         crate::clipboard_copy::Clipboard::new()
             .ok()
             .and_then(|mut c| c.get_text().ok())
-    })?;
-    (!text.is_empty() && text.len() < 4 * 1024 * 1024)
-        .then(|| crate::table_edit::table_from_grid(crate::table_edit::parse_tsv(&text)))
+    };
+    let text = event_text.map(str::to_owned).or_else(on_clipboard)?;
+    (!text.is_empty() && text.len() < 4 * 1024 * 1024).then(|| {
+        let grid = crate::table_edit::parse_tsv(&text);
+        (crate::table_edit::table_from_grid(grid), true)
+    })
 }
 /// Renders one table. Cells are painted as text; a click selects, dragging
 /// selects a range, double-click / typing / F2 edits (only then is a
@@ -4947,27 +5145,19 @@ fn table_widget(
         s.anchor = te::owner_of(t, s.anchor.0.min(nr - 1), s.anchor.1.min(nc - 1));
         s.head = te::owner_of(t, s.head.0.min(nr - 1), s.head.1.min(nc - 1));
     }
-    let spacing = ROW_SPACING;
     let widths: Vec<f32> = t.col_widths.iter().map(|w| w * zoom).collect();
-    let col_x: Vec<f32> = {
-        let mut acc = 0.;
-        widths
-            .iter()
-            .map(|w| {
-                let x = acc;
-                acc += w + spacing;
-                x
-            })
-            .collect()
-    };
+    let (col_x, total_w) = column_places(&widths);
     t.fit_rows();
     let geo = row_geometry(ui, t, font, bold_font, &widths, zoom);
-    let total_w = widths.iter().sum::<f32>() + spacing * widths.len() as f32;
     let total_h = geo.total;
     let gid = id.with(("table_grid", tab, bi));
     let edit_id = |r: usize, c: usize| id.with(("table_cell", tab, bi, r, c));
     let mut act: Option<TAct> = None;
     let accent = crate::ui::accent(ui);
+    // Used the bar or a tool of the memo: the cells keep the keyboard.
+    let keep = sel.is_some() && (cx.keep || table_bar::under_mouse(ui.ctx(), gid));
+    let view = ui.clip_rect();
+    let mut origin = ui.cursor().min;
     egui::ScrollArea::horizontal()
         .id_salt(id.with(("table_scroll", tab, bi)))
         .drag_to_scroll(false)
@@ -4975,8 +5165,11 @@ fn table_widget(
             let (rect, _) =
                 ui.allocate_exact_size(Vec2::new(total_w.max(1.), total_h.max(1.)), Sense::hover());
             let resp = ui.interact(rect, gid, Sense::click_and_drag());
-            let origin = rect.min;
+            origin = rect.min;
             let ctx = ui.ctx().clone();
+            if keep && sel.as_ref().is_some_and(|s| !s.editing) {
+                ctx.memory_mut(|m| m.request_focus(gid));
+            }
             let layer = ui.layer_id();
             // Row borders: drag to set a row's height (kept as set, whatever the
             // content), double-click to let it follow its content again.
@@ -5130,6 +5323,24 @@ fn table_widget(
                     i.modifiers,
                 )
             });
+            // A web address in a cell, as in the text.
+            let link_at = |ui: &egui::Ui, t: &Table, (r, c): (usize, usize), p: egui::Pos2| {
+                let place = te::span_rect(t, r, c);
+                let cr = cell_box(origin, &col_x, &widths, &geo, place);
+                let cell = &t.cells[r][c];
+                let fonts = cell_fonts(cell, font, bold_font, zoom);
+                let (at, galley) = cell_text(ui, cell, fonts, cr, Color32::BLACK);
+                links::under(&galley, p - at)
+            };
+            if mods.command && resp.hovered() {
+                let over = pos.and_then(|p| {
+                    let cell = grid_cell(t, origin, &col_x, &geo, p)?;
+                    link_at(ui, t, cell, p)
+                });
+                if over.is_some() {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+            }
             // ---- mouse: select, extend, drag a range
             if pressed && !edge_pressed {
                 if let Some(p) = pos.filter(|p| {
@@ -5148,6 +5359,9 @@ fn table_widget(
                     });
                     if !editing_box.is_some_and(|b| b.contains(p)) {
                         if let Some(cell) = grid_cell(t, origin, &col_x, &geo, p) {
+                            if let Some(url) = link_at(ui, t, cell, p).filter(|_| mods.command) {
+                                ctx.open_url(egui::OpenUrl::new_tab(url));
+                            }
                             if let Some(s) = sel.as_mut() {
                                 tbl_commit(t, s, cx);
                             }
@@ -5189,6 +5403,8 @@ fn table_widget(
                     .interact_pointer_pos()
                     .and_then(|p| grid_cell(t, origin, &col_x, &geo, p))
                 {
+                    let mouse = resp.interact_pointer_pos().expect("a click");
+                    links::offer(ui, gid, link_at(ui, t, cell, mouse));
                     let inside = sel.as_ref().is_some_and(|s| {
                         let g = s.range(t);
                         cell.0 >= g.0 && cell.0 <= g.2 && cell.1 >= g.1 && cell.1 <= g.3
@@ -5216,6 +5432,24 @@ fn table_widget(
                         },
                     )
                 });
+            }
+            let typing = sel.as_ref().is_some_and(|s| {
+                s.editing && ctx.memory(|m| m.has_focus(edit_id(s.head.0, s.head.1)))
+            });
+            if (grid_focus || typing) && !cx.ime {
+                use crate::keys::{consume, Action};
+                for (action, kind) in [
+                    (Action::Bold, 0),
+                    (Action::Italic, 1),
+                    (Action::Underline, 2),
+                ] {
+                    if let Some(s) = &sel {
+                        if ui.input_mut(|i| consume(i, action)) {
+                            let now = Looks::of(t, s.range(t));
+                            act = Some(TAct::Look(Look::toggle(kind, &now), false));
+                        }
+                    }
+                }
             }
             let keys_on = grid_focus && !cx.ime && sel.as_ref().is_some_and(|s| !s.editing);
             if keys_on {
@@ -5306,13 +5540,7 @@ fn table_widget(
             // ---- paint the cells as text
             let painter = ui.painter().clone();
             let clip = ui.clip_rect();
-            // Black cell borders (a light gray on a dark theme).
-            let line = if ui.visuals().dark_mode {
-                Color32::from_gray(200)
-            } else {
-                Color32::BLACK
-            };
-            let stroke = Stroke::new(1.0_f32, line);
+            let stroke = cell_line(ui);
             let theme_text = ui.visuals().text_color();
             let editing_cell = sel.as_ref().filter(|s| s.editing).map(|s| s.head);
             for r in 0..nr {
@@ -5333,21 +5561,8 @@ fn table_widget(
                     if editing_cell == Some((r, c)) || cell.text.is_empty() {
                         continue;
                     }
-                    let avail = (cr.width() - 12.).max(8.);
-                    let mut job = layout(
-                        &cell.text,
-                        &[],
-                        &cell.format,
-                        font.clone(),
-                        bold_font.clone(),
-                        text_color,
-                    );
-                    job.wrap.max_width = avail;
-                    // Rows are aligned around the anchor x, so the anchor
-                    // sits at the left, middle or right of the cell.
-                    job.halign = cell.align.egui();
-                    let galley = ui.fonts(|f| f.layout_job(job));
-                    let at = cr.min + Vec2::new(6. + avail * cell.align.factor(), 6.);
+                    let fonts = cell_fonts(cell, font, bold_font, zoom);
+                    let (at, galley) = cell_text(ui, cell, fonts, cr, text_color);
                     painter
                         .with_clip_rect(cr.shrink(1.).intersect(clip))
                         .galley(at, galley, text_color);
@@ -5431,17 +5646,17 @@ fn table_widget(
                 });
                 if s.editing {
                     if let Some(text) = pasted {
-                        let src = clipboard_table(Some(&text)).filter(|x| {
+                        let src = clipboard_table(Some(&text)).filter(|(x, _)| {
                             x.cells.len() > 1 || x.cells[0].len() > 1 || text.contains('\t')
                         });
-                        if let Some(src) = src {
+                        if let Some((src, text_only)) = src {
                             ui.input_mut(|i| {
                                 i.events.retain(|e| !matches!(e, egui::Event::Paste(_)))
                             });
                             let at = s.head;
                             tbl_cancel(t, s);
                             let snap = t.clone();
-                            let area = te::paste_table(t, at.0, at.1, &src);
+                            let area = te::paste_table(t, at.0, at.1, &src, text_only);
                             cx.undo.push(
                                 "표에 붙여넣기",
                                 UndoKind::Table {
@@ -5479,7 +5694,8 @@ fn table_widget(
                     let (_, col_color) =
                         cell_colors(&t.cells[r][c], cell_ui.visuals().text_color());
                     let h_align = t.cells[r][c].align.egui();
-                    let (f, bf) = (font.clone(), bold_font.clone());
+                    let (f, bf) = cell_fonts(&t.cells[r][c], font, bold_font, zoom);
+                    let own = f.clone();
                     let mut lay = move |ui: &egui::Ui, txt: &str, wrap_w: f32| {
                         let mut j = layout(txt, &[], &cf, f.clone(), bf.clone(), col_color);
                         j.wrap.max_width = wrap_w;
@@ -5490,8 +5706,8 @@ fn table_widget(
                             [cr.width(), cr.height()],
                             egui::TextEdit::multiline(&mut t.cells[r][c].text)
                                 .id(eid)
-                                .font(font.clone())
-                                .margin(Vec2::splat(6.))
+                                .font(own)
+                                .margin(Vec2::splat(CELL_PAD))
                                 .frame(false)
                                 .horizontal_align(h_align)
                                 .layouter(&mut lay),
@@ -5500,7 +5716,11 @@ fn table_widget(
                     s.age = s.age.saturating_add(1);
                     // Clicking elsewhere ends the edit.
                     if s.age > 2 && !ctx.memory(|m| m.has_focus(eid)) {
-                        tbl_commit(t, s, cx);
+                        if keep {
+                            ctx.memory_mut(|m| m.request_focus(eid));
+                        } else {
+                            tbl_commit(t, s, cx);
+                        }
                     }
                 }
             }
@@ -5513,19 +5733,15 @@ fn table_widget(
             }
             // ---- context menu
             crate::float::context_menu(&resp, 230., |ui| {
+                if links::menu(ui, gid) {
+                    *cx.status = "링크 주소를 복사했어요".into();
+                }
                 let has = sel.is_some();
-                let merged = sel.as_ref().is_some_and(|s| {
-                    let g = s.range(t);
-                    te::span_rect(t, g.0, g.1) != (g.0, g.1, g.0, g.1)
-                });
-                let multi = sel.as_ref().is_some_and(|s| {
-                    let g = s.range(t);
-                    te::span_rect(t, g.0, g.1) != g
-                });
                 // In the order and with the keys of the body's menu.
                 for (label, keys, a) in [
                     ("잘라내기", "Ctrl+X", TAct::Cut),
                     ("복사", "Ctrl+C", TAct::Copy),
+                    ("텍스트로 복사", "", TAct::CopyText),
                     ("붙여넣기", "Ctrl+V", TAct::Paste),
                     ("선택 영역 내용 삭제", "Delete", TAct::Clear),
                 ] {
@@ -5538,90 +5754,47 @@ fn table_widget(
                     }
                 }
                 ui.separator();
-                for (label, a) in [
-                    ("위에 행 추가", TAct::RowAbove),
-                    ("아래에 행 추가", TAct::RowBelow),
-                    ("왼쪽에 열 추가", TAct::ColLeft),
-                    ("오른쪽에 열 추가", TAct::ColRight),
-                    ("선택한 행 삭제", TAct::DelRows),
-                    ("선택한 열 삭제", TAct::DelCols),
-                ] {
-                    if ui.add_enabled(has, egui::Button::new(label)).clicked() {
-                        act = Some(a);
-                        ui.close_menu();
-                    }
-                }
-                ui.separator();
-                if ui
-                    .add_enabled(has && multi, egui::Button::new("선택한 셀 병합"))
-                    .clicked()
-                {
-                    act = Some(TAct::Merge);
-                    ui.close_menu();
-                }
-                if ui
-                    .add_enabled(has && merged, egui::Button::new("병합 해제"))
-                    .clicked()
-                {
-                    act = Some(TAct::Unmerge);
-                    ui.close_menu();
-                }
-                ui.separator();
-                if ui.button("열 너비 일정하게").clicked() {
-                    act = Some(TAct::EqualCols);
-                    ui.close_menu();
-                }
-                if ui.button("행 높이 일정하게").clicked() {
-                    act = Some(TAct::EqualRows);
+                if let Some(a) = sel.as_ref().and_then(|s| cells_menu(ui, t, s)) {
+                    act = Some(a);
                     ui.close_menu();
                 }
             });
         });
-    ui.horizontal(|ui| {
-        if toolbar_button(ui, "+ 행").clicked() {
-            act = Some(TAct::AddRowEnd);
-        }
-        if toolbar_button(ui, "+ 열").clicked() {
-            act = Some(TAct::AddColEnd);
-        }
-        if toolbar_button(ui, "표 복사").clicked() {
-            act = Some(TAct::CopyAll);
-        }
-        // Alignment of the selected cells (the cell being edited, or the range).
-        let head_align = sel.as_ref().map(|s| t.cells[s.head.0][s.head.1].align);
-        for (al, tip) in [
-            (CellAlign::Left, "왼쪽 정렬"),
-            (CellAlign::Center, "가운데 정렬"),
-            (CellAlign::Right, "오른쪽 정렬"),
-        ] {
-            let on = head_align
-                .is_some_and(|h| h == al || (al == CellAlign::Left && h == CellAlign::Default));
-            if align_button(ui, al, on, tip).clicked() && sel.is_some() {
-                act = Some(TAct::Align(al));
-            }
-        }
-        // Deleting asks once more, in the same menu.
-        let ask = ui.id().with("table_remove_ask");
-        let asking = ui.data(|d| d.get_temp::<bool>(ask).unwrap_or(false));
-        if !asking {
-            if ui.button("표 삭제…").clicked() {
-                ui.data_mut(|d| d.insert_temp(ask, true));
-                crate::float::keep_open(ui);
-            }
+    // The bar floats: it takes no room and moves nothing. Not while cells
+    // are being selected with the mouse, it would lie on them.
+    let active = sel.as_ref().is_some_and(|s| {
+        let id = if s.editing {
+            edit_id(s.head.0, s.head.1)
         } else {
-            ui.label("이 표를 삭제할까요?");
-            if ui
-                .button(egui::RichText::new("삭제").color(crate::ui::accent(ui)))
-                .clicked()
-            {
-                act = Some(TAct::Remove);
-                ui.data_mut(|d| d.remove::<bool>(ask));
-            }
-        }
+            gid
+        };
+        (!s.drag || s.anchor == s.head) && ui.memory(|m| m.has_focus(id)) && ui.input(|i| i.focused)
     });
+    match &sel {
+        Some(s) if table_bar::wanted(ui.ctx(), gid, active) => {
+            let place = |rng| cell_box(origin, &col_x, &widths, &geo, rng);
+            let rng = s.range(t);
+            let bar = table_bar::Bar {
+                id: gid,
+                table: Rect::from_min_size(origin, Vec2::new(total_w, total_h)),
+                cells: place(rng),
+                head: place(te::span_rect(t, s.head.0, s.head.1)),
+                view,
+                looks: &Looks::of(t, rng),
+            };
+            act = act.or(table_bar::show(ui.ctx(), &bar, |ui| cells_menu(ui, t, s)));
+        }
+        _ => table_bar::hide(ui.ctx(), gid),
+    }
     let mut remove = false;
-    if let Some(a) = act {
-        if let Some(s) = sel.as_mut() {
+    if let (Some(TAct::Look(look, live)), Some(s)) = (act, &sel) {
+        // Nothing of the text changes: a cell being written in stays so.
+        let before = before_look(t, Some(s).filter(|s| s.editing), (tab, bi));
+        look.apply(t, s.range(t));
+        cx.undo.push_look(look, live, before, cx.now);
+    } else if let Some(a) = act {
+        // Copying the table leaves the cell being written in as it is.
+        if let (Some(s), false) = (sel.as_mut(), matches!(a, TAct::CopyAll | TAct::CopyAllText)) {
             tbl_commit(t, s, cx);
         }
         let rng = sel.as_ref().map(|s| s.range(t));
@@ -5631,16 +5804,17 @@ fn table_widget(
         let mut changed = false;
         let mut label = "";
         match a {
-            TAct::Copy => {
+            TAct::Copy | TAct::CopyText => {
                 if rng.is_some() {
-                    copy_range(t, (r0, c0, r1, c1), cx.status);
+                    copy_range(t, (r0, c0, r1, c1), a == TAct::CopyText, cx.status);
                 }
             }
-            TAct::CopyAll => {
-                copy_range(t, (0, 0, nr - 1, nc - 1), cx.status);
+            TAct::CopyAll | TAct::CopyAllText => {
+                let all = (0, 0, nr - 1, nc - 1);
+                copy_range(t, all, a == TAct::CopyAllText, cx.status);
             }
             TAct::Cut => {
-                if copy_range(t, (r0, c0, r1, c1), cx.status) {
+                if copy_range(t, (r0, c0, r1, c1), false, cx.status) {
                     te::clear_range(t, (r0, c0, r1, c1));
                     changed = true;
                     label = "셀 잘라내기";
@@ -5654,9 +5828,9 @@ fn table_widget(
             TAct::Paste => {
                 let text: Option<String> =
                     ui.ctx().data_mut(|d| d.remove_temp(gid.with("paste_text")));
-                if let Some(src) = clipboard_table(text.as_deref()) {
+                if let Some((src, text_only)) = clipboard_table(text.as_deref()) {
                     let one = src.cells.len() == 1 && src.cells[0].len() == 1;
-                    let area = te::paste_table(t, r0, c0, &src);
+                    let area = te::paste_table(t, r0, c0, &src, text_only);
                     if let Some(s) = sel.as_mut() {
                         s.anchor = (area.0, area.1);
                         s.head = te::owner_of(t, area.2, area.3);
@@ -5671,7 +5845,7 @@ fn table_widget(
                 }
             }
             TAct::RowAbove => {
-                if te::insert_row(t, r0) {
+                if te::insert_row_like(t, r0, r0) {
                     if let Some(s) = sel.as_mut() {
                         s.anchor.0 += 1;
                         s.head.0 += 1;
@@ -5684,12 +5858,8 @@ fn table_widget(
                 changed = te::insert_row(t, r1 + 1);
                 label = "행 추가";
             }
-            TAct::AddRowEnd => {
-                changed = te::insert_row(t, nr);
-                label = "행 추가";
-            }
             TAct::ColLeft => {
-                if te::insert_col(t, c0) {
+                if te::insert_col_like(t, c0, c0) {
                     if let Some(s) = sel.as_mut() {
                         s.anchor.1 += 1;
                         s.head.1 += 1;
@@ -5700,10 +5870,6 @@ fn table_widget(
             }
             TAct::ColRight => {
                 changed = te::insert_col(t, c1 + 1);
-                label = "열 추가";
-            }
-            TAct::AddColEnd => {
-                changed = te::insert_col(t, nc);
                 label = "열 추가";
             }
             TAct::DelRows => {
@@ -5754,17 +5920,7 @@ fn table_widget(
                 label = "행 높이";
             }
             TAct::Remove => remove = true,
-            TAct::Align(al) => {
-                for r in r0..=r1 {
-                    for k in c0..=c1 {
-                        if !t.cells[r][k].covered {
-                            t.cells[r][k].align = al;
-                        }
-                    }
-                }
-                changed = true;
-                label = "정렬";
-            }
+            TAct::Look(..) => {}
         }
         if changed {
             cx.undo.push(
@@ -6502,6 +6658,8 @@ mod tests {
         pub(super) static CLIPBOARD_PICTURE: std::cell::RefCell<Option<Picture>> =
             const { std::cell::RefCell::new(None) };
         /// Stands in for the clipboard's HTML (`None`: no HTML).
+        pub(super) static CLIPBOARD_TEXT: std::cell::RefCell<Option<String>> =
+            const { std::cell::RefCell::new(None) };
         pub(super) static CLIPBOARD_HTML: std::cell::RefCell<Option<String>> =
             const { std::cell::RefCell::new(None) };
     }
@@ -8503,64 +8661,6 @@ mod inline_table_tests {
         assert!(html.contains("첫줄<br style='mso-data-placement:same-cell;'>둘째"));
     }
     #[test]
-    fn the_alignment_buttons_align_the_selected_cells() {
-        let ctx = egui::Context::default();
-        let mut doc = Document::default();
-        doc.tabs[0].insert_table(0..0, Table::new(2, 3));
-        let mut body = doc.tabs[0].body.clone();
-        let mut t = 0.0;
-        let mut run = |doc: &mut Document, body: &mut String, ev: Vec<egui::Event>| {
-            t += 0.2;
-            ui_frame(&ctx, doc, body, ev, t);
-        };
-        for _ in 0..3 {
-            run(&mut doc, &mut body, vec![]);
-        }
-        let area = table_area(&ctx);
-        // select the first row (drag across it)
-        let (a, b) = (
-            area.min + Vec2::new(60., 16.),
-            area.min + Vec2::new(300., 16.),
-        );
-        let btn = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
-        run(&mut doc, &mut body, vec![egui::Event::PointerMoved(a)]);
-        run(&mut doc, &mut body, vec![btn(a, true)]);
-        run(&mut doc, &mut body, vec![egui::Event::PointerMoved(b)]);
-        run(&mut doc, &mut body, vec![]);
-        run(&mut doc, &mut body, vec![btn(b, false)]);
-        run(&mut doc, &mut body, vec![]);
-        // the three alignment buttons of the last frame: left, center, right
-        ALIGN_BUTTONS.with(|b| b.borrow_mut().clear());
-        run(&mut doc, &mut body, vec![]);
-        let buttons = ALIGN_BUTTONS.with(|b| b.borrow().clone());
-        assert_eq!(
-            buttons.len(),
-            3,
-            "the toolbar has the three alignment buttons"
-        );
-        for ev in click(buttons[1].center()) {
-            run(&mut doc, &mut body, ev);
-        }
-        let Block::Table(table) = &doc.tabs[0].blocks[0] else {
-            unreachable!()
-        };
-        let first = table.cells[0][0].align;
-        assert_eq!(first, CellAlign::Center, "the center button was pressed");
-        assert!(
-            table.cells[0].iter().all(|c| c.align == first),
-            "the whole selected row follows"
-        );
-        assert!(
-            table.cells[1].iter().all(|c| c.align == CellAlign::Default),
-            "other rows are not touched"
-        );
-    }
-    #[test]
     fn a_right_click_on_a_picture_opens_its_toolbar_at_the_mouse() {
         let ctx = egui::Context::default();
         let mut doc = Document::default();
@@ -8782,13 +8882,13 @@ mod inline_table_tests {
         assert_eq!(job.text, "가\u{3000}나");
         let full = &job.sections[1].format;
         assert_eq!(full.font_id.size, 244.);
-        assert_eq!(full.line_height, Some(3. * 33. + TABLE_TOOLBAR_H + 4.));
+        assert_eq!(full.line_height, Some(3. * 33. + 4.));
         assert_eq!(full.color, Color32::TRANSPARENT);
         // A narrower wrap clamps the reserved width but not the height —
         // `table_widget`'s own horizontal scroll area absorbs the rest.
         let clamped = sizes[0].at(100.);
         assert_eq!(clamped.x, 96.);
-        assert_eq!(clamped.y, 3. * 33. + TABLE_TOOLBAR_H);
+        assert_eq!(clamped.y, 3. * 33.);
     }
 }
 #[cfg(test)]
@@ -9078,6 +9178,9 @@ mod layout_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod resize_bench;
 
 /// Ctrl+V with an image on the clipboard, with two sticker windows open.
 #[cfg(test)]

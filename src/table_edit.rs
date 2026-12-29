@@ -5,7 +5,7 @@
 //! `row_span`/`col_span`, the grid positions it covers are `covered` cells.
 //! Row/column edits go through the logical cells so a merge grows, shrinks or
 //! moves instead of being cleared.
-use crate::composer::{Cell, CellAlign, Format, Table};
+use crate::composer::{Cell, CellAlign, Format, Table, FONT_SIZES};
 use std::collections::HashMap;
 
 pub const MAX_ROWS: usize = 100;
@@ -165,6 +165,30 @@ pub fn table_tsv(t: &Table) -> String {
     range_tsv(t, (0, 0, rows(t) - 1, cols(t) - 1))
 }
 
+/// The range as a table of its own, looks and sizes included.
+pub fn sub_table(t: &Table, rng: Rng) -> Table {
+    let (r0, c0, r1, c1) = rng;
+    let mut part = Table::new(1, 1);
+    part.cells = (r0..=r1)
+        .map(|r| {
+            (c0..=c1)
+                .map(|c| {
+                    let mut cell = t.cells[r][c].clone();
+                    cell.row_span = cell.row_span.clamp(1, r1 + 1 - r);
+                    cell.col_span = cell.col_span.clamp(1, c1 + 1 - c);
+                    cell
+                })
+                .collect()
+        })
+        .collect();
+    part.col_widths = t.col_widths[c0..=c1].to_vec();
+    part.row_height = t.row_height;
+    part.row_manual = (r0..=r1)
+        .map(|r| t.row_manual.get(r).copied().unwrap_or(0.))
+        .collect();
+    part
+}
+
 /// Text Excel would turn into a number or a formula: marked as text.
 fn needs_text_format(s: &str) -> bool {
     let digits = !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
@@ -253,19 +277,71 @@ fn cell_css(cell: &Cell) -> String {
         (false, true) => st.push_str("text-decoration:line-through;"),
         _ => {}
     }
+    if let Some(size) = cell.size {
+        st.push_str(&format!("font-size:{}pt;", points(size)));
+    }
     if needs_text_format(&cell.text) {
         st.push_str("mso-number-format:\"\\@\";");
     }
     st
 }
 
+/// A size of the memo in points, as CSS writes it.
+fn points(size: f32) -> f32 {
+    (size * 75.).round() / 100.
+}
+
+/// The attribute that holds the whole table as the memo keeps it. What reads
+/// HTML (Excel, Word, a mail) goes by the markup; a memo gets back exactly
+/// the table that was copied.
+const WHOLE: &str = "data-ohmemojang";
+
+fn whole_json(t: &Table) -> Option<String> {
+    let mut rec = crate::storage::table_rec(t);
+    if let crate::storage::BlockRec::TableV2 { id, positioned, .. } = &mut rec {
+        (*id, *positioned) = (0, false);
+    }
+    serde_json::to_string(&rec).ok()
+}
+
+/// The table written in [`WHOLE`], unless the markup around it (`read`) says
+/// something else by now: another program may have edited that.
+fn whole_from(table: scraper::ElementRef, read: &Table) -> Option<Table> {
+    let json = table.value().attr(WHOLE)?;
+    let t = crate::storage::table_from(&serde_json::from_str(json).ok()?);
+    let letters = |c: &Cell| -> String {
+        let seen = |c: &char| !c.is_whitespace() && !c.is_control();
+        c.text.chars().filter(seen).collect()
+    };
+    let same = |a: &Cell, b: &Cell| {
+        (a.covered, a.row_span, a.col_span) == (b.covered, b.row_span, b.col_span)
+            && letters(a) == letters(b)
+    };
+    let all = |(a, b): (&Vec<Cell>, &Vec<Cell>)| {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
+    };
+    let whole = rows(&t) == rows(read) && t.cells.iter().zip(&read.cells).all(all);
+    whole.then_some(t)
+}
+
 /// HTML for the range, the way Excel writes a cell: quotes escaped, a line
 /// break kept inside its cell with `mso-data-placement:same-cell`, text
 /// marked for values that must not become numbers or formulas.
 pub fn range_html(t: &Table, rng: Rng) -> String {
-    let mut out = String::from("<table border=0 cellpadding=0 cellspacing=0>");
-    for r in rng.0..=rng.2 {
-        out.push_str("<tr>");
+    let part = sub_table(t, rng);
+    let mut out = String::from("<table border=0 cellpadding=0 cellspacing=0");
+    if let Some(json) = whole_json(&part) {
+        out.push_str(&format!(" {WHOLE}=\"{}\"", html_escape(&json)));
+    }
+    out.push_str(" style='border-collapse:collapse;'>");
+    for w in &part.col_widths {
+        let style = format!("width:{}pt", points(*w));
+        out.push_str(&format!("<col width={} style='{style}'>", w.round()));
+    }
+    for (r, manual) in (rng.0..=rng.2).zip(&part.row_manual) {
+        let height = if *manual > 0. { *manual } else { t.row_height };
+        let style = format!("height:{}pt", points(height));
+        out.push_str(&format!("<tr height={} style='{style}'>", height.round()));
         for c in rng.1..=rng.3 {
             let cell = &t.cells[r][c];
             if cell.covered {
@@ -509,14 +585,23 @@ fn parse_color(v: &str) -> Option<[u8; 3]> {
     None
 }
 
-/// Fill, text color, alignment and emphasis of one `<td>`: presentation
-/// attributes first, then the `td` defaults, then its classes, then its
-/// own `style` (the last one wins). Black and "windowtext" text is the
-/// default color, so it stays readable on a dark theme.
-fn cell_look(
-    el: scraper::ElementRef,
-    css: &Css,
-) -> (Option<[u8; 3]>, Option<[u8; 3]>, CellAlign, Format) {
+/// `11.0pt` or `15px`, in the memo's unit.
+fn parse_size(v: &str) -> Option<f32> {
+    let v = v.trim();
+    let size = match v.strip_suffix("pt") {
+        Some(pt) => pt.trim().parse::<f32>().ok()? / 0.75,
+        None => v.strip_suffix("px")?.trim().parse::<f32>().ok()?,
+    };
+    size.is_finite()
+        .then(|| size.clamp(*FONT_SIZES.start(), *FONT_SIZES.end()))
+}
+
+/// Fill, text color, alignment, emphasis and size of one `<td>`, as an empty
+/// cell: presentation attributes first, then the `td` defaults, then its
+/// classes, then its own `style` (the last one wins). Black and "windowtext"
+/// text is the default color, so it stays readable on a dark theme. A size
+/// is taken only where the cell differs from the others.
+fn cell_look(el: scraper::ElementRef, css: &Css) -> Cell {
     let mut decls: Decls = vec![];
     if let Some(b) = el.value().attr("bgcolor") {
         decls.push(("background-color".into(), b.trim().to_ascii_lowercase()));
@@ -565,6 +650,10 @@ fn cell_look(
         Some("right") => CellAlign::Right,
         _ => CellAlign::Default,
     };
+    let usual = css.td.iter().rev().find(|(n, _)| n == "font-size");
+    let size = get("font-size")
+        .filter(|v| usual.is_none_or(|(_, u)| u != v))
+        .and_then(parse_size);
     let deco = get("text-decoration").unwrap_or("");
     let format = Format {
         bold: get("font-weight").is_some_and(|w| {
@@ -575,7 +664,14 @@ fn cell_look(
         strike: deco.contains("line-through"),
         ..Default::default()
     };
-    (fill, color, align, format)
+    Cell {
+        fill,
+        text_color: color,
+        align,
+        format,
+        size,
+        ..Cell::plain()
+    }
 }
 
 fn html_number(v: Option<&str>) -> Option<usize> {
@@ -701,7 +797,7 @@ pub fn table_from_html(html: &str) -> Option<Table> {
     for (i, w) in t.col_widths.iter_mut().enumerate() {
         *w = widths.get(i).copied().unwrap_or(120.);
     }
-    Some(t)
+    Some(whole_from(table_el, &t).unwrap_or(t))
 }
 
 /// Places the cells of the rows on the grid. `first_offset` is where the
@@ -745,7 +841,6 @@ fn layout_rows(trs: &[scraper::ElementRef], css: &Css, first_offset: usize) -> (
                     *slot = true;
                 }
             }
-            let (fill, text_color, align, format) = cell_look(cell, css);
             lcs.push(Lc {
                 r,
                 c: col,
@@ -753,11 +848,7 @@ fn layout_rows(trs: &[scraper::ElementRef], css: &Css, first_offset: usize) -> (
                 cs,
                 cell: Cell {
                     text: html_cell_text(cell),
-                    fill,
-                    text_color,
-                    align,
-                    format,
-                    ..Cell::plain()
+                    ..cell_look(cell, css)
                 },
             });
             col += cs;
@@ -1064,10 +1155,11 @@ pub fn unmerge(t: &mut Table, r: usize, c: usize) -> bool {
     if (r0, c0) == (r1, c1) {
         return false;
     }
+    let like = t.cells[r0][c0].blank_like();
     for rr in r0..=r1 {
         for cc in c0..=c1 {
             if (rr, cc) != (r0, c0) {
-                t.cells[rr][cc] = Cell::plain();
+                t.cells[rr][cc] = like.clone();
             }
         }
     }
@@ -1130,12 +1222,20 @@ fn rebuild(t: &mut Table, n_rows: usize, n_cols: usize, lcs: Vec<Lc>) {
     t.cells = grid;
 }
 
-/// New row before `at` (`at == rows` appends). A merge crossing the new row
-/// grows by one row.
+/// New row before `at` (`at == rows` appends), looking like the row above
+/// it. A merge crossing the new row grows by one row.
 pub fn insert_row(t: &mut Table, at: usize) -> bool {
+    insert_row_like(t, at, at.saturating_sub(1))
+}
+
+/// [`insert_row`], looking like row `like`.
+pub fn insert_row_like(t: &mut Table, at: usize, like: usize) -> bool {
     if rows(t) >= MAX_ROWS || at > rows(t) {
         return false;
     }
+    let looks: Vec<Cell> = (0..cols(t))
+        .map(|c| look_at(t, like.min(rows(t) - 1), c))
+        .collect();
     let mut lcs = logical(t);
     for lc in &mut lcs {
         if lc.r >= at {
@@ -1146,6 +1246,11 @@ pub fn insert_row(t: &mut Table, at: usize) -> bool {
     }
     let (n_rows, n_cols) = (rows(t) + 1, cols(t));
     rebuild(t, n_rows, n_cols, lcs);
+    for (cell, look) in t.cells[at].iter_mut().zip(looks) {
+        if !cell.covered {
+            *cell = look;
+        }
+    }
     t.fit_rows();
     t.row_manual.insert(at.min(t.row_manual.len()), 0.);
     t.row_manual.truncate(n_rows);
@@ -1153,9 +1258,17 @@ pub fn insert_row(t: &mut Table, at: usize) -> bool {
 }
 
 pub fn insert_col(t: &mut Table, at: usize) -> bool {
+    insert_col_like(t, at, at.saturating_sub(1))
+}
+
+/// [`insert_col`], looking like column `like`.
+pub fn insert_col_like(t: &mut Table, at: usize, like: usize) -> bool {
     if cols(t) >= MAX_COLS || at > cols(t) {
         return false;
     }
+    let looks: Vec<Cell> = (0..rows(t))
+        .map(|r| look_at(t, r, like.min(cols(t) - 1)))
+        .collect();
     let mut lcs = logical(t);
     for lc in &mut lcs {
         if lc.c >= at {
@@ -1166,8 +1279,19 @@ pub fn insert_col(t: &mut Table, at: usize) -> bool {
     }
     let (n_rows, n_cols) = (rows(t), cols(t) + 1);
     rebuild(t, n_rows, n_cols, lcs);
+    for (row, look) in t.cells.iter_mut().zip(looks) {
+        if !row[at].covered {
+            row[at] = look;
+        }
+    }
     t.col_widths.insert(at.min(t.col_widths.len()), 120.);
     true
+}
+
+/// An empty cell that looks like the one at (r, c), or like the merge there.
+fn look_at(t: &Table, r: usize, c: usize) -> Cell {
+    let (r, c) = owner_of(t, r, c);
+    t.cells[r][c].blank_like()
 }
 
 /// Remove rows r0..=r1 (never the last row). A merge loses the rows it had
@@ -1234,12 +1358,27 @@ pub fn delete_cols(t: &mut Table, c0: usize, c1: usize) -> bool {
     true
 }
 
-/// Paste a table at (r, c). The table grows (up to the limits) to hold it;
-/// merges under the pasted area are dissolved first. Returns the area that
-/// was filled.
-pub fn paste_table(t: &mut Table, r: usize, c: usize, src: &Table) -> Rng {
+/// Paste a table at (r, c). The table grows (up to the limits) to hold it,
+/// the new rows and columns as high and wide as the copied ones; merges
+/// under the pasted area are dissolved first. `text_only`: what is copied
+/// has no looks, the cells keep theirs. Returns the area that was filled.
+pub fn paste_table(t: &mut Table, r: usize, c: usize, src: &Table, text_only: bool) -> Rng {
+    let (old_rows, old_cols) = (rows(t), cols(t));
     while rows(t) < r + rows(src) && insert_row(t, rows(t)) {}
     while cols(t) < c + cols(src) && insert_col(t, cols(t)) {}
+    if !text_only {
+        for k in old_rows..rows(t) {
+            t.row_manual[k] = k
+                .checked_sub(r)
+                .and_then(|k| src.row_manual.get(k).copied())
+                .unwrap_or(0.);
+        }
+        for k in old_cols..cols(t) {
+            if let Some(w) = k.checked_sub(c).and_then(|k| src.col_widths.get(k)) {
+                t.col_widths[k] = *w;
+            }
+        }
+    }
     let sr = rows(src).min(rows(t) - r);
     let sc = cols(src).min(cols(t) - c);
     for rr in r..r + sr {
@@ -1251,6 +1390,12 @@ pub fn paste_table(t: &mut Table, r: usize, c: usize, src: &Table) -> Rng {
     for i in 0..sr {
         for j in 0..sc {
             let mut cell = src.cells[i][j].clone();
+            if text_only {
+                cell = Cell {
+                    text: cell.text,
+                    ..t.cells[r + i][c + j].blank_like()
+                };
+            }
             cell.col_span = cell.col_span.min(sc - j).max(1);
             cell.row_span = cell.row_span.min(sr - i).max(1);
             t.cells[r + i][c + j] = cell;
@@ -1477,7 +1622,7 @@ mod tests {
         let mut src = Table::new(3, 3);
         src.cells[0][0].text = "x".into();
         src.cells[2][2].text = "z".into();
-        let area = paste_table(&mut t, 0, 1, &src);
+        let area = paste_table(&mut t, 0, 1, &src, false);
         assert_eq!(area, (0, 1, 2, 3));
         assert_eq!((rows(&t), cols(&t)), (3, 4));
         assert_eq!(t.cells[0][1].text, "x");
@@ -1494,12 +1639,12 @@ mod tests {
         let mut t = Table::new(2, 2);
         let mut src = grid(2, 3);
         merge_range(&mut src, (0, 0, 0, 1));
-        paste_table(&mut t, 0, 0, &src);
+        paste_table(&mut t, 0, 0, &src, false);
         assert_eq!(t.cells[0][0].col_span, 2);
         assert!(is_valid(&t));
         let big = Table::new(100, 20);
         let mut small = Table::new(1, 1);
-        paste_table(&mut small, 50, 0, &big);
+        paste_table(&mut small, 50, 0, &big, false);
         assert!(rows(&small) <= MAX_ROWS && cols(&small) <= MAX_COLS);
     }
 
@@ -1677,7 +1822,7 @@ mod tests {
             (Some([1, 2, 3]), CellAlign::Right)
         );
         let mut dest = Table::new(1, 1);
-        paste_table(&mut dest, 0, 0, &t);
+        paste_table(&mut dest, 0, 0, &t, false);
         assert_eq!(dest.cells[0][0].fill, Some([1, 2, 3]));
     }
 
@@ -1746,6 +1891,145 @@ mod tests {
         let h = "<TABLE class=MsoNormalTable border=1><THEAD><TR><TH><P>이름<o:p></o:p></P></TH><TH>값</TH></TR></THEAD><TBODY><TR><TD><P>가&nbsp;</P><P>나</P></TD><TD><SPAN>1</SPAN></TD></TR></TBODY></TABLE>";
         let t = table_from_html(h).unwrap();
         assert_eq!(texts(&t), vec![vec!["이름", "값"], vec!["가\n나", "1"]]);
+    }
+
+    /// A table with something of everything a table can hold.
+    fn dressed() -> Table {
+        let mut t = grid(4, 4);
+        t.col_widths = vec![33.3, 120., 71.25, 402.7];
+        t.row_height = 27.5;
+        t.row_manual = vec![0., 61.4, 0., 14.];
+        for (r, row) in t.cells.iter_mut().enumerate() {
+            for (c, cell) in row.iter_mut().enumerate() {
+                let n = r * 4 + c;
+                cell.format.bold = n % 2 == 0;
+                cell.format.italic = n % 3 == 0;
+                cell.format.underline = n % 4 == 1;
+                cell.format.strike = n % 5 == 0;
+                cell.fill = (n % 3 != 1).then_some([n as u8 * 16, 200, 7]);
+                cell.text_color = (n % 4 != 2).then_some([0, 0, n as u8 / 5]);
+                cell.align = CellAlign::from_u8((n % 4) as u8);
+                cell.size = (n % 5 == 2).then_some(13.37 + n as f32);
+            }
+        }
+        t.cells[0][3].text = "\n 앞 <b>&amp; \"따옴표\" 'x'\t탭  두 칸 \n\n".into();
+        t.cells[3][0].text = "007".into();
+        assert!(merge_range(&mut t, (1, 1, 2, 2)));
+        t
+    }
+    fn assert_same(a: &Table, b: &Table) {
+        assert_eq!(a.cells, b.cells);
+        assert_eq!(a.col_widths, b.col_widths);
+        assert_eq!((a.row_height, &a.row_manual), (b.row_height, &b.row_manual));
+        assert!(is_valid(b));
+    }
+
+    #[test]
+    fn a_copied_table_comes_back_the_same_in_every_detail() {
+        let t = dressed();
+        // The clipboard wraps the markup, and a mail may put text around it.
+        let html = table_html(&t);
+        let page = format!(
+            "<html>\r\n<body>\r\n<!--StartFragment-->\r\n{html}\r\n<!--EndFragment--></body></html>"
+        );
+        assert_same(&t, &table_from_html(&page).unwrap());
+        let around = format!("<p>앞</p>{html}<p>뒤</p>");
+        let pieces = pieces_from_html(&around).unwrap();
+        let Piece::Table(back) = &pieces[1] else {
+            panic!("{pieces:?}")
+        };
+        assert_same(&t, back);
+        // A part of it, through a merge.
+        let part = (1, 1, 3, 3);
+        let back = table_from_html(&range_html(&t, part)).unwrap();
+        assert_same(&sub_table(&t, part), &back);
+        assert_eq!(back.cells[0][0].row_span, 2);
+        assert_eq!(back.col_widths, t.col_widths[1..]);
+        assert_eq!(back.row_manual, t.row_manual[1..]);
+    }
+
+    /// What other programs understand of it.
+    #[test]
+    fn the_markup_alone_carries_the_looks_too() {
+        let t = dressed();
+        let html = table_html(&t);
+        assert!(
+            html.contains("<col width=33 style='width:24.98pt'>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<tr height=61 style='height:46.05pt'>"),
+            "{html}"
+        );
+        let at = html.find(WHOLE).unwrap();
+        let end = at + html[at..].find(" style=").unwrap();
+        let bare = format!("{}{}", &html[..at], &html[end..]);
+        let back = table_from_html(&bare).unwrap();
+        for (a, b) in t.cells.iter().flatten().zip(back.cells.iter().flatten()) {
+            assert_eq!(
+                (a.row_span, a.col_span, a.covered),
+                (b.row_span, b.col_span, b.covered)
+            );
+            assert_eq!((a.fill, &a.format, a.align), (b.fill, &b.format, b.align));
+            assert_eq!(a.text_color.filter(|c| *c != [0, 0, 0]), b.text_color);
+            assert_eq!(
+                a.size.map(|s| (s * 10.).round()),
+                b.size.map(|s| (s * 10.).round())
+            );
+        }
+    }
+
+    #[test]
+    fn a_table_edited_on_its_way_or_broken_is_read_from_its_markup() {
+        let t = dressed();
+        let edited = table_html(&t).replace(">00<", ">새 글<");
+        assert_eq!(table_from_html(&edited).unwrap().cells[0][0].text, "새 글");
+        for json in [
+            "{",
+            "{\"TableV2\":{\"id\":0,\"cells\":[],\"col_widths\":[],\"row_height\":1e300,\"positioned\":false}}",
+            "{\"Picture\":{\"id\":0,\"name\":\"\",\"file\":\"\",\"width\":1,\"height\":1,\"scale\":1.0,\"fit\":false}}",
+        ] {
+            let html = format!(
+                "<table {WHOLE}=\"{}\"><tr><td>가</td><td>나</td></tr></table>",
+                html_escape(json)
+            );
+            assert_eq!(texts(&table_from_html(&html).unwrap()), [["가", "나"]]);
+        }
+    }
+
+    #[test]
+    fn new_and_split_cells_look_like_their_neighbours() {
+        let mut t = grid(2, 2);
+        t.cells[0][0].fill = Some([1, 2, 3]);
+        t.cells[1][1].size = Some(20.);
+        assert!(insert_row(&mut t, 2));
+        assert_eq!(
+            (t.cells[2][1].size, t.cells[2][1].text.as_str()),
+            (Some(20.), "")
+        );
+        assert!(insert_row_like(&mut t, 0, 0));
+        assert_eq!(t.cells[0][0].fill, Some([1, 2, 3]));
+        assert!(insert_col(&mut t, 1));
+        assert_eq!(t.cells[1][1].fill, Some([1, 2, 3]));
+        assert!(merge_range(&mut t, (0, 0, 1, 1)) && unmerge(&mut t, 0, 0));
+        assert_eq!(t.cells[1][1].fill, Some([1, 2, 3]));
+        assert!(is_valid(&t));
+        // Text without looks leaves those of the cells it lands in.
+        let text = table_from_grid(vec![vec!["가".into()]]);
+        paste_table(&mut t, 0, 0, &text, true);
+        assert_eq!(
+            (t.cells[0][0].fill, t.cells[0][0].text.as_str()),
+            (Some([1, 2, 3]), "가")
+        );
+    }
+
+    #[test]
+    fn a_size_is_read_where_a_cell_has_one_of_its_own() {
+        let h = "<style>td {font-size:11.0pt;} .a {font-size:18.0pt;} .b {font-size:11.0pt;}</style>\
+            <table><tr><td class=a>큰</td><td class=b>보통</td><td>보통</td><td style='font-size:900px'>끝</td></tr></table>";
+        let t = table_from_html(h).unwrap();
+        let sizes: Vec<_> = t.cells[0].iter().map(|c| c.size).collect();
+        assert_eq!(sizes, [Some(24.), None, None, Some(64.)]);
     }
 
     #[test]

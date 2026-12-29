@@ -94,6 +94,30 @@ pub enum Icon {
     /// Project cards: two cards with a color edge and lines.
     #[cfg_attr(not(feature = "catalog-revamp"), allow(dead_code))]
     Cards,
+    /// Tables: a new row or column, on that side of the cells.
+    RowAbove,
+    RowBelow,
+    ColLeft,
+    ColRight,
+    RowDelete,
+    ColDelete,
+    CellsMerge,
+    CellsSplit,
+    ColsEqual,
+    RowsEqual,
+    /// A bucket: the color of the cells.
+    Fill,
+    /// Copy as nothing but text: a sheet with lines.
+    CopyText,
+    /// A letter over a line: how the text looks.
+    TextStyle,
+    Bold,
+    Italic,
+    Underline,
+    Strike,
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
 }
 
 /// An icon-only control with a consistent hit area, keyboard focus and a spoken label.
@@ -383,6 +407,10 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         for &q in &pts {
             cap(q);
         }
+        painter.add(Shape::line(pts, stroke));
+    };
+    let smooth = |points: &[(f32, f32)]| {
+        let pts = points.iter().map(|&(x, y)| p(x, y)).collect();
         painter.add(Shape::line(pts, stroke));
     };
     let closed = |points: &[(f32, f32)]| {
@@ -859,6 +887,108 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 line((x + 2.5, 9.), (x + 6., 9.));
                 line((x + 2.5, 12.5), (x + 6., 12.5));
                 line((x + 2.5, 16.), (x + 4.5, 16.));
+            }
+        }
+        Icon::RowAbove => {
+            rounded((3.5, 13.), (20.5, 20.), 1.5);
+            line((12., 4.), (12., 10.));
+            line((9., 7.), (15., 7.));
+        }
+        Icon::RowBelow => {
+            rounded((3.5, 4.), (20.5, 11.), 1.5);
+            line((12., 14.), (12., 20.));
+            line((9., 17.), (15., 17.));
+        }
+        Icon::ColLeft => {
+            rounded((13., 3.5), (20., 20.5), 1.5);
+            line((4., 12.), (10., 12.));
+            line((7., 9.), (7., 15.));
+        }
+        Icon::ColRight => {
+            rounded((4., 3.5), (11., 20.5), 1.5);
+            line((14., 12.), (20., 12.));
+            line((17., 9.), (17., 15.));
+        }
+        Icon::RowDelete => {
+            rounded((3.5, 4.), (20.5, 11.), 1.5);
+            line((9.8, 14.8), (14.2, 19.2));
+            line((14.2, 14.8), (9.8, 19.2));
+        }
+        Icon::ColDelete => {
+            rounded((4., 3.5), (11., 20.5), 1.5);
+            line((14.8, 9.8), (19.2, 14.2));
+            line((19.2, 9.8), (14.8, 14.2));
+        }
+        Icon::CellsMerge => {
+            rounded((3., 5.), (21., 19.), 1.5);
+            line((5.5, 12.), (10., 12.));
+            path(&[(8., 9.8), (10.2, 12.), (8., 14.2)]);
+            line((18.5, 12.), (14., 12.));
+            path(&[(16., 9.8), (13.8, 12.), (16., 14.2)]);
+        }
+        Icon::CellsSplit => {
+            rounded((3., 5.), (21., 19.), 1.5);
+            line((12., 5.), (12., 19.));
+            path(&[(8.2, 9.8), (6., 12.), (8.2, 14.2)]);
+            path(&[(15.8, 9.8), (18., 12.), (15.8, 14.2)]);
+        }
+        Icon::ColsEqual => {
+            rounded((3., 5.), (21., 19.), 1.5);
+            line((9., 5.), (9., 19.));
+            line((15., 5.), (15., 19.));
+        }
+        Icon::RowsEqual => {
+            rounded((3., 4.5), (21., 19.5), 1.5);
+            line((3., 9.5), (21., 9.5));
+            line((3., 14.5), (21., 14.5));
+        }
+        Icon::Fill => {
+            closed(&[(4., 12.), (11., 5.), (18., 12.), (11., 19.)]);
+            line((8., 3.), (12.5, 7.5));
+            line((4., 12.), (18., 12.));
+            dot((20.4, 17.6), 1.7);
+        }
+        Icon::CopyText => {
+            path(&[(15.5, 5.5), (15.5, 3.5), (4., 3.5), (4., 15.), (6., 15.)]);
+            rounded((8.5, 8.), (20.5, 20.5), 2.);
+            line((11.5, 12.), (17.5, 12.));
+            line((11.5, 16.), (15.5, 16.));
+        }
+        Icon::TextStyle => {
+            path(&[(6.5, 16.), (12., 3.5), (17.5, 16.)]);
+            line((8.7, 11.5), (15.3, 11.5));
+            line((4.5, 20.5), (19.5, 20.5));
+        }
+        // The letters as at the foot of a memo.
+        Icon::Bold => {
+            let bow = [(17., 6.), (17., 9.), (13., 12.), (6., 12.)];
+            smooth(&[&[(6., 20.), (6., 4.), (13., 4.)], &bow[..]].concat());
+            smooth(&[(13., 12.), (18., 14.), (18., 18.), (14., 20.), (6., 20.)]);
+        }
+        Icon::Italic => {
+            smooth(&[(10., 4.), (20., 4.)]);
+            smooth(&[(5., 20.), (15., 20.)]);
+            smooth(&[(15., 4.), (10., 20.)]);
+        }
+        Icon::Underline => {
+            let bowl = [(6., 4.), (6., 12.), (8., 16.), (12., 17.), (16., 16.)];
+            smooth(&[&bowl[..], &[(18., 12.), (18., 4.)]].concat());
+            smooth(&[(4., 21.), (20., 21.)]);
+        }
+        Icon::Strike => {
+            let top = [(18., 6.), (15., 3.), (9., 3.), (6., 6.), (7., 9.)];
+            let foot = [(16., 15.), (18., 18.), (15., 21.), (9., 21.), (6., 19.)];
+            smooth(&[top, foot].concat());
+            smooth(&[(3., 12.), (21., 12.)]);
+        }
+        Icon::AlignLeft | Icon::AlignCenter | Icon::AlignRight => {
+            for (y, w) in [(5.5, 17.), (9.8, 10.), (14.2, 17.), (18.5, 10.)] {
+                let x = match icon {
+                    Icon::AlignLeft => 3.5,
+                    Icon::AlignCenter => 12. - w / 2.,
+                    _ => 20.5 - w,
+                };
+                line((x, y), (x + w, y));
             }
         }
     }

@@ -23,6 +23,9 @@ struct Film {
     textures: Textures,
     pictures: HashMap<String, egui::ColorImage>,
     sizes: HashMap<ViewportId, Vec2>,
+    /// Sizes a test gave windows, and what it does in them next, by title.
+    given: HashMap<String, Vec2>,
+    events: HashMap<String, Vec<Event>>,
     time: f64,
     scale: f32,
 }
@@ -89,25 +92,27 @@ impl Camera {
             let place = Id::new("eframe_place").with(id);
             let put = ctx.data_mut(|d| d.remove_temp::<Place>(place));
             let size = put.and_then(|p| p.size).or(window.builder.inner_size);
+            let title = window.builder.title.clone().unwrap_or_default();
             let size = {
                 let mut film = film.borrow_mut();
                 let known = film.sizes.entry(id).or_insert(vec2(400., 300.));
                 *known = size.filter(|_| put.is_some()).unwrap_or(*known);
-                *known
+                let known = *known;
+                film.given.get(&title).copied().unwrap_or(known)
             };
-            let input = film.borrow().input(id, size, vec![]);
+            let events = film.borrow_mut().events.remove(&title);
+            let input = film.borrow().input(id, size, events.unwrap_or_default());
             let mut draw = window.viewport_ui_cb;
             let out = ctx.run(input, |ctx| draw(ctx));
             let rest = Id::new("eframe_rest").with(id);
+            let mut film = film.borrow_mut();
             if ctx.data_mut(|d| d.remove_temp::<bool>(rest)).is_none() {
-                let title = window.builder.title.unwrap_or_default();
-                film.borrow_mut().develop(ctx, &title, size, out);
+                film.develop(ctx, &title, size, out);
             } else {
-                // Letters seen for the first time come only once.
-                let mut film = film.borrow_mut();
-                film.textures
-                    .update(&out.textures_delta, out.pixels_per_point);
-                film.textures.free(&out.textures_delta);
+                // The last picture stays, but new letters are for all windows.
+                let delta = &out.textures_delta;
+                film.textures.update(delta, out.pixels_per_point);
+                film.textures.free(delta);
             }
         });
         let input = self
@@ -118,6 +123,16 @@ impl Camera {
         let mut film = self.film.borrow_mut();
         film.develop(&self.ctx, "", self.size, out);
         film.time += 0.05;
+    }
+
+    /// Makes a window (by its title) as large as this from now on.
+    pub fn size_of(&mut self, window: &str, size: Vec2) {
+        self.film.borrow_mut().given.insert(window.into(), size);
+    }
+
+    /// What happens in a window (by its title) in the next frame.
+    pub fn send(&mut self, window: &str, events: Vec<Event>) {
+        self.film.borrow_mut().events.insert(window.into(), events);
     }
 
     /// The events of a click there, for two frames.
