@@ -135,7 +135,7 @@ impl App {
         } else {
             ui::accent(ui)
         });
-        let text = RichText::new(&self.extra.wiki_tabs[t])
+        let text = RichText::new(shorten(&self.extra.wiki_tabs[t], 24))
             .size(13.)
             .strong()
             .color(if on { tone.ink } else { tone.muted });
@@ -165,6 +165,8 @@ impl App {
                 if on { base } else { tone.line },
             ))
             .corner_radius(corners)
+            // Whole, into the next row if there is no room in this one.
+            .wrap_mode(egui::TextWrapMode::Extend)
             .min_size(Vec2::new(72., 34.))
             .sense(egui::Sense::click_and_drag());
         ui.add(button)
@@ -234,7 +236,12 @@ impl App {
                     self.extra.wiki_rename = Some(WikiRename::Tab(t));
                     self.extra.wiki_rename_focus = true;
                 }
-                let r = r.on_hover_text("끌어서 순서 바꾸기 · 두 번 눌러 이름 바꾸기");
+                let name = &self.extra.wiki_tabs[t];
+                let mut tip = "끌어서 순서 바꾸기 · 우클릭해서 이름, 색, 숨기기".to_owned();
+                if shorten(name, 24) != *name {
+                    tip = format!("{name}\n{tip}");
+                }
+                let r = r.on_hover_text(tip);
                 self.targets.push(dragging::Target {
                     viewport: ui.ctx().viewport_id(),
                     layer: ui.layer_id(),
@@ -411,6 +418,34 @@ mod tests {
         assert_eq!(before(10., 50.), Some(2));
         assert_eq!(before(500., 300.), None, "below and to the right");
         assert_eq!(gap_at(&[], pos2(0., 0.)), None);
+    }
+
+    /// A tab for which the row has no room left goes into the next one: its
+    /// name used to be broken into two lines there.
+    #[test]
+    fn a_tabs_name_stays_on_one_line_at_every_width() {
+        for width in (400..=1000).step_by(20) {
+            let mut a = app(6);
+            a.extra.wiki_tabs[1] = "개인 공부".into();
+            a.extra.wiki_tabs[3] = "아주 긴 이름을 가진 위키 탭이 하나 있어요 ".repeat(3);
+            let ctx = egui::Context::default();
+            for _ in 0..2 {
+                let size = Vec2::new(width as f32, 400.);
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), size)),
+                    ..Default::default()
+                };
+                a.targets.clear();
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| a.wiki_tabs_bar(ui));
+                });
+            }
+            assert_eq!(a.targets.len(), 6);
+            for t in &a.targets {
+                assert!(t.rect.height() < 36., "{:?} at {width}", t.rect);
+                assert!(t.rect.right() <= width as f32, "{:?} at {width}", t.rect);
+            }
+        }
     }
 
     /// With the real widgets: a tab pulled over another one's far half goes
