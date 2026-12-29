@@ -163,6 +163,8 @@ pub struct Strip {
     response: egui::Response,
     /// Where the word stands, once it was drawn.
     pub word: Option<Rect>,
+    /// It has told something about the place under the pointer.
+    told: bool,
 }
 
 impl Strip {
@@ -178,9 +180,10 @@ impl Strip {
         self.word.zip(at).is_some_and(|(w, p)| w.contains(p))
     }
     /// A tooltip while the pointer is at `place`.
-    pub fn tell(&self, place: Rect, text: &str) {
+    pub fn tell(&mut self, place: Rect, text: &str) {
         if self.response.hover_pos().is_some_and(|p| place.contains(p)) {
             self.response.clone().on_hover_text(text);
+            self.told = true;
         }
     }
 }
@@ -353,6 +356,7 @@ impl App {
                     rect,
                     response,
                     word: None,
+                    told: false,
                 });
             }
         }
@@ -471,9 +475,16 @@ impl App {
         self.word_editor(ui, grid, strips);
         let viewport = ui.ctx().viewport_id();
         let standing = self.cal.painting && self.cal.standing_active();
+        let can_move = self.stand_allows(StandFeature::Move);
         for strip in strips {
             if strip.pointed() && !standing && !self.extra.vacations.dragging() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+            } else if !strip.told && can_move {
+                strip.response.clone().on_hover_text(if standing {
+                    "끌어서 옮겨요"
+                } else {
+                    "끌어서 옮기고, 끝을 끌어 늘려요"
+                });
             }
             let Some(at) = strip.response.interact_pointer_pos() else {
                 continue;

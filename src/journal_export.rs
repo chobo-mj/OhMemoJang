@@ -517,19 +517,29 @@ impl App {
             if copy {
                 ctx.copy_text(text);
                 self.toast = format!("완료한 일 {count}건을 복사했어요");
-            } else {
-                let dialog = rfd::FileDialog::new()
-                    .add_filter("마크다운 문서", &["md"])
-                    .set_file_name(format!("업무일지 {} ~ {}.md", x.from, x.to));
-                self.ask_file(ctx, files::Pick::Save, dialog, move |app, path| {
-                    app.toast = std::fs::write(path, text)
-                        .map(|_| format!("완료한 일 {count}건을 저장했어요"))
-                        .unwrap_or_else(|e| format!("저장 실패: {e}"));
-                });
+                return;
             }
-        } else if open {
+            let dialog = rfd::FileDialog::new()
+                .add_filter("마크다운 문서", &["md"])
+                .set_file_name(format!("업무일지 {} ~ {}.md", x.from, x.to));
+            self.ask_file(ctx, files::Pick::Save, dialog, move |app, path| {
+                app.journal_exported(std::fs::write(path, text), count);
+            });
+        }
+        // Without a file it was not exported: the days chosen stay.
+        if open {
             self.extra.journal_export = Some(x);
         }
+    }
+
+    fn journal_exported(&mut self, written: std::io::Result<()>, count: usize) {
+        self.toast = match written {
+            Ok(()) => {
+                self.extra.journal_export = None;
+                format!("완료한 일 {count}건을 저장했어요")
+            }
+            Err(e) => format!("저장 실패: {e}"),
+        };
     }
 }
 
@@ -722,6 +732,17 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn the_window_stays_until_the_file_is_written() {
+        let mut a = worked();
+        a.extra.journal_export = Some(Export::new(d("2026-12-31")));
+        let failed = std::io::Error::other("디스크가 가득 찼어요");
+        a.journal_exported(Err(failed), 3);
+        assert!(a.extra.journal_export.is_some() && a.toast.contains("가득"));
+        a.journal_exported(Ok(()), 3);
+        assert!(a.extra.journal_export.is_none() && a.toast.contains("3건"));
     }
 
     #[test]

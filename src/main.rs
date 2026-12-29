@@ -1166,6 +1166,12 @@ impl App {
         {
             self.sidebar.open();
         }
+        // The way back is where one came in; at the right it would be a second
+        // "×" beside that of the window.
+        if self.settings && icons::icon_button(ui, icons::Icon::ChevronLeft, "돌아가기").clicked()
+        {
+            self.settings = false;
+        }
         let ink = ui::t(ui).ink;
         ui.label(RichText::new(title).size(20.).strong().color(ink));
         if matches!(self.page, 2 | 3) && !self.settings {
@@ -1180,9 +1186,6 @@ impl App {
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if self.settings {
-                if icons::icon_button(ui, icons::Icon::Close, "설정 닫기").clicked() {
-                    self.settings = false;
-                }
                 return;
             }
             let detach = icons::icon_button(ui, icons::Icon::Detach, "캘린더를 따로 띄우기");

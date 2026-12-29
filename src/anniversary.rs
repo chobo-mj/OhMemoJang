@@ -321,7 +321,8 @@ impl App {
     }
 
     pub fn my_days_settings(&mut self, ui: &mut egui::Ui) {
-        crate::settings::group(ui, "내 기념일", |ui| {
+        let tip = "빨간 날로 바꾸지 않고 이름만 표시해요.\n월급 · 연차수당 · OPI · TAI는 쉬는 날이면 바로 전 평일에, 패데는 그 전 금요일에 표시해요.";
+        crate::settings::group_with_tip(ui, "내 기념일", tip, |ui| {
             let mut remove = None;
             let mut changed = false;
             for k in 0..self.extra.my_days.len() {

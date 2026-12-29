@@ -17,6 +17,8 @@ fn dragged_sticker_bar(cell: Rect, pointer: egui::Pos2, height: f32) -> Rect {
 pub const GRID_MIN: f32 = 430.;
 /// From this width on the day's schedule has room beside the days.
 pub const SIDE_BY_SIDE: f32 = GRID_MIN + 232.;
+/// What the list of a day below the month has before the weeks grow taller.
+const DAY_LIST: f32 = 320.;
 
 impl App {
     /// What the list shows, on one line: the project, the ways to look at it,
@@ -766,8 +768,14 @@ impl App {
             // All weeks in sight, and in the main window the beginning of
             // the day's list below them.
             let list = if self.cal.painting { 0. } else { 150. };
-            let room = ((room - list) / rows as f32).floor();
-            height.max(least).min(room.max(least))
+            let most = ((room - list) / rows as f32).floor();
+            // A tall window has room for both: more memos of each day.
+            let tall = if self.cal.painting || weeks > 0 || width < 580. {
+                0.
+            } else {
+                ((room - DAY_LIST) / rows as f32).floor().min(180.)
+            };
+            height.max(tall).max(least).min(most.max(least))
         };
         let (all, _) =
             ui.allocate_exact_size(Vec2::new(width, rows as f32 * height), Sense::hover());

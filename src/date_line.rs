@@ -619,6 +619,8 @@ mod pictures {
             "cal_hover_off",
         );
         main(&mut a, 5, wide, None, "cal_page");
+        // On a tall screen.
+        main(&mut a, 0, vec2(2200., 1380.), None, "cal_home_tall");
         window(&mut a, vec2(860., 720.), "cal_window");
         a.prefs.cal_font = 14.;
         a.prefs.cal_weeks = 2;

@@ -615,65 +615,72 @@ impl App {
 
     /// The user's own days off: shown red in the calendar, like holidays.
     fn my_holidays_settings(&mut self, ui: &mut egui::Ui) {
-        group(ui, "내 휴일", |ui| {
-            let mut remove = None;
-            for (k, h) in self.extra.my_holidays.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    let day = if h.yearly {
-                        h.date.format("매년 %-m월 %-d일")
-                    } else {
-                        h.date.format("%Y년 %-m월 %-d일")
-                    };
-                    ui.label(day.to_string());
-                    ui.label(RichText::new(&h.name).strong());
-                    if icons::small_icon(ui, Icon::Close, "삭제").clicked() {
-                        remove = Some(k);
-                    }
-                });
-            }
-            if let Some(k) = remove {
-                let day = self.extra.my_holidays.remove(k);
-                self.own_days_changed();
-                self.say_undoable(
-                    format!("‘{}’ 휴일을 지웠어요", crate::shorten(&day.name, 20)),
-                    crate::message::Undo::DayOff(day),
-                );
-            }
-            let (date, name, yearly) = &mut self.extra.holiday_form;
-            let mut add = false;
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(date)
-                        .desired_width(100.)
-                        .hint_text("2026-12-31"),
-                );
-                let field = ui.add(
-                    egui::TextEdit::singleline(name)
-                        .desired_width(150.)
-                        .hint_text("창립기념일"),
-                );
-                add = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                ui.checkbox(yearly, "매년");
-                add |= ui.button("추가").clicked();
-            });
-            if add {
-                let today = Local::now().date_naive();
-                match crate::anniversary::read_date(date, !*yearly, today) {
-                    Some(d) if !name.trim().is_empty() => {
-                        self.extra.my_holidays.push(crate::holidays::MyHoliday {
-                            date: d,
-                            name: name.trim().to_owned(),
-                            yearly: *yearly,
-                        });
-                        self.extra.my_holidays.sort_by_key(|h| h.date);
-                        self.own_days_changed();
-                        self.extra.holiday_form = (String::new(), String::new(), false);
-                    }
-                    Some(_) => self.desktop.last_action = "휴일 이름을 적어 주세요".into(),
-                    None => self.desktop.last_action = "날짜는 2026-12-31처럼 적어 주세요".into(),
+        group_with_tip(
+            ui,
+            "내 휴일",
+            "캘린더에 빨간 날로 표시해요",
+            |ui| {
+                let mut remove = None;
+                for (k, h) in self.extra.my_holidays.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let day = if h.yearly {
+                            h.date.format("매년 %-m월 %-d일")
+                        } else {
+                            h.date.format("%Y년 %-m월 %-d일")
+                        };
+                        ui.label(day.to_string());
+                        ui.label(RichText::new(&h.name).strong());
+                        if icons::small_icon(ui, Icon::Close, "삭제").clicked() {
+                            remove = Some(k);
+                        }
+                    });
                 }
-            }
-        });
+                if let Some(k) = remove {
+                    let day = self.extra.my_holidays.remove(k);
+                    self.own_days_changed();
+                    self.say_undoable(
+                        format!("‘{}’ 휴일을 지웠어요", crate::shorten(&day.name, 20)),
+                        crate::message::Undo::DayOff(day),
+                    );
+                }
+                let (date, name, yearly) = &mut self.extra.holiday_form;
+                let mut add = false;
+                ui.horizontal(|ui| {
+                    for (text, width, hint) in [
+                        (&mut *date, 100., "12-31"),
+                        (&mut *name, 150., "창립기념일"),
+                    ] {
+                        let field = egui::TextEdit::singleline(text);
+                        let field = ui.add(field.desired_width(width).hint_text(hint));
+                        add |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    }
+                    let mut once = usize::from(!*yearly);
+                    crate::ui::segmented(ui, &mut once, &["매년", "한 번"]);
+                    *yearly = once == 0;
+                    add |= icons::icon_button(ui, Icon::Plus, "추가").clicked();
+                });
+                if add {
+                    let today = Local::now().date_naive();
+                    match crate::anniversary::read_date(date, !*yearly, today) {
+                        Some(d) if !name.trim().is_empty() => {
+                            self.extra.my_holidays.push(crate::holidays::MyHoliday {
+                                date: d,
+                                name: name.trim().to_owned(),
+                                yearly: *yearly,
+                            });
+                            self.extra.my_holidays.sort_by_key(|h| h.date);
+                            self.own_days_changed();
+                            self.extra.holiday_form = (String::new(), String::new(), false);
+                        }
+                        Some(_) => self.desktop.last_action = "휴일 이름을 적어 주세요".into(),
+                        None => {
+                            self.desktop.last_action =
+                                "날짜는 12-31이나 2026-12-31처럼 적어 주세요".into()
+                        }
+                    }
+                }
+            },
+        );
     }
 
     fn alarm_settings(&mut self, ui: &mut egui::Ui) {
@@ -788,6 +795,16 @@ impl App {
 
 /// A block of settings that belong together, with a name if it needs one.
 pub(crate) fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    group_with_tip(ui, title, "", add);
+}
+
+/// A group whose title has a "?" that explains it.
+pub(crate) fn group_with_tip(
+    ui: &mut egui::Ui,
+    title: &str,
+    tip: &str,
+    add: impl FnOnce(&mut egui::Ui),
+) {
     let tone = crate::ui::t(ui);
     let width = ui.available_width();
     egui::Frame::NONE
@@ -799,7 +816,10 @@ pub(crate) fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::
             ui.set_width(width - 34.);
             ui.spacing_mut().item_spacing.y = 8.;
             if !title.is_empty() {
-                ui.label(RichText::new(title).size(14.).strong().color(tone.ink));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(title).size(14.).strong().color(tone.ink));
+                    crate::ui::tip(ui, tip);
+                });
             }
             add(ui);
         });
