@@ -1088,7 +1088,7 @@ impl App {
             let room = ui.available_width() - 90.;
             if *names != Default::default() && room > 30. {
                 let color = if names.holiday.is_some() {
-                    ui::accent(ui)
+                    ui::red(ui)
                 } else {
                     tone.muted
                 };
@@ -1796,7 +1796,7 @@ impl App {
                 tone.accent_soft = t.select;
                 (tone, t.sun, t.sat, t.today)
             }
-            None => (tone, ui::accent(ui), ui::BLUE, ui::accent(ui)),
+            None => (tone, ui::red(ui), ui::BLUE, ui::accent(ui)),
         }
     }
     pub(crate) fn calendar_matches(&self, n: &Note, day: NaiveDate) -> bool {

@@ -14,6 +14,8 @@ const CORAL: Color32 = Color32::from_rgb(217, 87, 56);
 
 pub const MEMO_YELLOW: Color32 = Color32::from_rgb(255, 218, 95);
 const OCHRE: Color32 = Color32::from_rgb(117, 79, 10);
+/// Red days where the accent is another color.
+const RED: Color32 = Color32::from_rgb(204, 62, 56);
 
 /// The colors of a window: those of the program, or of its own theme (the
 /// calendar's).
@@ -23,6 +25,8 @@ pub struct Palette {
     pub accent: Color32,
     /// Links, Saturdays.
     pub blue: Color32,
+    /// Sundays and holidays.
+    pub red: Color32,
     /// Behind groups of settings and other quiet areas.
     pub faint_bg: Color32,
     pub dark: bool,
@@ -35,6 +39,7 @@ impl Palette {
             tone: theme_tone(true, brighter),
             accent: CORAL,
             blue: Color32::from_rgb(56, 110, 196),
+            red: CORAL,
             faint_bg: if brighter {
                 Color32::from_rgb(54, 54, 52)
             } else {
@@ -54,6 +59,7 @@ impl Palette {
             } else {
                 BLUE
             },
+            red: if variant == 1 { CORAL } else { RED },
             faint_bg: match variant {
                 0 => Color32::WHITE,
                 1 => Color32::from_rgb(250, 250, 248),
@@ -92,6 +98,9 @@ pub fn accent(ui: &Ui) -> Color32 {
 }
 pub fn blue(ui: &Ui) -> Color32 {
     palette(ui).blue
+}
+pub fn red(ui: &Ui) -> Color32 {
+    palette(ui).red
 }
 pub fn t(ui: &Ui) -> Tone {
     palette(ui).tone
@@ -1522,7 +1531,7 @@ pub fn month_grid(ui: &mut Ui, month: &mut chrono::NaiveDate, day: &mut chrono::
             *s,
             FontId::proportional(11.5),
             match i {
-                0 => accent(ui),
+                0 => red(ui),
                 6 => blue(ui),
                 _ => c.faint,
             },
@@ -1567,7 +1576,7 @@ pub fn month_grid(ui: &mut Ui, month: &mut chrono::NaiveDate, day: &mut chrono::
             if selected {
                 Color32::WHITE
             } else if wd == 0 || names.holiday.is_some() {
-                accent(ui)
+                red(ui)
             } else if wd == 6 || names.blue {
                 blue(ui)
             } else {

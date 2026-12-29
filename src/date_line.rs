@@ -338,6 +338,32 @@ pub(crate) mod tests {
         assert_eq!(week_of(d("2024-12-29")), 1);
     }
 
+    /// Sundays and holidays are red also where the program's own color is
+    /// brown or indigo, and are not taken for Saturdays and 패데.
+    #[test]
+    fn red_days_are_red_and_blue_ones_blue_in_every_look() {
+        let red = |c: Color32| c.r() > c.g().max(c.b()).saturating_add(60);
+        let blue = |c: Color32| c.b() > c.r().saturating_add(60);
+        for (look, dark) in [(0, false), (1, false), (2, false), (0, true)] {
+            for theme in 0..=crate::calendar_dock::THEMES.len() {
+                let mut a = App::sample(d("2026-12-25"));
+                (a.light_theme, a.dark) = (look, dark);
+                (a.cal.theme, a.cal.painting) = (theme, true);
+                let ctx = egui::Context::default();
+                let _ = ctx.run(Default::default(), |ctx| {
+                    a.theme(ctx);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let (_, sun, sat, _) = a.calendar_tone(ui);
+                        for sun in [sun, ui::red(ui)] {
+                            assert!(red(sun), "{sun:?} {look} {dark} {theme}");
+                        }
+                        assert!(blue(sat), "{sat:?} {look} {dark} {theme}");
+                    });
+                });
+            }
+        }
+    }
+
     /// The week's number is clear of the number below it, whatever the font
     /// of the calendar and its size, and clear of the bands.
     #[test]

@@ -97,6 +97,7 @@ impl CalTheme {
             },
             accent: self.today,
             blue: self.sat,
+            red: self.sun,
             faint_bg: self.card,
             ..base
         }
