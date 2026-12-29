@@ -1867,8 +1867,14 @@ fn content_impl(
             .any(|c| c == '\n');
         if (outdent || indent) && lines {
             // Several lines: all of them move, none is replaced.
-            let text = &mut doc.tabs[doc.active].body;
-            pending_selection = Some(shift_lines(text, &old_range, outdent));
+            let tab = &mut doc.tabs[doc.active];
+            pending_selection = Some(shift_lines(tab, &old_range, outdent));
+            if tab.body != before {
+                // Their formats went along already.
+                let was = std::mem::replace(&mut before, tab.body.clone());
+                doc.undo
+                    .push_body(doc.active, was, spans_before.clone(), now);
+            }
         } else if outdent || indent || date || stamp {
             let text = &mut doc.tabs[doc.active].body;
             let insert = if indent {
@@ -6484,35 +6490,47 @@ fn normalize_outline_line(text: &mut String, cursor: usize) -> Option<usize> {
     Some(line_start + replacement.chars().count())
 }
 /// Moves every line that `range` (characters) touches two spaces in, or up to
-/// two out. Returns what is selected then: the same text.
-fn shift_lines(text: &mut String, range: &Range<usize>, out: bool) -> Range<usize> {
-    let mut starts = vec![0];
-    for (i, c) in text.chars().enumerate() {
+/// two out, together with its formats. Returns what is selected then: the
+/// same text.
+fn shift_lines(tab: &mut Tab, range: &Range<usize>, out: bool) -> Range<usize> {
+    // The first character of every line, and its byte.
+    let mut starts = vec![(0, 0)];
+    for (i, (b, c)) in tab.body.char_indices().enumerate() {
         if c == '\n' {
-            starts.push(i + 1);
+            starts.push((i + 1, b + 1));
         }
     }
-    let first = starts.partition_point(|s| *s <= range.start) - 1;
+    let first = starts.partition_point(|s| s.0 <= range.start) - 1;
     // A line that is only touched at its beginning is not part of it.
-    let after = starts.partition_point(|s| *s < range.end).max(first + 1);
+    let after = starts.partition_point(|s| s.0 < range.end).max(first + 1);
     let (mut from, mut to) = (range.start, range.end);
-    for &at in starts[first..after].iter().rev() {
+    for &(at, b) in starts[first..after].iter().rev() {
         if out {
-            let b = char_byte(text, at);
-            let n = text[b..].chars().take(2).take_while(|c| *c == ' ').count();
-            text.replace_range(b..b + n, "");
+            let line = tab.body[b..].bytes().take(2);
+            let n = line.take_while(|c| *c == b' ').count();
+            tab.body.replace_range(b..b + n, "");
             to -= n;
             if at < from {
                 from -= n.min(from - at);
             }
+            for s in &mut tab.spans {
+                s.range.start -= n.min(s.range.start.saturating_sub(at));
+                s.range.end -= n.min(s.range.end.saturating_sub(at));
+            }
         } else {
-            replace_chars(text, at..at, "  ");
+            tab.body.insert_str(b, "  ");
             to += 2;
             if at < from {
                 from += 2;
             }
+            for s in &mut tab.spans {
+                // One that ends with the line above stays there.
+                s.range.start += 2 * usize::from(s.range.start >= at);
+                s.range.end += 2 * usize::from(s.range.end > at);
+            }
         }
     }
+    tab.spans.retain(|s| s.range.start < s.range.end);
     from..to
 }
 fn outdent_line(text: &mut String, cursor: usize) -> usize {
@@ -6559,20 +6577,83 @@ mod tests {
     #[test]
     fn tab_moves_all_selected_lines_and_replaces_none() {
         let start = "가나\n다라\n마바\n사아";
-        let mut text = start.to_owned();
+        let mut tab = Tab::new("본문".into());
+        tab.body = start.to_owned();
         // From inside the first line to inside the third.
-        let r = shift_lines(&mut text, &(1..7), false);
-        assert_eq!(text, "  가나\n  다라\n  마바\n사아");
-        let part: String = text.chars().skip(r.start).take(r.len()).collect();
+        let r = shift_lines(&mut tab, &(1..7), false);
+        assert_eq!(tab.body, "  가나\n  다라\n  마바\n사아");
+        let part: String = tab.body.chars().skip(r.start).take(r.len()).collect();
         assert_eq!(part, "나\n  다라\n  마");
-        let r = shift_lines(&mut text, &r, true);
-        assert_eq!((text.as_str(), r), (start, 1..7));
+        let r = shift_lines(&mut tab, &r, true);
+        assert_eq!((tab.body.as_str(), r), (start, 1..7));
         // A line touched only at its beginning stays; nothing to take, nothing taken.
-        let r = shift_lines(&mut text, &(0..3), false);
-        assert_eq!((text.as_str(), r.end), ("  가나\n다라\n마바\n사아", 5));
-        let mut flat = "a\nb".to_owned();
-        assert_eq!(shift_lines(&mut flat, &(0..3), true), 0..3);
-        assert_eq!(flat, "a\nb");
+        let r = shift_lines(&mut tab, &(0..3), false);
+        assert_eq!(
+            (tab.body.as_str(), r.end),
+            ("  가나\n다라\n마바\n사아", 5)
+        );
+        tab.body = "a\nb".to_owned();
+        assert_eq!(shift_lines(&mut tab, &(0..3), true), 0..3);
+        assert_eq!(tab.body, "a\nb");
+    }
+    #[test]
+    fn lines_moved_with_tab_keep_their_formats() {
+        let mut doc = Document::default();
+        doc.tabs[0].body = "  가나 다\n  라 마바\n  사".into();
+        let format = |color| Format {
+            color,
+            ..Default::default()
+        };
+        // Up to the end of the first line, inside the second, all of the third.
+        doc.tabs[0].spans = [(5..7, 1), (11..13, 2), (14..17, 3)]
+            .map(|(range, color)| Span {
+                range,
+                format: format(color),
+            })
+            .into();
+        let before = doc.tabs[0].clone();
+        doc.requested_selection = Some(3..16);
+        let mut body = before.body.clone();
+        let ctx = egui::Context::default();
+        let mut run = |doc: &mut Document, key: Option<(Key, Modifiers)>| {
+            let key = key.map(|(key, modifiers)| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            });
+            let input = egui::RawInput {
+                events: key.into_iter().collect(),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    content(ui, &mut body, doc, "tab");
+                });
+            });
+            let tab = &doc.tabs[0];
+            let chars: Vec<char> = tab.body.chars().collect();
+            let of = |s: &Span| (chars[s.range.clone()].iter().collect(), s.format.color);
+            let parts: Vec<(String, u8)> = tab.spans.iter().map(of).collect();
+            (tab.body.clone(), parts)
+        };
+        let own = |text: &str, color| (text.to_owned(), color);
+        // From its second frame on, the text keeps the Tab key.
+        run(&mut doc, None);
+        run(&mut doc, None);
+        let (text, parts) = run(&mut doc, Some((Key::Tab, Modifiers::NONE)));
+        assert_eq!(text, "    가나 다\n    라 마바\n    사");
+        assert_eq!(parts, [own("다\n", 1), own("마바", 2), own("  사", 3)]);
+        for _ in 0..2 {
+            run(&mut doc, Some((Key::Tab, Modifiers::SHIFT)));
+        }
+        let (text, parts) = run(&mut doc, None);
+        assert_eq!(text, "가나 다\n라 마바\n사");
+        assert_eq!(parts, [own("다\n", 1), own("마바", 2), own("사", 3)]);
+        run(&mut doc, Some((Key::Z, Modifiers::CTRL)));
+        assert_eq!(doc.tabs[0].body, before.body);
+        assert_eq!(doc.tabs[0].spans, before.spans);
     }
     #[test]
     fn the_font_dialog_starts_from_what_every_selected_character_shares() {
