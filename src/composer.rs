@@ -192,7 +192,7 @@ impl Cell {
 pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 8. ..=64.;
 /// The cell's fill and the color its text is drawn in: its own text color,
 /// else black or white for contrast against its fill, else the theme's.
-fn cell_colors(cell: &Cell, theme_text: Color32) -> (Option<Color32>, Color32) {
+pub(crate) fn cell_colors(cell: &Cell, theme_text: Color32) -> (Option<Color32>, Color32) {
     let luma = |c: Color32| {
         (299 * u32::from(c.r()) + 587 * u32::from(c.g()) + 114 * u32::from(c.b())) / 1000
     };
@@ -200,11 +200,12 @@ fn cell_colors(cell: &Cell, theme_text: Color32) -> (Option<Color32>, Color32) {
     let text = match (cell.text_color, fill) {
         (Some(c), _) => {
             let own = Color32::from_rgb(c[0], c[1], c[2]);
-            // Black on a dark memo and white on a light one cannot be read.
+            // The dark grays of a web page on a dark page of the program, and
+            // the light ones of a dark web page on a memo, cannot be read.
             let lost = if luma(theme_text) > 140 {
-                luma(own) < 40
+                luma(own) < 72
             } else {
-                luma(own) > 240
+                luma(own) > 200
             };
             if lost && fill.is_none() {
                 theme_text
@@ -774,6 +775,16 @@ pub struct Document {
     /// A tool of the memo was used on the selected cells: the keyboard stays
     /// with them.
     keep_cells: bool,
+    /// The keyboard was with the cells of a table in the last frame: also
+    /// Escape is for them first.
+    pub(crate) keys_in_cells: bool,
+    /// The cell the keyboard went to, on the screen: it is brought into view.
+    cell_to_show: Option<Rect>,
+    /// The first letter of an IME came to the selected cell, in this frame.
+    ime_opens: bool,
+    /// The window the memo was used in last. It can be open in two (the list
+    /// and its sticker): what is selected in it belongs to one of them.
+    used_in: Option<egui::ViewportId>,
     undo: UndoStack,
     undo_cursor: Option<usize>,
     /// The text takes the keyboard (back) in the next frame.
@@ -813,6 +824,10 @@ impl Default for Document {
             last_caret: 0,
             tsel: None,
             keep_cells: false,
+            keys_in_cells: false,
+            cell_to_show: None,
+            ime_opens: false,
+            used_in: None,
             undo: UndoStack::default(),
             undo_cursor: None,
             undo_focus: false,
@@ -1026,14 +1041,14 @@ impl Document {
             e.seq,
             e.label
         );
-        // A table step keeps the table selected (so the next Ctrl+Z still
-        // reaches the history); any other step hands focus to the body.
-        if matches!(e.kind, UndoKind::Table { .. }) {
-            if let Some(s) = &mut self.tsel {
-                s.editing = false;
-                s.drag = false;
-                s.orig.clear();
-            }
+        // A table step keeps the cells selected that have the keyboard (so
+        // the next Ctrl+Z still reaches the history). After any other, or
+        // one in another tab, the text takes it.
+        let table = matches!(e.kind, UndoKind::Table { .. });
+        if let Some(s) = self.tsel.as_mut().filter(|s| table && s.tab == tab) {
+            s.editing = false;
+            s.drag = false;
+            s.orig.clear();
         } else {
             self.tsel = None;
             self.selected_cell = None;
@@ -1228,6 +1243,21 @@ impl Document {
         let (bi, r, c) = self.selected_cell?;
         let t = table(bi).filter(|t| inside(t, (r, c)))?;
         Some((bi, crate::table_edit::span_rect(t, r, c)))
+    }
+    /// Lets go of the selected cells.
+    fn leave_cells(&mut self, now: f64) {
+        self.selected_cell = None;
+        if let Some(s) = self.tsel.take() {
+            self.end_writing(s, now);
+        }
+    }
+    /// What was written in a cell that is no longer selected is a step of
+    /// its own to undo.
+    fn end_writing(&mut self, mut s: TSel, now: f64) {
+        let block = self.tabs.get(s.tab).and_then(|t| t.blocks.get(s.bi));
+        if let Some(Block::Table(t)) = block {
+            tbl_end(t, &mut s, &mut self.undo, now);
+        }
     }
     fn cell_looks(&self) -> Option<Looks> {
         let (bi, rng) = self.selected_cells()?;
@@ -1779,9 +1809,24 @@ fn content_impl(
             }
         }
     }
+    let now = ui.input(|i| i.time);
+    take_held_keys(ui, id);
     let requested = doc.requested_selection.take();
     let requested_tab = doc.requested_tab.take();
     let requested_focus = requested.is_some();
+    // Another window may show this memo as well. Only the one being used
+    // says what is selected: the other one ended what was written in a cell,
+    // and took the selected text from the tools.
+    let window = ui.ctx().viewport_id();
+    let used = requested_focus
+        || ui.input(|i| {
+            !i.raw.dropped_files.is_empty() || i.events.iter().any(crate::storage::may_change)
+        });
+    if doc.used_in != Some(window) && (used || doc.used_in.is_none()) {
+        doc.leave_cells(now);
+        doc.used_in = Some(window);
+    }
+    let here = doc.used_in == Some(window);
     if requested.is_some() || requested_tab.is_some() {
         doc.active = requested_tab.filter(|&i| i < doc.tabs.len()).unwrap_or(0);
     }
@@ -1804,11 +1849,19 @@ fn content_impl(
         let step = if larger { 0.1 } else { -0.1 };
         doc.zoom = (doc.zoom + step).clamp(0.3, 2.);
     }
-    let cell_editing = doc.tsel.as_ref().is_some_and(|s| s.editing);
-    let table_focus = doc
-        .tsel
-        .as_ref()
-        .is_some_and(|s| ui.memory(|m| m.has_focus(id.with(("table_grid", s.tab, s.bi)))));
+    let cells = doc.tsel.as_ref().filter(|_| here);
+    let cell_editing = cells.is_some_and(|s| s.editing);
+    let table_focus =
+        cells.is_some_and(|s| ui.memory(|m| m.has_focus(id.with(("table_grid", s.tab, s.bi)))));
+    let writing = cells.filter(|s| s.editing).is_some_and(|s| {
+        let field = id.with(("table_cell", s.tab, s.bi, s.head.0, s.head.1));
+        ui.memory(|m| m.has_focus(field))
+    });
+    let selecting = table_focus && !cell_editing;
+    doc.ime_opens = (writing || selecting) && keys_in_order(ui, id, writing);
+    if here {
+        doc.keys_in_cells = cell_editing || table_focus;
+    }
     let waiting = id.with("held_history");
     let held = ui.data_mut(|d| d.remove_temp::<bool>(waiting));
     if !cell_editing && (table_focus || ui.memory(|m| m.has_focus(probe))) {
@@ -1833,12 +1886,11 @@ fn content_impl(
         }
     }
     let text_id = id.with(("text", doc.active));
-    if std::mem::take(&mut doc.undo_focus) {
+    if here && std::mem::take(&mut doc.undo_focus) {
         ui.memory_mut(|m| m.request_focus(text_id));
     }
     let mut before = doc.tabs[doc.active].body.clone();
     let spans_before = doc.tabs[doc.active].spans.clone();
-    let now = ui.input(|i| i.time);
     let mut table_undo_done = false;
     let hover = ui.rect_contains_pointer(ui.available_rect_before_wrap());
     let zoom_delta = ui.input(|i| {
@@ -2007,10 +2059,14 @@ fn content_impl(
         let paste = paste
             .filter(|t| t.len() < 1024 * 1024)
             .filter(|_| !paste_tables_as_text());
-        let html = paste.as_ref().and_then(|_| clipboard_html_source());
         // A sheet larger than a memo's table is pasted as its text, whole.
+        // Its markup is not even asked for: Excel makes that only then, and
+        // for thousands of rows it takes seconds.
         let sheet = paste.clone().unwrap_or_default();
         let part = |t: &Table| crate::table_edit::cut_off(t, &sheet);
+        let html = (paste.as_ref())
+            .filter(|text| !crate::table_edit::large_sheet(text))
+            .and_then(|_| clipboard_html_source());
         // Text around a table (a web page, a document) keeps its order:
         // text, then the table, then text.
         let pieces = html
@@ -2203,7 +2259,7 @@ fn content_impl(
                         c.set(Some((ui.clip_rect(), r)))
                     });
                     let caret = range.primary.ccursor.index;
-                    if caret != doc.last_caret {
+                    if here && caret != doc.last_caret {
                         doc.last_caret = caret;
                         let r = output
                             .galley
@@ -2220,6 +2276,14 @@ fn content_impl(
             paint_pictures(ui, doc, id, &output, &pictures);
             table_gone = paint_tables(ui, doc, id, &output, &tables, &font, &bold_font);
             show_blocks(ui, doc, id);
+            // Asked for at last: the next scroll area to end takes what is
+            // asked for, and every table has one of its own.
+            if let Some(cell) = doc.cell_to_show.take() {
+                ui.scroll_to_rect(cell.expand(4.), None);
+            }
+            if let Some(s) = &doc.tsel {
+                table_bar::pass_wheel(ui, id.with(("table_grid", s.tab, s.bi)));
+            }
             output
         })
         .inner;
@@ -2268,18 +2332,19 @@ fn content_impl(
             CCursor::new(r.end),
         )));
     }
-    doc.selection = output
-        .state
-        .cursor
-        .char_range()
-        .map(|r| {
-            let [a, b] = r.sorted();
-            a.index..b.index
-        })
-        .unwrap_or(0..0);
-    if output.response.has_focus() {
-        doc.selected_cell = None;
-        doc.tsel = None;
+    if here {
+        doc.selection = output
+            .state
+            .cursor
+            .char_range()
+            .map(|r| {
+                let [a, b] = r.sorted();
+                a.index..b.index
+            })
+            .unwrap_or(0..0);
+        if output.response.has_focus() {
+            doc.leave_cells(now);
+        }
     }
     let mut new_strike = None;
     // What was typed is read from the text itself (one new character right
@@ -3280,7 +3345,8 @@ fn last_tools_width(width: f32, count: usize) -> f32 {
 }
 fn toolbar(ui: &mut egui::Ui, doc: &mut Document, id: Id, opacity: bool) -> egui::Response {
     // While cells are selected the tools are for them.
-    let looks = doc.cell_looks();
+    let here = doc.used_in == Some(ui.ctx().viewport_id());
+    let looks = doc.cell_looks().filter(|_| here);
     let mut picked = None;
     let response = toolbar_tools(ui, doc, id, opacity, looks.as_ref(), &mut picked);
     if let Some((look, live)) = picked {
@@ -3859,8 +3925,7 @@ fn tabs(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
             let r = tab_chip(ui, &name, doc.active == i, (room - 16. - 3.).max(1.));
             if r.clicked() {
                 doc.active = i;
-                doc.selected_cell = None;
-                doc.tsel = None;
+                doc.leave_cells(ui.input(|i| i.time));
                 doc.selection = 0..0;
             }
             if r.double_clicked() {
@@ -4602,6 +4667,14 @@ struct TableCtx<'a> {
     now: f64,
     /// The keyboard stays with the selected cells (see `keep_cells`).
     keep: bool,
+    /// The cells of another table that were selected until now.
+    left: &'a mut Option<TSel>,
+    /// The keyboard goes on in the text, right behind the table.
+    leave: bool,
+    /// The keyboard went to this cell.
+    show: &'a mut Option<Rect>,
+    /// See `Document::ime_opens`.
+    opens: bool,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum TAct {
@@ -4649,11 +4722,14 @@ fn paint_tables(
     let tab = doc.active;
     let zoom = doc.zoom;
     let (ime, now) = (doc.ime, ui.input(|i| i.time));
-    let mut selected = doc.selected_cell;
-    let mut tsel = doc.tsel.take();
+    // Nothing is selected here while another window is used.
+    let here = doc.used_in == Some(ui.ctx().viewport_id());
+    let mut selected = doc.selected_cell.take_if(|_| here);
+    let mut tsel = doc.tsel.take_if(|_| here);
+    let mut left = None;
     let mut undo = std::mem::take(&mut doc.undo);
     let mut status = String::new();
-    let keep = std::mem::take(&mut doc.keep_cells);
+    let keep = here && std::mem::take(&mut doc.keep_cells);
     let mut delete_key = None;
     for (idx, _, c) in placeholders(&doc.tabs[tab].body) {
         let Some(size) = tables.iter().find(|t| t.key == c) else {
@@ -4671,7 +4747,7 @@ fn paint_tables(
         if !output.text_clip_rect.intersects(rect) {
             continue;
         }
-        let mut removed = false;
+        let (mut removed, mut leave) = (false, false);
         // A child of the body's scroll content, not a floating window: the
         // scroll area clips it (it cannot cover the title or the tabs) and
         // its clicks stay inside the visible body.
@@ -4693,8 +4769,17 @@ fn paint_tables(
                 ime,
                 now,
                 keep,
+                left: &mut left,
+                leave: false,
+                show: &mut doc.cell_to_show,
+                opens: doc.ime_opens,
             };
             removed = table_widget(&mut child, id, t, font, bold_font, zoom, &mut cx);
+            leave = cx.leave;
+        }
+        if leave {
+            doc.undo_cursor = Some(idx + 1);
+            doc.undo_focus = true;
         }
         #[cfg(test)]
         LAST_TABLE_RECT.with(|r| r.set(Some(child.min_rect())));
@@ -4710,9 +4795,14 @@ fn paint_tables(
             delete_key = Some(c);
         }
     }
-    doc.selected_cell = selected;
-    doc.tsel = tsel;
     doc.undo = undo;
+    if here {
+        doc.selected_cell = selected;
+        doc.tsel = tsel;
+    }
+    if let Some(s) = left {
+        doc.end_writing(s, now);
+    }
     if !status.is_empty() {
         doc.status = status;
     }
@@ -4767,11 +4857,13 @@ fn show_blocks(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
         return;
     }
     let mut remove = None;
-    let mut selected = doc.selected_cell;
-    let mut tsel = doc.tsel.take();
+    let here = doc.used_in == Some(ui.ctx().viewport_id());
+    let mut selected = doc.selected_cell.take_if(|_| here);
+    let mut tsel = doc.tsel.take_if(|_| here);
+    let mut left = None;
     let mut undo = std::mem::take(&mut doc.undo);
     let mut status = String::new();
-    let keep = std::mem::take(&mut doc.keep_cells);
+    let keep = here && std::mem::take(&mut doc.keep_cells);
     for (bi, block) in doc.tabs[tab].blocks.iter_mut().enumerate() {
         // A positioned table renders inline at its placeholder (see
         // `paint_tables`); only a legacy, never-positioned one still
@@ -4789,16 +4881,26 @@ fn show_blocks(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
                     ime,
                     now,
                     keep,
+                    left: &mut left,
+                    leave: false,
+                    show: &mut doc.cell_to_show,
+                    opens: doc.ime_opens,
                 };
                 if table_widget(ui, id, t, &font, &bold_font, zoom, &mut cx) {
                     remove = Some(bi);
                 }
+                doc.undo_focus |= cx.leave;
             }
         }
     }
-    doc.selected_cell = selected;
-    doc.tsel = tsel;
     doc.undo = undo;
+    if here {
+        doc.selected_cell = selected;
+        doc.tsel = tsel;
+    }
+    if let Some(s) = left {
+        doc.end_writing(s, now);
+    }
     if !status.is_empty() {
         doc.status = status;
     }
@@ -5010,9 +5112,13 @@ fn cell_box(
     geo: &RowGeo,
     rg: crate::table_edit::Rng,
 ) -> Rect {
+    // A paste can make the table larger in the middle of a frame: what is
+    // new has a place from the next one on.
+    let (row, col) = (geo.y.len() - 1, widths.len() - 1);
+    let (r0, c0, r1, c1) = (rg.0.min(row), rg.1.min(col), rg.2.min(row), rg.3.min(col));
     Rect::from_min_max(
-        origin + Vec2::new(col_x[rg.1], geo.y[rg.0]),
-        origin + Vec2::new(col_x[rg.3] + widths[rg.3], geo.y[rg.2] + geo.h[rg.2]),
+        origin + Vec2::new(col_x[c0], geo.y[r0]),
+        origin + Vec2::new(col_x[c1] + widths[c1], geo.y[r1] + geo.h[r1]),
     )
 }
 /// The commands for rows, columns and merges, in the menu of a right click
@@ -5080,25 +5186,26 @@ fn before_look(t: &Table, typing: Option<&TSel>, (tab, bi): (usize, usize)) -> U
     UndoKind::Table { tab, bi, table }
 }
 /// Ends editing; the change becomes one undo step.
-fn tbl_commit(t: &mut Table, s: &mut TSel, cx: &mut TableCtx) {
+fn tbl_commit(t: &Table, s: &mut TSel, cx: &mut TableCtx) {
+    tbl_end(t, s, cx.undo, cx.now);
+}
+fn tbl_end(t: &Table, s: &mut TSel, undo: &mut UndoStack, now: f64) {
     if !s.editing {
         return;
     }
     s.editing = false;
     let (r, c) = s.head;
     let orig = std::mem::take(&mut s.orig);
-    if t.cells[r][c].text != orig {
+    let cell = t.cells.get(r).and_then(|row| row.get(c));
+    if cell.is_some_and(|cell| cell.text != orig) {
         let mut snap = t.clone();
         snap.cells[r][c].text = orig;
-        cx.undo.push(
-            "셀 편집",
-            UndoKind::Table {
-                tab: cx.tab,
-                bi: cx.bi,
-                table: snap,
-            },
-            cx.now,
-        );
+        let kind = UndoKind::Table {
+            tab: s.tab,
+            bi: s.bi,
+            table: snap,
+        };
+        undo.push("셀 편집", kind, now);
     }
 }
 fn tbl_cancel(t: &mut Table, s: &mut TSel) {
@@ -5121,7 +5228,7 @@ fn tbl_begin_edit(t: &mut Table, s: &mut TSel, replace: bool, ctx: &egui::Contex
     st.cursor
         .set_char_range(Some(CCursorRange::one(CCursor::new(end))));
     st.store(ctx, edit_id);
-    ctx.memory_mut(|m| m.request_focus(edit_id));
+    give_keys(ctx, edit_id);
 }
 /// Copies cells as a table and as text, or (`text_only`) as nothing but tab
 /// separated text. Returns whether they are on the clipboard: only then may
@@ -5195,6 +5302,107 @@ fn paste_tables_as_text() -> bool {
     return PASTE_TABLES_AS_TEXT.load(std::sync::atomic::Ordering::Relaxed);
     #[cfg(test)]
     PASTE_TABLES_AS_TEXT.with(|c| c.get())
+}
+/// Cells keep the keys that would move the keyboard to another field.
+const CELL_KEYS: egui::EventFilter = egui::EventFilter {
+    tab: true,
+    horizontal_arrows: true,
+    vertical_arrows: true,
+    escape: true,
+};
+/// The keyboard goes to the selected cells, or to the field of one.
+fn give_keys(ctx: &egui::Context, id: Id) {
+    ctx.memory_mut(|m| m.request_focus_with(id, CELL_KEYS));
+}
+/// Keys that wait for the next frame, and the pass they were put aside in.
+type HeldKeys = (u64, Vec<egui::Event>);
+/// The keys a table's cells get in this frame. After a frame that took long
+/// several come at once: letters and the key that ends writing, a move and
+/// what is typed next. Taken together, letters were lost or went into
+/// another cell. So they are taken in their order, letters or one other key
+/// a frame, and the rest waits.
+///
+/// True when the letter of an IME comes to a selected cell, which opens it.
+/// Its field takes nothing of the IME in its first frame: that waits too.
+fn keys_in_order(ui: &egui::Ui, id: Id, writing: bool) -> bool {
+    use egui::{Event, ImeEvent};
+    let other = |e: &Event| match e {
+        Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } => match key {
+            Key::Enter | Key::Tab | Key::Escape => true,
+            Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight => !writing,
+            Key::F2 | Key::Delete | Key::Backspace => !writing,
+            _ => modifiers.ctrl || modifiers.command || modifiers.alt,
+        },
+        Event::Copy | Event::Cut | Event::Paste(_) => !writing,
+        _ => false,
+    };
+    // Also what moves the caret and deletes is for the field.
+    let letter = |e: &Event| match e {
+        Event::Text(text) => !text.chars().all(char::is_control),
+        Event::Ime(_) => true,
+        Event::Key { pressed: true, .. } | Event::Paste(_) | Event::Cut => writing && !other(e),
+        _ => false,
+    };
+    let (opens, held) = ui.input_mut(|i| {
+        let events = &mut i.events;
+        let Some(first) = events.iter().position(|e| letter(e) || other(e)) else {
+            return (false, vec![]);
+        };
+        // What follows the other key may be for another cell: all of it. And
+        // the field puts the letters of an IME before those beside them.
+        let ime = |e: &Event| matches!(e, Event::Ime(_));
+        let kind = ime(&events[first]);
+        let next = |e: &Event| other(e) || letter(e) && ime(e) != kind;
+        let mut cut = match events.iter().skip(first).position(next) {
+            Some(0) => first + 1,
+            Some(k) => first + k,
+            None => events.len(),
+        };
+        let opens = !writing
+            && events[first..cut].iter().any(|e| match e {
+                Event::Ime(ImeEvent::Preedit(text)) => !text.is_empty(),
+                Event::Ime(ImeEvent::Commit(_)) => true,
+                _ => false,
+            });
+        if opens {
+            cut = first;
+        }
+        let mut rest = events.split_off(cut);
+        // A key held down counts once a frame, or it would go on for a while
+        // after it was let go.
+        rest.retain(|e| !(other(e) && matches!(e, Event::Key { repeat: true, .. })));
+        let key = |e: &Event| match e {
+            Event::Key { pressed, .. } => *pressed,
+            Event::Copy | Event::Cut | Event::Paste(_) | Event::Text(_) | Event::Ime(_) => true,
+            _ => false,
+        };
+        let (held, now): (Vec<_>, Vec<_>) = rest.into_iter().partition(key);
+        events.extend(now);
+        (opens, held)
+    });
+    if !held.is_empty() {
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.data_mut(|d| d.insert_temp::<HeldKeys>(id.with("held_keys"), (pass, held)));
+        ui.ctx().request_repaint();
+    }
+    opens
+}
+/// Puts the keys that waited before those of this frame.
+fn take_held_keys(ui: &egui::Ui, id: Id) {
+    let held = ui.data_mut(|d| d.remove_temp::<HeldKeys>(id.with("held_keys")));
+    let pass = ui.ctx().cumulative_pass_nr();
+    // Not those of a memo that was closed meanwhile.
+    if let Some((_, mut keys)) = held.filter(|(at, _)| pass.saturating_sub(*at) <= 5) {
+        ui.input_mut(|i| {
+            keys.append(&mut i.events);
+            i.events = keys;
+        });
+    }
 }
 /// Ctrl+V right after Korean typing can arrive in the same frame as the
 /// IME's commit. The paste then waits a frame (three at most), so the commit
@@ -5353,7 +5561,7 @@ fn table_widget(
     let mut act: Option<TAct> = None;
     let accent = crate::ui::accent(ui);
     // Used the bar or a tool of the memo: the cells keep the keyboard.
-    let keep = sel.is_some() && (cx.keep || table_bar::under_mouse(ui.ctx(), gid));
+    let keep = sel.is_some() && (cx.keep || table_bar::pressed(ui.ctx(), gid));
     let view = ui.clip_rect();
     let mut origin = ui.cursor().min;
     egui::ScrollArea::horizontal()
@@ -5364,9 +5572,13 @@ fn table_widget(
                 ui.allocate_exact_size(Vec2::new(total_w.max(1.), total_h.max(1.)), Sense::hover());
             let resp = ui.interact(rect, gid, Sense::click_and_drag());
             origin = rect.min;
+            let head_box = |t: &Table, s: &TSel| {
+                let place = te::span_rect(t, s.head.0, s.head.1);
+                cell_box(rect.min, &col_x, &widths, &geo, place)
+            };
             let ctx = ui.ctx().clone();
             if keep && sel.as_ref().is_some_and(|s| !s.editing) {
-                ctx.memory_mut(|m| m.request_focus(gid));
+                give_keys(&ctx, gid);
             }
             let layer = ui.layer_id();
             // Row borders: drag to set a row's height (kept as set, whatever the
@@ -5414,7 +5626,7 @@ fn table_widget(
                         )
                     });
                     sel = Some(TSel::at(tab, bi, (r, 0)));
-                    ctx.memory_mut(|m| m.request_focus(gid));
+                    give_keys(&ctx, gid);
                 }
                 if response.double_clicked() && t.row_manual[r] > 0. {
                     ctx.data_mut(|d| d.remove::<RowResize>(row_key));
@@ -5486,7 +5698,7 @@ fn table_widget(
                         d.insert_temp(resize_key, (c, start, std::sync::Arc::new(t.clone())))
                     });
                     sel = Some(TSel::at(tab, bi, (0, c)));
-                    ctx.memory_mut(|m| m.request_focus(gid));
+                    give_keys(&ctx, gid);
                     break;
                 }
             }
@@ -5570,7 +5782,7 @@ fn table_widget(
                             if let Some(s) = sel.as_mut() {
                                 s.drag = true;
                             }
-                            ctx.memory_mut(|m| m.request_focus(gid));
+                            give_keys(&ctx, gid);
                         }
                     }
                 }
@@ -5613,23 +5825,13 @@ fn table_widget(
                         }
                         sel = Some(TSel::at(tab, bi, cell));
                     }
-                    ctx.memory_mut(|m| m.request_focus(gid));
+                    give_keys(&ctx, gid);
                 }
             }
             // ---- keyboard on the selection (no cell being edited)
             let grid_focus = ctx.memory(|m| m.has_focus(gid));
             if grid_focus {
-                ctx.memory_mut(|m| {
-                    m.set_focus_lock_filter(
-                        gid,
-                        egui::EventFilter {
-                            tab: true,
-                            horizontal_arrows: true,
-                            vertical_arrows: true,
-                            escape: true,
-                        },
-                    )
-                });
+                ctx.memory_mut(|m| m.set_focus_lock_filter(gid, CELL_KEYS));
             }
             let typing = sel.as_ref().is_some_and(|s| {
                 s.editing && ctx.memory(|m| m.has_focus(edit_id(s.head.0, s.head.1)))
@@ -5649,7 +5851,25 @@ fn table_widget(
                     }
                 }
             }
-            let keys_on = grid_focus && !cx.ime && sel.as_ref().is_some_and(|s| !s.editing);
+            let selecting = grid_focus && sel.as_ref().is_some_and(|s| !s.editing);
+            let opened = selecting && cx.opens;
+            let from = sel.as_ref().map(|s| s.head);
+            if let Some(s) = sel.as_mut().filter(|_| selecting) {
+                // Windows has the IME on only for what takes text: without
+                // this the first letter of a Korean word came as a Latin one.
+                let rect = head_box(t, s);
+                let caret = Rect::from_min_size(rect.min, Vec2::new(1., rect.height()));
+                ctx.output_mut(|o| {
+                    o.ime = Some(egui::output::IMEOutput {
+                        rect,
+                        cursor_rect: caret,
+                    })
+                });
+                if opened {
+                    tbl_begin_edit(t, s, true, &ctx, edit_id(s.head.0, s.head.1));
+                }
+            }
+            let keys_on = selecting && !opened && !cx.ime;
             if keys_on {
                 let take = |m: Modifiers, k: Key| ui.input_mut(|i| i.consume_key(m, k));
                 let s = sel.as_mut().expect("checked above");
@@ -5702,10 +5922,6 @@ fn table_widget(
                             egui::Event::Text(s) if !s.chars().all(char::is_control) => {
                                 typed = true
                             }
-                            egui::Event::Ime(egui::ImeEvent::Preedit(s)) if !s.is_empty() => {
-                                typed = true
-                            }
-                            egui::Event::Ime(egui::ImeEvent::Commit(_)) => typed = true,
                             _ => {}
                         }
                     }
@@ -5733,8 +5949,10 @@ fn table_widget(
                 }
                 if take(Modifiers::NONE, Key::Escape) {
                     sel = None;
+                    cx.leave = true;
                 }
             }
+            let mut moved = sel.as_ref().is_some_and(|s| Some(s.head) != from) || opened;
             // ---- paint the cells as text
             let painter = ui.painter().clone();
             let clip = ui.clip_rect();
@@ -5808,6 +6026,7 @@ fn table_widget(
                     let take = |m: Modifiers, k: Key| ui.input_mut(|i| i.consume_key(m, k));
                     if take(Modifiers::NONE, Key::Escape) {
                         tbl_cancel(t, s);
+                        give_keys(&ctx, gid);
                     } else if take(Modifiers::SHIFT, Key::Tab) {
                         tbl_commit(t, s, cx);
                         finished_move = Some(te::next_cell(t, (r, c), true));
@@ -5866,6 +6085,7 @@ fn table_widget(
                             );
                             s.anchor = (area.0, area.1);
                             s.head = te::owner_of(t, area.2, area.3);
+                            give_keys(&ctx, gid);
                             *cx.status = pasted_note(&src, &text, area);
                         } else if text.starts_with('"') {
                             // A single Excel cell arrives quoted.
@@ -5900,7 +6120,7 @@ fn table_widget(
                         ui.fonts(|f| f.layout_job(j))
                     };
                     egui::Frame::NONE.show(&mut cell_ui, |ui| {
-                        ui.add_sized(
+                        let field = ui.add_sized(
                             [cr.width(), cr.height()],
                             egui::TextEdit::multiline(&mut t.cells[r][c].text)
                                 .id(eid)
@@ -5910,12 +6130,14 @@ fn table_widget(
                                 .horizontal_align(h_align)
                                 .layouter(&mut lay),
                         );
+                        moved |= field.changed();
                     });
+                    ctx.memory_mut(|m| m.set_focus_lock_filter(eid, CELL_KEYS));
                     s.age = s.age.saturating_add(1);
                     // Clicking elsewhere ends the edit.
                     if s.age > 2 && !ctx.memory(|m| m.has_focus(eid)) {
                         if keep {
-                            ctx.memory_mut(|m| m.request_focus(eid));
+                            give_keys(&ctx, eid);
                         } else {
                             tbl_commit(t, s, cx);
                         }
@@ -5927,7 +6149,13 @@ fn table_widget(
                     s.head = n;
                     s.anchor = n;
                 }
-                ctx.memory_mut(|m| m.request_focus(gid));
+                give_keys(&ctx, gid);
+                moved = true;
+            }
+            if let Some(s) = sel.as_ref().filter(|_| moved) {
+                let cell = head_box(t, s);
+                ui.scroll_to_rect(cell, None);
+                *cx.show = Some(cell);
             }
             // ---- context menu
             crate::float::context_menu(&resp, 230., |ui| {
@@ -5959,27 +6187,27 @@ fn table_widget(
             });
         });
     // The bar floats: it takes no room and moves nothing. Not while cells
-    // are being selected with the mouse, it would lie on them.
+    // are being selected with the mouse, it would lie on them, and not over
+    // other text once the table was scrolled away.
+    let table = Rect::from_min_size(origin, Vec2::new(total_w, total_h));
     let active = sel.as_ref().is_some_and(|s| {
         let id = if s.editing {
             edit_id(s.head.0, s.head.1)
         } else {
             gid
         };
-        (!s.drag || s.anchor == s.head) && ui.memory(|m| m.has_focus(id)) && ui.input(|i| i.focused)
+        (!s.drag || s.anchor == s.head)
+            && view.intersects(table)
+            && ui.memory(|m| m.has_focus(id))
+            && ui.input(|i| i.focused)
     });
     match &sel {
         Some(s) if table_bar::wanted(ui.ctx(), gid, active) => {
-            // A paste may just have made the table larger than it was drawn.
-            let place = |(r0, c0, r1, c1): te::Rng| {
-                let (r, c) = (nr - 1, nc - 1);
-                let drawn = (r0.min(r), c0.min(c), r1.min(r), c1.min(c));
-                cell_box(origin, &col_x, &widths, &geo, drawn)
-            };
+            let place = |rng| cell_box(origin, &col_x, &widths, &geo, rng);
             let rng = s.range(t);
             let bar = table_bar::Bar {
                 id: gid,
-                table: Rect::from_min_size(origin, Vec2::new(total_w, total_h)),
+                table,
                 cells: place(rng),
                 head: place(te::span_rect(t, s.head.0, s.head.1)),
                 view,
@@ -5996,9 +6224,11 @@ fn table_widget(
         look.apply(t, s.range(t));
         cx.undo.push_look(look, live, before, cx.now);
     } else if let Some(a) = act {
-        // Copying the table leaves the cell being written in as it is.
+        // Copying the table leaves the cell being written in as it is. After
+        // anything else the keyboard is with the selected cells again.
         if let (Some(s), false) = (sel.as_mut(), matches!(a, TAct::CopyAll | TAct::CopyAllText)) {
             tbl_commit(t, s, cx);
+            give_keys(ui.ctx(), gid);
         }
         let rng = sel.as_ref().map(|s| s.range(t));
         let (r0, c0, r1, c1) = rng.unwrap_or((0, 0, 0, 0));
@@ -6144,9 +6374,10 @@ fn table_widget(
         None if cx.selected.is_some_and(|(b, _, _)| b == bi) => *cx.selected = None,
         None => {}
     }
-    if !remove {
-        if let Some(s) = sel {
-            *cx.tsel = Some(s);
+    if let Some(s) = sel.filter(|_| !remove) {
+        // Those of a table further down, which will not hear of it.
+        if let Some(other) = cx.tsel.replace(s) {
+            *cx.left = Some(other);
         }
     }
     remove
@@ -8398,6 +8629,14 @@ mod inline_table_tests {
         ui_frame(&ctx, &mut doc, &mut body, paste, 0.4);
         CLIPBOARD_HTML.with(|h| *h.borrow_mut() = None);
         assert_eq!((tables_in(&doc), &doc.tabs[0].body), (0, &sheet(150)));
+        // The markup of such a sheet is not even read.
+        let (ctx, mut doc, mut body) = focused_memo("");
+        let other = "<table><tr><td>a</td><td>b</td></tr></table>";
+        CLIPBOARD_HTML.with(|h| *h.borrow_mut() = Some(other.into()));
+        let paste = vec![egui::Event::Paste(sheet(150))];
+        ui_frame(&ctx, &mut doc, &mut body, paste, 0.4);
+        CLIPBOARD_HTML.with(|h| *h.borrow_mut() = None);
+        assert_eq!((tables_in(&doc), &doc.tabs[0].body), (0, &sheet(150)));
         // Into a table goes what fits, and it is told.
         let (mut t, src) = (Table::new(3, 2), Table::from_tsv(&sheet(150)));
         let area = crate::table_edit::paste_table(&mut t, 1, 0, &src, true);
@@ -8899,6 +9138,71 @@ mod inline_table_tests {
             vec![b(false)],
         ]
     }
+    /// The list shows a memo that also stands on the desktop.
+    #[test]
+    fn a_memo_open_in_two_windows_is_worked_on_in_the_one_being_used() {
+        let mut cam = crate::picture::Camera::new(Vec2::new(420., 300.));
+        cam.size_of("sticker", Vec2::new(420., 300.));
+        let mut doc = Document::default();
+        doc.tabs[0].body = "사과 배\n\n".into();
+        doc.tabs[0].insert_table(6..6, Table::new(2, 2));
+        let mut body = doc.tabs[0].body.clone();
+        let mut run = |window: &str, frames: Vec<Vec<egui::Event>>| {
+            for events in frames {
+                let (list, sticker) = match window {
+                    "" => (events, vec![]),
+                    _ => (vec![], events),
+                };
+                cam.send("sticker", sticker);
+                cam.frame(list, |ctx| {
+                    let mut show = |ctx: &egui::Context, id: &str| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            show_with(ui, &mut body, &mut doc, id, 0.);
+                        });
+                    };
+                    show(ctx, "list");
+                    let builder = egui::ViewportBuilder::default().with_title("sticker");
+                    let id = egui::ViewportId::from_hash_of("sticker");
+                    ctx.show_viewport_immediate(id, builder, |ctx, _| show(ctx, "sticker"));
+                });
+            }
+            doc.clone()
+        };
+        run("", vec![vec![]; 4]);
+        let cell = table_area(&egui::Context::default()).min + Vec2::new(20., 16.);
+        // The caret stays in the text of the list.
+        let line = egui::pos2(100., 15.);
+        run("", click(line));
+        run("sticker", click(cell));
+        let doc = run("sticker", vec![vec![]; 3]);
+        assert_eq!(doc.tsel.map(|s| s.head), Some((0, 0)));
+        for text in ["가", "나", "다"] {
+            run("sticker", vec![vec![egui::Event::Text(text.into())]]);
+            run("sticker", vec![vec![]; 3]);
+        }
+        let doc = run("sticker", vec![vec![]]);
+        assert!(
+            matches!(&doc.tabs[0].blocks[0], Block::Table(t) if t.cells[0][0].text == "가나다")
+        );
+        assert!(doc.tsel.is_some_and(|s| s.editing));
+        // A line of the text in the list: its formats are for it.
+        for _ in 0..3 {
+            run("", click(line)[1..].to_vec());
+        }
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        let doc = run("", vec![vec![key(Key::B, ctrl)], vec![]]);
+        let bold = &doc.tabs[0].spans[0];
+        assert_eq!((bold.range.clone(), bold.format.bold), (0..4, true));
+        assert!(doc.tsel.is_none(), "the cell was left, as a step to undo");
+        for (text, spans) in [("가나다", 0), ("", 0)] {
+            run("", vec![vec![key(Key::Z, Modifiers::CTRL)], vec![]]);
+            let doc = run("", vec![vec![]]);
+            assert_eq!(doc.tabs[0].spans.len(), spans);
+            let cell = |t: &Table| t.cells[0][0].text == text;
+            assert!(matches!(&doc.tabs[0].blocks[0], Block::Table(t) if cell(t)));
+        }
+    }
+
     #[test]
     fn table_cells_select_edit_range_delete_and_undo_through_the_ui() {
         let ctx = egui::Context::default();

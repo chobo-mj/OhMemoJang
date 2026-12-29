@@ -6,6 +6,7 @@
 //! Row/column edits go through the logical cells so a merge grows, shrinks or
 //! moves instead of being cleared.
 use crate::composer::{Cell, CellAlign, Format, Table, FONT_SIZES};
+use eframe::egui::Color32;
 use std::collections::HashMap;
 
 pub const MAX_ROWS: usize = 100;
@@ -256,8 +257,11 @@ fn cell_css(cell: &Cell) -> String {
     if let Some(f) = cell.fill {
         st.push_str(&format!("background:{};mso-pattern:black none;", hex(f)));
     }
-    if let Some(c) = cell.text_color {
-        st.push_str(&format!("color:{};", hex(c)));
+    // The letters as they are seen: white on a dark fill, and not white on
+    // the white paper of the other program.
+    let (_, ink) = crate::composer::cell_colors(cell, Color32::BLACK);
+    if cell.text_color.is_some() || ink != Color32::BLACK {
+        st.push_str(&format!("color:{};", hex([ink.r(), ink.g(), ink.b()])));
     }
     match cell.align {
         CellAlign::Left => st.push_str("text-align:left;"),
@@ -393,6 +397,8 @@ fn html_cell_text(cell: scraper::ElementRef) -> String {
                         // at the end of a line is only padding.
                         out.push(NBSP_PLAIN);
                         prev_space = false;
+                    } else if ch == '\t' && prev_space {
+                        // What the markup is indented with.
                     } else if matches!(ch, ' ' | '\n' | '\r') {
                         if !prev_space {
                             out.push(' ');
@@ -460,7 +466,7 @@ fn html_cell_text(cell: scraper::ElementRef) -> String {
     out.lines()
         .map(|l| {
             l.trim_start_matches(' ')
-                .trim_end_matches([' ', NBSP_PLAIN])
+                .trim_end_matches([' ', '\t', NBSP_PLAIN])
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -476,7 +482,9 @@ fn parse_decls(s: &str) -> Decls {
         .filter_map(|d| {
             let (k, v) = d.split_once(':')?;
             let k = k.trim().to_ascii_lowercase();
-            (!k.is_empty()).then(|| (k, v.trim().to_ascii_lowercase()))
+            let v = v.trim().to_ascii_lowercase();
+            let v = v.trim_end_matches("!important").trim_end();
+            (!k.is_empty()).then(|| (k, v.to_owned()))
         })
         .collect()
 }
@@ -532,57 +540,95 @@ fn parse_css(html: &str) -> Css {
     css
 }
 
+/// The names CSS has for colors.
+const COLOR_NAMES: &str = "\
+    aliceblue f0f8ff antiquewhite faebd7 aqua 00ffff aquamarine 7fffd4 azure f0ffff beige \
+    f5f5dc bisque ffe4c4 black 000000 blanchedalmond ffebcd blue 0000ff blueviolet 8a2be2 \
+    brown a52a2a burlywood deb887 cadetblue 5f9ea0 chartreuse 7fff00 chocolate d2691e coral \
+    ff7f50 cornflowerblue 6495ed cornsilk fff8dc crimson dc143c cyan 00ffff darkblue 00008b \
+    darkcyan 008b8b darkgoldenrod b8860b darkgray a9a9a9 darkgreen 006400 darkgrey a9a9a9 \
+    darkkhaki bdb76b darkmagenta 8b008b darkolivegreen 556b2f darkorange ff8c00 darkorchid \
+    9932cc darkred 8b0000 darksalmon e9967a darkseagreen 8fbc8f darkslateblue 483d8b \
+    darkslategray 2f4f4f darkslategrey 2f4f4f darkturquoise 00ced1 darkviolet 9400d3 deeppink \
+    ff1493 deepskyblue 00bfff dimgray 696969 dimgrey 696969 dodgerblue 1e90ff firebrick b22222 \
+    floralwhite fffaf0 forestgreen 228b22 fuchsia ff00ff gainsboro dcdcdc ghostwhite f8f8ff \
+    gold ffd700 goldenrod daa520 gray 808080 green 008000 greenyellow adff2f grey 808080 \
+    honeydew f0fff0 hotpink ff69b4 indianred cd5c5c indigo 4b0082 ivory fffff0 khaki f0e68c \
+    lavender e6e6fa lavenderblush fff0f5 lawngreen 7cfc00 lemonchiffon fffacd lightblue add8e6 \
+    lightcoral f08080 lightcyan e0ffff lightgoldenrodyellow fafad2 lightgray d3d3d3 lightgreen \
+    90ee90 lightgrey d3d3d3 lightpink ffb6c1 lightsalmon ffa07a lightseagreen 20b2aa \
+    lightskyblue 87cefa lightslategray 778899 lightslategrey 778899 lightsteelblue b0c4de \
+    lightyellow ffffe0 lime 00ff00 limegreen 32cd32 linen faf0e6 magenta ff00ff maroon 800000 \
+    mediumaquamarine 66cdaa mediumblue 0000cd mediumorchid ba55d3 mediumpurple 9370db \
+    mediumseagreen 3cb371 mediumslateblue 7b68ee mediumspringgreen 00fa9a mediumturquoise \
+    48d1cc mediumvioletred c71585 midnightblue 191970 mintcream f5fffa mistyrose ffe4e1 \
+    moccasin ffe4b5 navajowhite ffdead navy 000080 oldlace fdf5e6 olive 808000 olivedrab \
+    6b8e23 orange ffa500 orangered ff4500 orchid da70d6 palegoldenrod eee8aa palegreen 98fb98 \
+    paleturquoise afeeee palevioletred db7093 papayawhip ffefd5 peachpuff ffdab9 peru cd853f \
+    pink ffc0cb plum dda0dd powderblue b0e0e6 purple 800080 rebeccapurple 663399 red ff0000 \
+    rosybrown bc8f8f royalblue 4169e1 saddlebrown 8b4513 salmon fa8072 sandybrown f4a460 \
+    seagreen 2e8b57 seashell fff5ee sienna a0522d silver c0c0c0 skyblue 87ceeb slateblue \
+    6a5acd slategray 708090 slategrey 708090 snow fffafa springgreen 00ff7f steelblue 4682b4 \
+    tan d2b48c teal 008080 thistle d8bfd8 tomato ff6347 turquoise 40e0d0 violet ee82ee wheat \
+    f5deb3 white ffffff whitesmoke f5f5f5 yellow ffff00 yellowgreen 9acd32";
+
+/// The first color in a value (`background` holds other things as well), or
+/// none if what it paints is not seen.
 fn parse_color(v: &str) -> Option<[u8; 3]> {
-    for tok in v.split_whitespace() {
-        if let Some(hex) = tok.strip_prefix('#') {
-            let h: Vec<u8> = hex
-                .bytes()
-                .filter_map(|b| (b as char).to_digit(16).map(|d| d as u8))
-                .collect();
-            if h.len() != hex.len() {
-                continue;
-            }
-            match h.len() {
-                6 => return Some([h[0] * 16 + h[1], h[2] * 16 + h[3], h[4] * 16 + h[5]]),
-                3 => return Some([h[0] * 17, h[1] * 17, h[2] * 17]),
-                _ => continue,
-            }
-        }
-        if let Some(args) = tok.strip_prefix("rgb(") {
-            let n: Vec<u8> = args
-                .trim_end_matches(')')
-                .split(',')
-                .filter_map(|x| x.trim().parse().ok())
-                .collect();
-            if n.len() == 3 {
-                return Some([n[0], n[1], n[2]]);
-            }
-        }
-        let named = match tok {
-            "black" => [0, 0, 0],
-            "white" => [255, 255, 255],
-            "red" => [255, 0, 0],
-            "lime" => [0, 255, 0],
-            "green" => [0, 128, 0],
-            "blue" => [0, 0, 255],
-            "yellow" => [255, 255, 0],
-            "orange" => [255, 165, 0],
-            "gray" | "grey" => [128, 128, 128],
-            "silver" => [192, 192, 192],
-            "maroon" => [128, 0, 0],
-            "purple" => [128, 0, 128],
-            "fuchsia" | "magenta" => [255, 0, 255],
-            "aqua" | "cyan" => [0, 255, 255],
-            "navy" => [0, 0, 128],
-            "teal" => [0, 128, 128],
-            "olive" => [128, 128, 0],
-            "brown" => [165, 42, 42],
-            "pink" => [255, 192, 203],
-            _ => continue,
+    let mut rest = v.trim_start();
+    while !rest.is_empty() {
+        // A word, or a function with all that stands in its brackets.
+        let end = rest.find(|c: char| c.is_whitespace() || c == '(');
+        let (word, after) = rest.split_at(end.unwrap_or(rest.len()));
+        let args = after
+            .strip_prefix('(')
+            .map(|a| a.split_once(')').unwrap_or((a, "")));
+        let color = match (word, args) {
+            ("transparent", _) => return None,
+            ("rgb" | "rgba", Some((args, _))) => rgb_color(args),
+            (word, None) => hex_color(word).or_else(|| {
+                let mut names = COLOR_NAMES.split(' ');
+                names.position(|name| name == word)?;
+                hex_color(names.next()?)
+            }),
+            _ => None,
         };
-        return Some(named);
+        if let Some((color, alpha)) = color {
+            // On the white of a page.
+            let seen = |c: f32| (255. - (255. - c.clamp(0., 255.)) * alpha).round() as u8;
+            return (alpha > 0.).then(|| color.map(seen));
+        }
+        rest = args.map_or(after, |(_, rest)| rest).trim_start();
     }
     None
+}
+/// `255, 0, 0`, `255 0 0 / 50%`: the color and how much of it is seen.
+fn rgb_color(args: &str) -> Option<([f32; 3], f32)> {
+    let number = |part: &str, whole: f32| match part.strip_suffix('%') {
+        Some(part) => part.parse::<f32>().ok().map(|n| n / 100. * whole),
+        None => part.parse::<f32>().ok(),
+    };
+    let mut parts = args.split([',', '/', ' ']).filter(|part| !part.is_empty());
+    let mut color = [0.; 3];
+    for c in &mut color {
+        *c = number(parts.next()?, 255.)?;
+    }
+    let alpha = parts.next().map_or(Some(1.), |part| number(part, 1.))?;
+    Some((color, alpha.clamp(0., 1.)))
+}
+/// `#f00`, `#ff0000`, either with a part for the alpha; an old page may have
+/// six digits alone.
+fn hex_color(word: &str) -> Option<([f32; 3], f32)> {
+    let digits = word.strip_prefix('#').unwrap_or(word);
+    let digit = |c: char| c.to_digit(16).map(|d| d as f32);
+    let d: Vec<f32> = digits.chars().map(digit).collect::<Option<_>>()?;
+    let parts: Vec<f32> = match d.len() {
+        3 | 4 if word.starts_with('#') => d.iter().map(|d| d * 17.).collect(),
+        6 | 8 => d.chunks(2).map(|d| d[0] * 16. + d[1]).collect(),
+        _ => return None,
+    };
+    let alpha = parts.get(3).map_or(1., |a| a / 255.);
+    Some(([parts[0], parts[1], parts[2]], alpha))
 }
 
 /// `11.0pt` or `15px`, in the memo's unit.
@@ -625,9 +671,11 @@ fn cell_look(el: scraper::ElementRef, css: &Css) -> Cell {
             .find(|(n, _)| n == k)
             .map(|(_, v)| v.as_str())
     };
-    let fill = get("background-color")
-        .and_then(parse_color)
-        .or_else(|| get("background").and_then(parse_color));
+    // Whichever of the two stands last: a mail has `bgcolor` for old programs
+    // and `background` for the others.
+    let fill = (decls.iter().rev())
+        .find(|(n, _)| n == "background-color" || n == "background")
+        .and_then(|(_, v)| parse_color(v));
     let color = get("color")
         .and_then(parse_color)
         .filter(|c| *c != [0, 0, 0]);
@@ -654,7 +702,7 @@ fn cell_look(el: scraper::ElementRef, css: &Css) -> Cell {
     let size = get("font-size")
         .filter(|v| usual.is_none_or(|(_, u)| u != v))
         .and_then(parse_size);
-    let deco = get("text-decoration").unwrap_or("");
+    let deco = (get("text-decoration-line").or(get("text-decoration"))).unwrap_or("");
     let format = Format {
         bold: get("font-weight").is_some_and(|w| {
             matches!(w, "bold" | "bolder") || w.parse::<u32>().is_ok_and(|n| n >= 600)
@@ -720,19 +768,8 @@ pub fn table_from_html(html: &str) -> Option<Table> {
     let tr_sel = Selector::parse("tr").ok()?;
     let col_sel = Selector::parse("col").ok()?;
     let cell_sel = Selector::parse("td, th").ok()?;
-    let nearest_table = |e: ElementRef| {
-        e.ancestors()
-            .filter_map(ElementRef::wrap)
-            .find(|a| a.value().name() == "table")
-            .map(|a| a.id())
-    };
     // The table with the most cells of its own (first one on a tie).
-    let mut own: HashMap<_, usize> = HashMap::new();
-    for cell in doc.select(&cell_sel) {
-        if let Some(t) = nearest_table(cell) {
-            *own.entry(t).or_default() += 1;
-        }
-    }
+    let own = own_cells(doc.select(&cell_sel));
     let mut table_el = None;
     let mut best = 0;
     for t in doc.select(&table_sel) {
@@ -775,10 +812,6 @@ pub fn table_from_html(html: &str) -> Option<Table> {
     if n_rows > 1 && row0 > 0 && row0 < later && full_rows >= 1 && (full_rows >= 2 || n_rows == 2) {
         (lcs, n_rows) = layout_rows(&trs, &css, (later - row0).min(MAX_COLS - 1));
     }
-    let n_cols = lcs.iter().map(|l| l.c + l.cs).max().unwrap_or(0);
-    if n_rows == 0 || n_cols == 0 {
-        return None;
-    }
     let mut widths: Vec<f32> = Vec::new();
     for col in table_el.select(&col_sel) {
         if nearest_table(col) != Some(tid) {
@@ -792,12 +825,54 @@ pub fn table_from_html(html: &str) -> Option<Table> {
             widths.push(w.unwrap_or(120.));
         }
     }
+    // A cell may span more columns than there are ("colspan=100"): only
+    // those count that a cell begins in, or that have a `<col>`.
+    let reach = lcs.iter().map(|l| l.c + l.cs).max().unwrap_or(0);
+    let begun = lcs.iter().map(|l| l.c + 1).max().unwrap_or(0);
+    let n_cols = begun.max(widths.len().min(reach));
+    if n_rows == 0 || n_cols == 0 {
+        return None;
+    }
+    // A page gives every cell the same size: that is the usual one.
+    let usual = (lcs.iter().filter_map(|l| l.cell.size))
+        .find(|s| 2 * lcs.iter().filter(|l| l.cell.size == Some(*s)).count() > lcs.len());
+    for l in &mut lcs {
+        l.cell.size = l.cell.size.filter(|s| Some(*s) != usual);
+    }
     let mut t = Table::new(1, n_cols);
     rebuild(&mut t, n_rows, n_cols, lcs);
     for (i, w) in t.col_widths.iter_mut().enumerate() {
         *w = widths.get(i).copied().unwrap_or(120.);
     }
     Some(whole_from(table_el, &t).unwrap_or(t))
+}
+
+fn nearest_table(e: scraper::ElementRef) -> Option<ego_tree::NodeId> {
+    e.ancestors()
+        .filter_map(scraper::ElementRef::wrap)
+        .find(|a| a.value().name() == "table")
+        .map(|a| a.id())
+}
+/// How many of these cells each table has, not counting those of tables in
+/// it.
+fn own_cells<'a>(
+    cells: impl Iterator<Item = scraper::ElementRef<'a>>,
+) -> HashMap<ego_tree::NodeId, usize> {
+    let mut own = HashMap::new();
+    for cell in cells {
+        if let Some(t) = nearest_table(cell) {
+            *own.entry(t).or_default() += 1;
+        }
+    }
+    own
+}
+/// Whether a table only puts what is in it in its place, as in many mails: a
+/// table in it has more cells.
+fn lays_out(table: scraper::ElementRef) -> bool {
+    let cells = scraper::Selector::parse("td, th").expect("a selector");
+    let own = own_cells(table.select(&cells));
+    let mine = own.get(&table.id()).copied().unwrap_or(0);
+    own.values().any(|n| *n > mine)
 }
 
 /// Places the cells of the rows on the grid. `first_offset` is where the
@@ -871,9 +946,9 @@ impl std::fmt::Debug for Piece {
 }
 
 /// Clipboard HTML that holds text around its tables (a web page or a
-/// document with "text, table, text"), split in order. `None` when there is
-/// no text outside the tables, or no table of more than one cell: such a
-/// paste is a plain table or plain text.
+/// document with "text, table, text"), or several of them, split in order.
+/// `None` for one table with no text outside, or no table of more than one
+/// cell: such a paste is a plain table or plain text.
 pub fn pieces_from_html(html: &str) -> Option<Vec<Piece>> {
     use scraper::{node::Node, ElementRef, Html};
     let lower = html.to_ascii_lowercase();
@@ -949,14 +1024,17 @@ pub fn pieces_from_html(html: &str) -> Option<Vec<Piece>> {
                             let Some(el) = ElementRef::wrap(node) else {
                                 return;
                             };
-                            let table = table_from_html(&format!("{}{}", self.style, el.html()))
+                            let table = (!lays_out(el))
+                                .then(|| table_from_html(&format!("{}{}", self.style, el.html())))
+                                .flatten()
                                 .filter(|t| t.cells.len() > 1 || t.cells[0].len() > 1);
                             match table {
                                 Some(t) => {
                                     self.flush();
                                     self.pieces.push(Piece::Table(t));
                                 }
-                                // A one-cell (layout) table is only a box of text.
+                                // A one-cell (layout) table is only a box of
+                                // what is in it.
                                 None => node.children().for_each(|c| self.visit(c)),
                             }
                         }
@@ -980,6 +1058,8 @@ pub fn pieces_from_html(html: &str) -> Option<Vec<Piece>> {
                                     | "header"
                                     | "footer"
                                     | "tr"
+                                    | "td"
+                                    | "th"
                                     | "hr"
                             );
                             if block {
@@ -1005,8 +1085,7 @@ pub fn pieces_from_html(html: &str) -> Option<Vec<Piece>> {
     walk.visit(doc.tree.root());
     walk.flush();
     let has_table = walk.pieces.iter().any(|p| matches!(p, Piece::Table(_)));
-    let has_text = walk.pieces.iter().any(|p| matches!(p, Piece::Text(_)));
-    if !(has_table && has_text) {
+    if !has_table || walk.pieces.len() < 2 {
         return None;
     }
     // Tidy the text: no spaces at line ends, at most one blank line, and a
@@ -1087,10 +1166,16 @@ pub fn parse_tsv(text: &str) -> Vec<Vec<String>> {
 /// `text`: a memo's table has its limits.
 pub fn cut_off(table: &Table, text: &str) -> bool {
     let full = table.cells.len() >= MAX_ROWS || table.cells[0].len() >= MAX_COLS;
-    full && {
-        let rows = parse_tsv(text.trim_end_matches(['\r', '\n']));
-        rows.len() > MAX_ROWS || rows.iter().any(|r| r.len() > MAX_COLS)
-    }
+    full && beyond(&parse_tsv(text.trim_end_matches(['\r', '\n'])))
+}
+fn beyond(rows: &[Vec<String>]) -> bool {
+    rows.len() > MAX_ROWS || rows.iter().any(|r| r.len() > MAX_COLS)
+}
+/// Whether `text` is nothing but a sheet that is too large for a table.
+pub fn large_sheet(text: &str) -> bool {
+    let rows = parse_tsv(text.trim_end_matches(['\r', '\n']));
+    let wide = rows.first().map_or(0, Vec::len);
+    wide > 1 && rows.iter().all(|r| r.len() == wide) && beyond(&rows)
 }
 pub fn table_from_grid(grid: Vec<Vec<String>>) -> Table {
     let grid: Vec<Vec<String>> = grid.into_iter().take(MAX_ROWS).collect();
@@ -1464,6 +1549,53 @@ mod piece_tests {
         assert!(matches!(&p[1], Piece::Table(t) if t.cells.len() == 2 && t.cells[0].len() == 2));
         assert!(matches!(&p[2], Piece::Text(t) if t == "\n뒤\n글"), "{p:?}");
     }
+    /// What was pasted, tables as the text of their cells.
+    fn split(html: &str) -> Vec<String> {
+        let one = |piece: Piece| match piece {
+            Piece::Text(text) => text,
+            Piece::Table(t) => table_tsv(&t).replace("\r\n", "|"),
+        };
+        let pieces = pieces_from_html(html).unwrap();
+        pieces.into_iter().map(one).collect()
+    }
+
+    #[test]
+    fn several_tables_all_arrive() {
+        let mut tables = [Table::new(2, 2), Table::new(3, 1)];
+        tables[0].cells[0][0].text = "가".into();
+        tables[1].cells[2][0].text = "나".into();
+        tables[1].cells[2][0].fill = Some([1, 2, 3]);
+        // As 모아보기 › 표 copies those that were ticked.
+        let html = tables.each_ref().map(table_html).join("\n");
+        assert_eq!(split(&html), ["가\t|\t|", "||나|"]);
+        let pieces = pieces_from_html(&html).unwrap();
+        for (piece, table) in pieces.iter().zip(&tables) {
+            assert!(matches!(piece, Piece::Table(t) if t.cells == table.cells));
+        }
+    }
+
+    #[test]
+    fn a_table_that_only_lays_out_loses_nothing_that_is_in_it() {
+        let data = |a: &str| format!("<table><tr><td>{a}1</td><td>{a}2</td></tr></table>");
+        let mail = format!(
+            "<table><tr><td><p>안녕하세요</p>{}<p>끝</p>{}</td></tr></table>",
+            data("a"),
+            data("b")
+        );
+        assert_eq!(
+            split(&mail),
+            ["안녕하세요\n", "a1\ta2|", "\n끝\n", "b1\tb2|"]
+        );
+        let side = "<table><tr><td>메뉴</td><td>제목<table><tr><td>1</td><td>2</td><td>3</td></tr></table></td></tr></table>";
+        assert_eq!(split(side), ["메뉴\n제목\n", "1\t2\t3|"]);
+        // The table itself is what counts here.
+        let inside = format!(
+            "<table><tr><td>가</td><td>나</td><td>{}</td></tr></table>",
+            data("a")
+        );
+        assert!(pieces_from_html(&inside).is_none());
+    }
+
     #[test]
     fn a_plain_table_or_plain_text_is_not_split() {
         assert!(pieces_from_html("<table><tr><td>a</td><td>b</td></tr></table>").is_none());
@@ -1821,6 +1953,24 @@ mod tests {
     }
 
     #[test]
+    fn letters_can_be_read_in_other_programs_as_they_can_here() {
+        let css = |fill, text_color| {
+            cell_css(&Cell {
+                fill,
+                text_color,
+                ..Cell::plain()
+            })
+        };
+        let blue = Some([35, 100, 210]);
+        assert!(css(blue, None).contains(";color:#FFFFFF;"));
+        assert!(css(blue, Some([255, 0, 0])).contains(";color:#FF0000;"));
+        assert!(css(Some([255, 236, 100]), None).ends_with("none;"));
+        // White without a fill is drawn in the memo's ink.
+        assert!(css(None, Some([255, 255, 255])).contains(";color:#000000;"));
+        assert_eq!(css(None, None), "border:.5pt solid black;");
+    }
+
+    #[test]
     fn merge_keeps_the_owner_cells_look_and_paste_copies_it() {
         let mut t = Table::new(2, 2);
         t.cells[0][0].fill = Some([1, 2, 3]);
@@ -1980,7 +2130,13 @@ mod tests {
                 (b.row_span, b.col_span, b.covered)
             );
             assert_eq!((a.fill, &a.format, a.align), (b.fill, &b.format, b.align));
-            assert_eq!(a.text_color.filter(|c| *c != [0, 0, 0]), b.text_color);
+            // The letters look the same, also where they follow the fill.
+            // Black is what every cell of Excel says: on a fill the memo's
+            // own choice between black and white counts then.
+            let ink = |c: &Cell| crate::composer::cell_colors(c, Color32::BLACK).1;
+            if a.fill.is_none() || a.text_color != Some([0, 0, 0]) {
+                assert_eq!(ink(a), ink(b));
+            }
             assert_eq!(
                 a.size.map(|s| (s * 10.).round()),
                 b.size.map(|s| (s * 10.).round())
@@ -2039,6 +2195,112 @@ mod tests {
         let t = table_from_html(h).unwrap();
         let sizes: Vec<_> = t.cells[0].iter().map(|c| c.size).collect();
         assert_eq!(sizes, [Some(24.), None, None, Some(64.)]);
+    }
+
+    /// The first cell of a table whose cells are written like this.
+    fn styled(style: &str) -> Cell {
+        let html = format!("<table><tr><td {style}>가</td><td>나</td></tr></table>");
+        table_from_html(&html).unwrap().cells[0][0].clone()
+    }
+
+    #[test]
+    fn colors_are_read_however_a_page_writes_them() {
+        for (value, seen) in [
+            // Chrome and Edge copy them with spaces.
+            ("rgb(255, 255, 0)", Some([255, 255, 0])),
+            ("rgb(255,255,0)", Some([255, 255, 0])),
+            ("rgb(255 255 0 / 100%)", Some([255, 255, 0])),
+            ("rgb(100%, 50%, 0%)", Some([255, 128, 0])),
+            ("rgba(255, 0, 0, 0.5)", Some([255, 128, 128])),
+            ("rgba(0, 0, 0, 0)", None),
+            ("transparent", None),
+            ("#FF0", Some([255, 255, 0])),
+            ("#ffff00cc", Some([255, 255, 51])),
+            ("LightBlue", Some([173, 216, 230])),
+            ("whitesmoke !important", Some([245, 245, 245])),
+            (
+                "url(a.png) no-repeat rgb(238, 238, 238)",
+                Some([238, 238, 238]),
+            ),
+            ("linear-gradient(red, blue)", None),
+            ("var(--color)", None),
+            ("rgb(1, 2", None),
+            ("", None),
+        ] {
+            for name in ["background", "background-color"] {
+                let cell = styled(&format!("style='{name}: {value}'"));
+                assert_eq!(cell.fill, seen, "{name}: {value}");
+            }
+            let cell = styled(&format!("style='color: {value}'"));
+            assert_eq!(cell.text_color, seen, "{value}");
+        }
+        // Of `bgcolor` and a style the style counts, of two the last.
+        let both = "bgcolor=ffffff style='background:#FFC000'";
+        assert_eq!(styled(both).fill, Some([255, 192, 0]));
+        assert_eq!(styled("bgcolor=ffc000").fill, Some([255, 192, 0]));
+        let last = "style='background-color: red; background: none'";
+        assert_eq!(styled(last).fill, None);
+        let line = "style='text-decoration-line: line-through; font-weight: bold !important'";
+        let format = styled(line).format;
+        assert!(format.strike && format.bold);
+        let mut names = COLOR_NAMES.split(' ');
+        let (mut count, mut before) = (0, "");
+        while let (Some(name), Some(color)) = (names.next(), names.next()) {
+            assert!(before < name && hex_color(color).is_some(), "{name}");
+            (count, before) = (count + 1, name);
+        }
+        assert_eq!(count, 148);
+    }
+
+    #[test]
+    fn a_size_that_every_cell_has_is_the_usual_one() {
+        let html =
+            "<table><tr><th style='font-size: 18px'>큰</th><th style='font-size: 14px'>a</th></tr>\
+            <tr><td style='font-size: 14px'>b</td><td style='font-size: 14px'>c</td></tr></table>";
+        let t = table_from_html(html).unwrap();
+        let sizes: Vec<_> = t.cells.iter().flatten().map(|c| c.size).collect();
+        assert_eq!(sizes, [Some(18.), None, None, None]);
+    }
+
+    #[test]
+    fn a_cell_across_more_columns_than_there_are_makes_none() {
+        let html = "<table><tr><td colspan=100>제목</td></tr>\
+            <tr><td>a</td><td>b</td><td>c</td></tr><tr><td colspan=100>끝</td></tr></table>";
+        let t = table_from_html(html).unwrap();
+        assert_eq!((rows(&t), cols(&t)), (3, 3));
+        assert_eq!(t.cells[0][0].col_span, 3);
+        assert!(is_valid(&t));
+        // Excel lists its columns: those of merged cells alone stay.
+        let html = "<table><col width=64 span=3><tr><td>a</td><td colspan=2>b</td></tr></table>";
+        let t = table_from_html(html).unwrap();
+        assert_eq!((cols(&t), t.cells[0][1].col_span), (3, 2));
+    }
+
+    #[test]
+    fn a_large_sheet_is_told_by_its_text() {
+        let sheet = |rows: usize, cols: usize| {
+            let row = vec!["1"; cols].join("\t") + "\r\n";
+            row.repeat(rows)
+        };
+        for (rows, cols, large) in [
+            (100, 20, false),
+            (101, 2, true),
+            (3, 21, true),
+            // One column may be the lines of a text.
+            (300, 1, false),
+        ] {
+            assert_eq!(large_sheet(&sheet(rows, cols)), large, "{rows} x {cols}");
+        }
+        // A page with a table somewhere in it.
+        let page = "글\r\n".repeat(200) + &sheet(3, 4) + "끝";
+        assert!(!large_sheet(&page) && !large_sheet(""));
+    }
+
+    #[test]
+    fn what_the_markup_is_indented_with_is_no_text() {
+        let html = "<table>\n\t<tr>\n\t\t<td>\n\t\t\t값\n\t\t</td><td>\t둘\t셋\t</td></tr></table>";
+        let t = table_from_html(html).unwrap();
+        assert_eq!(texts(&t), [["값", "둘\t셋"]]);
     }
 
     #[test]
