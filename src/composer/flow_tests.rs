@@ -687,3 +687,43 @@ fn a_layout_takes_less_room_than_that_of_egui() {
     println!("{ours} instead of {theirs} bytes a letter");
     assert!(ours * 2 < theirs, "{ours} {theirs}");
 }
+
+#[test]
+fn formats_move_with_the_text_in_the_frame_it_is_typed() {
+    let mut doc = Document::default();
+    doc.tabs[0].body = "보통 굵게 보통".into();
+    let format = Format {
+        highlight: 1,
+        ..Default::default()
+    };
+    doc.tabs[0].spans = vec![Span {
+        range: 3..5,
+        format,
+    }];
+    doc.requested_selection = Some(0..0);
+    let mut editor = Editor::new(doc, false);
+    let mut frame = |events| {
+        editor.frame(1., Vec2::new(300., 100.), 1., false, events);
+        editor.pixels.clone()
+    };
+    frame(vec![]);
+    frame(vec![]);
+    let typed = frame(vec![Event::Text("가".into())]);
+    assert!(typed == frame(vec![]), "another picture a frame later");
+}
+
+#[test]
+fn a_check_box_that_begins_a_wrapped_row_is_clicked_where_it_is() {
+    let mut doc = Document::default();
+    doc.tabs[0].body = "가나다라마바사아 ☐ 할 일".into();
+    let mut editor = Editor::new(doc, false);
+    let size = Vec2::new(150., 200.);
+    editor.frame(0., size, 1., false, vec![]);
+    let ticked = (10..90).step_by(4).any(|y| {
+        for events in crate::picture::Camera::click(pos2(20., y as f32)) {
+            editor.frame(y as f64, size, 1., false, events);
+        }
+        editor.body.contains('☑')
+    });
+    assert!(ticked);
+}

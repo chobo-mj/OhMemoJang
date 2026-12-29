@@ -202,18 +202,18 @@ impl Flow {
         let pixels_per_point = fonts.pixels_per_point();
         let letters_kept = self.look.as_ref().is_some_and(|l| l.same_letters(look))
             && self.pixels_per_point == pixels_per_point
-            && std::ptr::eq(self.atlas.as_ptr(), Arc::as_ptr(&atlas))
-            && self.styles.len() <= MANY_STYLES;
-        if !letters_kept {
+            && std::ptr::eq(self.atlas.as_ptr(), Arc::as_ptr(&atlas));
+        let known = self.text.as_deref().unwrap_or(self.galley.text());
+        let mut same_look = self.look.as_ref() == Some(look);
+        let mut restyle = !same_look || known != text;
+        if !letters_kept || restyle && self.styles.len() > MANY_STYLES {
             *self = Self {
                 atlas: Arc::downgrade(&atlas),
                 pixels_per_point,
                 ..Default::default()
             };
+            (same_look, restyle) = (false, true);
         }
-        let known = self.text.as_deref().unwrap_or(self.galley.text());
-        let same_look = self.look.as_ref() == Some(look);
-        let restyle = !same_look || known != text;
         // Rows are never wider than whole points; blocks take it as it is.
         let new_width = self.width.to_bits() != width.to_bits();
         if !restyle && !new_width {
