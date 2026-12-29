@@ -1340,6 +1340,8 @@ mod tests {
         assert_apart(texts, size.x);
         let count = |name: &str| texts.iter().filter(|t| t.0 == name).count();
         assert_eq!((count("이름 바꾸기"), count("숨김")), (3, 1));
+        // The field for a new one is empty and says what it is for.
+        assert_eq!(count("새 프로젝트 이름"), 1);
 
         // A memo with a table, completed on one day of its schedule.
         let day = NaiveDate::from_ymd_opt(2026, 11, 9).unwrap();

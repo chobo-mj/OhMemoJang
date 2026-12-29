@@ -386,7 +386,7 @@ impl App {
             board_filter: 0,
             board_project_filter: None,
             picked: vec![],
-            project_name: "새 프로젝트".into(),
+            project_name: String::new(),
             project_rename: None,
             link_source: None,
             board_relation_kind: 0,
