@@ -1218,6 +1218,9 @@ mod standing_tests {
     /// window narrower than 552 points, and nothing told so.
     #[test]
     fn the_whole_week_is_in_sight_at_every_width() {
+        if !has_korean_font() {
+            return;
+        }
         let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
         let mut beside = vec![];
         for width in (480..=720).step_by(8) {

@@ -210,6 +210,12 @@ struct App {
 }
 /// The fonts of all windows: those of Windows that the program offers, with
 /// a Korean one behind each.
+/// Windows has its Korean font here; without it nothing Korean has a shape,
+/// and what tests measure of it means nothing.
+#[cfg(test)]
+fn has_korean_font() -> bool {
+    program_fonts().font_data.contains_key("korean")
+}
 fn program_fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     // Font files are mapped, not read: each file is shared by the faces
@@ -1602,7 +1608,7 @@ mod pane_width_tests {
     /// None of the signs the program writes is drawn as an empty box.
     #[test]
     fn every_sign_in_the_texts_has_a_shape() {
-        if !cfg!(windows) {
+        if !has_korean_font() {
             return;
         }
         let ctx = egui::Context::default();

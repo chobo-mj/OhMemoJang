@@ -31,10 +31,12 @@ fn fonts(per_point: f32) -> Fonts {
 fn look(fonts: &Fonts) -> Look {
     let family = FontFamily::Name(SPACER_FONT.into());
     let wide = fonts.glyph_width(&FontId::new(100., family.clone()), '\u{3000}');
+    let bold = FontFamily::Name("맑은 고딕 Bold".into());
+    let bold = Some(bold).filter(|bold| fonts.families().contains(bold));
     Look {
         spans: vec![],
         font: FontId::proportional(14.),
-        bold_font: FontId::new(14., FontFamily::Name("맑은 고딕 Bold".into())),
+        bold_font: FontId::new(14., bold.unwrap_or_default()),
         color: Color32::from_rgb(20, 30, 40),
         pictures: vec![],
         tables: vec![],
