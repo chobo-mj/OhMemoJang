@@ -1709,7 +1709,8 @@ fn content_impl(
     if doc.tabs[0].body != *legacy_body {
         let old_body = doc.tabs[0].body.clone();
         let tab = &mut doc.tabs[0];
-        transform_spans(&tab.body, legacy_body, &mut tab.spans, &Format::default());
+        let plain = Format::default();
+        transform_spans(&tab.body, legacy_body, &mut tab.spans, &plain, NOWHERE);
         tab.body = legacy_body.clone();
         // `legacy_body` was changed from outside this widget (e.g. the
         // #project-tag auto-conversion stripping its prefix from the note
@@ -2081,12 +2082,20 @@ fn content_impl(
     };
     let flow = flow::of(ui.ctx(), id.with(("body_flow", doc.active)));
     let (spans, typing) = (look.spans.clone(), doc.format.clone());
+    // What is written goes in the place of what is selected.
+    let mut place = egui::TextEdit::load_state(ui.ctx(), text_id)
+        .and_then(|s| s.cursor.char_range())
+        .map_or(NOWHERE, |r| {
+            let [a, b] = r.sorted();
+            a.index..b.index
+        });
+    let selected = place.clone();
     let mut layouter = |ui: &egui::Ui, text: &str, width: f32| {
         // The formats go along with the text already in the frame in which
         // something is typed, as they do below for the frames after it.
         look.spans.clone_from(&spans);
         if text != before {
-            transform_spans(&before, text, &mut look.spans, &typing);
+            transform_spans(&before, text, &mut look.spans, &typing, selected.clone());
         }
         ui.fonts(|f| flow.lock().galley(f, text, &look, width))
     };
@@ -2256,7 +2265,9 @@ fn content_impl(
                 .push_body(doc.active, before.clone(), spans_before, now);
         }
         let tab = &mut doc.tabs[doc.active];
-        transform_spans(&before, &tab.body, &mut tab.spans, &doc.format);
+        // Backspace takes out what is before the caret, back to where it is now.
+        place.start = place.start.min(doc.selection.start);
+        transform_spans(&before, &tab.body, &mut tab.spans, &doc.format, place);
     }
     if let Some(range) = new_strike {
         let mut format = doc.format.clone();
@@ -6158,8 +6169,27 @@ fn common_ends(a: &str, b: &str) -> (usize, usize) {
     }
     (head, tail)
 }
-fn transform_spans(before: &str, after: &str, spans: &mut Vec<Span>, typing: &Format) {
-    let (from, same) = common_ends(before, after);
+/// A place that is not in any text.
+const NOWHERE: Range<usize> = usize::MAX..usize::MAX;
+/// Lets the formats go along with a change of the text; what is new is
+/// `typing`. `place`: the characters that were replaced, as far as is known.
+fn transform_spans(
+    before: &str,
+    after: &str,
+    spans: &mut Vec<Span>,
+    typing: &Format,
+    place: Range<usize>,
+) {
+    let (mut from, mut same) = common_ends(before, after);
+    // The texts do not tell which of several equal letters is new or was
+    // taken out, nor that one was replaced by its like. The place does.
+    let start = char_byte(before, place.start);
+    let less = before.len().saturating_sub(after.len());
+    let end = char_byte(before, place.end).max(start + less);
+    let rest = before.get(end..).filter(|_| start <= from);
+    if let Some(rest) = rest.filter(|rest| after[start..].ends_with(rest)) {
+        (from, same) = (start, rest.len());
+    }
     let chars = |of: &str| of.chars().count();
     let head = chars(&before[..from]);
     let old_end = head + chars(&before[from..before.len() - same]);
@@ -7402,7 +7432,8 @@ mod tests {
                 ..Default::default()
             },
         }];
-        transform_spans("가나다라", "한글가나다라", &mut s, &Format::default());
+        let plain = Format::default();
+        transform_spans("가나다라", "한글가나다라", &mut s, &plain, NOWHERE);
         assert_eq!(s[0].range, 4..6);
     }
     #[test]
@@ -7948,7 +7979,7 @@ mod inline_picture_tests {
         let mut write = |at: usize, word: &str, spans: &mut Vec<Span>, format: &Format| {
             let before = text.clone();
             replace_chars(&mut text, at..at, word);
-            transform_spans(&before, &text, spans, format);
+            transform_spans(&before, &text, spans, format, at..at);
             text.clone()
         };
         for at in [3, 1, 6, 0, 9] {
@@ -8150,6 +8181,55 @@ mod inline_table_tests {
                 let link = link.sections[0].format.color;
                 assert!(contrast(link, *paper) > 4.5, "{link:?} on {name}");
             }
+        }
+    }
+    /// The text does not tell which of several equal letters is new, or was
+    /// taken out, nor that one was written over by its like.
+    #[test]
+    fn a_letter_has_the_format_it_was_written_with_also_among_equal_ones() {
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let write = |text: &str| egui::Event::Text(text.into());
+        let (none, ctrl) = (Modifiers::NONE, Modifiers::CTRL);
+        // The bold letters, what is selected, and which are bold after it;
+        // what is written is plain.
+        for (text, bold, selected, event, after, now) in [
+            ("가나나다", 1..3, 1..1, write("나"), "가나나나다", 2..4),
+            ("가나나다", 1..2, 1..1, key(Key::Delete, none), "가나다", 0..0),
+            ("가나나다", 1..2, 3..3, key(Key::Backspace, none), "가나다", 1..2),
+            ("가나나다", 2..3, 2..2, key(Key::Backspace, none), "가나다", 1..2),
+            ("가가가나", 2..3, 2..2, key(Key::Backspace, ctrl), "가나", 0..1),
+            ("20일, 21일", 0..3, 0..2, write("2"), "2일, 21일", 1..2),
+            ("올해 2026", 3..7, 3..7, write("2027"), "올해 2027", 0..0),
+            ("올해 2026", 3..7, 3..7, egui::Event::Cut, "올해 ", 0..0),
+        ] {
+            let what = format!("{event:?} at {selected:?} in {text}");
+            let (ctx, mut doc, mut body) = focused_memo(text);
+            let format = Format {
+                bold: true,
+                ..Default::default()
+            };
+            doc.tabs[0].spans = vec![Span {
+                range: bold,
+                format,
+            }];
+            doc.requested_selection = Some(selected);
+            ui_frame(&ctx, &mut doc, &mut body, vec![], 0.4);
+            ui_frame(&ctx, &mut doc, &mut body, vec![event], 0.6);
+            assert_eq!(body, after, "{what}");
+            let shown = winning_spans(&doc.tabs[0].spans, body.chars().count());
+            let is_bold = |k: &u32| {
+                let span = doc.tabs[0].spans.get(*k as usize);
+                span.is_some_and(|s| s.format.bold)
+            };
+            let shown: Vec<bool> = shown.iter().map(is_bold).collect();
+            let want: Vec<bool> = (0..shown.len()).map(|k| now.contains(&k)).collect();
+            assert_eq!(shown, want, "{what}");
         }
     }
     /// The field's own history would hold the whole text for every place the
