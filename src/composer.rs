@@ -1726,26 +1726,28 @@ fn content_impl(
         .tsel
         .as_ref()
         .is_some_and(|s| ui.memory(|m| m.has_focus(id.with(("table_grid", s.tab, s.bi)))));
-    if !doc.ime
-        && !cell_editing
-        && (table_focus || ui.memory(|m| m.has_focus(probe)))
-        && ui.input_mut(|i| {
-            i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Z)
-                || i.consume_key(Modifiers::CTRL, Key::Y)
-        })
-    {
-        doc.status = doc
-            .redo()
-            .unwrap_or_else(|| "다시 실행할 내용이 없어요".into());
-    }
-    if !doc.ime
-        && !cell_editing
-        && (table_focus || ui.memory(|m| m.has_focus(probe)))
-        && ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Z))
-    {
-        doc.status = doc
-            .undo()
-            .unwrap_or_else(|| "되돌릴 내용이 없어요".to_owned());
+    let waiting = id.with("held_history");
+    let held = ui.data_mut(|d| d.remove_temp::<bool>(waiting));
+    if !cell_editing && (table_focus || ui.memory(|m| m.has_focus(probe))) {
+        // True: forward again.
+        let pressed = ui.input_mut(|i| {
+            let redo = i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Z)
+                || i.consume_key(Modifiers::CTRL, Key::Y);
+            (redo || i.consume_key(Modifiers::CTRL, Key::Z)).then_some(redo)
+        });
+        if let (true, None, Some(redo)) = (doc.ime, held, pressed) {
+            // The syllable being composed comes along with the key that ends
+            // it. It is written first, and is a part of the step.
+            ui.data_mut(|d| d.insert_temp(waiting, redo));
+            ui.ctx().request_repaint();
+        } else if let Some(redo) = held.or(pressed) {
+            doc.status = if redo {
+                doc.redo()
+                    .unwrap_or_else(|| "다시 실행할 내용이 없어요".into())
+            } else {
+                doc.undo().unwrap_or_else(|| "되돌릴 내용이 없어요".into())
+            };
+        }
     }
     let text_id = id.with(("text", doc.active));
     if std::mem::take(&mut doc.undo_focus) {
@@ -8053,6 +8055,38 @@ mod inline_table_tests {
                 assert!(contrast(link, *paper) > 4.5, "{link:?} on {name}");
             }
         }
+    }
+    /// The IME hands over the syllable it still composed together with the
+    /// key that ends it.
+    #[test]
+    fn an_undo_right_after_hangul_is_a_step_like_any_other() {
+        use egui::ImeEvent::{Commit, Enabled, Preedit};
+        let (ctx, mut doc, mut body) = focused_memo("앞 ");
+        let ctrl = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::CTRL,
+        };
+        let ime = |event| vec![egui::Event::Ime(event)];
+        let mut time = 0.4;
+        let mut run = |events: Vec<egui::Event>| {
+            for events in [events, vec![]] {
+                ui_frame(&ctx, &mut doc, &mut body, events, time);
+                time += 0.1;
+            }
+            (doc.tabs[0].body.clone(), doc.undo_steps())
+        };
+        run(ime(Enabled));
+        run(ime(Preedit("가".into())));
+        assert_eq!(run(ime(Commit("가".into()))).0, "앞 가");
+        run(ime(Enabled));
+        assert_eq!(run(ime(Preedit("나".into()))), ("앞 가나".into(), 1));
+        let commit = egui::Event::Ime(Commit("나".into()));
+        assert_eq!(run(vec![commit, ctrl(Key::Z)]), ("앞 ".into(), 0));
+        assert_eq!(run(vec![ctrl(Key::Y)]), ("앞 가나".into(), 1));
+        assert_eq!(run(vec![ctrl(Key::Z)]), ("앞 ".into(), 0));
     }
     #[test]
     fn a_paste_after_a_lost_ime_commit_still_makes_a_table() {
