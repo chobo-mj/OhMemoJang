@@ -6248,7 +6248,13 @@ fn url_at(text: &str, at: usize) -> Option<String> {
 fn urls(text: &str) -> Vec<String> {
     let mut out = vec![];
     for t in text.split_whitespace() {
-        let t = t.trim_matches(|c: char| matches!(c, ')' | ']' | '>' | ',' | ';' | '"' | '\''));
+        // The last two have no width: they come along from web pages.
+        let t = t.trim_matches(|c: char| {
+            matches!(
+                c,
+                ')' | ']' | '>' | ',' | ';' | '"' | '\'' | '\u{200B}' | '\u{FEFF}'
+            )
+        });
         if (t.starts_with("http://") || t.starts_with("https://")) && !out.iter().any(|s| s == t) {
             out.push(t.to_owned());
         }
@@ -7572,6 +7578,8 @@ mod tests {
         );
         assert_eq!(url_at("", 0), None);
         assert_eq!(url_at("a  b", 2), None, "between spaces");
+        // Copied from a web page: letters without a width behind it.
+        assert_eq!(url_at("https://a.com/x\u{200B}\u{FEFF}, 끝", 3), a);
         // A picture or a table right behind it is no part of it.
         let text = format!("https://a.com/x{}설명", placeholder(0));
         assert_eq!(url_at(&text, 3), a);
