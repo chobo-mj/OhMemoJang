@@ -1656,7 +1656,7 @@ impl App {
                         &mut c,
                         Action::Eye,
                         "스티커 표시 / 숨기기",
-                        self.studio.windows.get(&i).is_some_and(|w| w.open),
+                        self.sticker_seen(i),
                     )
                     .clicked()
                     {

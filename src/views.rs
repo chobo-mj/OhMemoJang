@@ -164,7 +164,7 @@ impl App {
             }
             let mut toggle_sticker = false;
             if preview {
-                let open = self.studio.windows.get(&i).is_some_and(|w| w.open);
+                let open = self.sticker_seen(i);
                 let eye = Rect::from_center_size(
                     egui::pos2(rect.left() + 30., rect.top() + 15.),
                     Vec2::splat(24.),

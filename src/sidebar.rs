@@ -39,6 +39,8 @@ pub struct Sidebar {
     drag: Option<f32>,
     /// It was opened for a search only, and goes back to this width after it.
     peek: Option<f32>,
+    /// The most a window of this size gives it; its own width is kept.
+    most: f32,
 }
 
 /// Where the edge goes when it is let go at `width`.
@@ -61,7 +63,15 @@ impl Sidebar {
             slide: None,
             drag: None,
             peek: None,
+            most: SIDEBAR_MAX,
         }
+    }
+    /// A third of the window at most: the rest is for the page.
+    fn fit(&mut self, window: f32) {
+        self.most = (window * 0.3).clamp(SIDEBAR_START, SIDEBAR_MAX);
+    }
+    fn shown(&self) -> f32 {
+        self.width.min(self.most)
     }
     fn has_names(&self) -> bool {
         self.rest > SIDEBAR_ICONS
@@ -145,7 +155,7 @@ impl Sidebar {
                     }
                 }
                 Event::PointerMoved(pos) if self.drag.is_some() => {
-                    self.width = (pos.x - left).clamp(0., SIDEBAR_MAX);
+                    self.width = (pos.x - left).clamp(0., self.most);
                 }
                 Event::PointerGone | Event::WindowFocused(false) => self.let_go(),
                 _ => {}
@@ -163,7 +173,7 @@ impl Sidebar {
         }
     }
     fn at_edge(&self, left: f32, p: Pos2) -> bool {
-        !self.hidden() && (p.x - left - self.width).abs() <= GRIP
+        !self.hidden() && (p.x - left - self.shown()).abs() <= GRIP
     }
 }
 
@@ -300,6 +310,7 @@ impl App {
     /// The menu with its edge.
     pub(crate) fn sidebar_panel(&mut self, ctx: &egui::Context) {
         let left = ctx.screen_rect().left();
+        self.sidebar.fit(ctx.screen_rect().width());
         // Only a free edge can be grabbed: not under a popup, menu or tip,
         // and not while a card or sticker is being dragged.
         let free = |pos: Pos2| {
@@ -325,12 +336,13 @@ impl App {
         {
             ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
         }
-        if self.sidebar.width < 1. {
+        let width = self.sidebar.shown();
+        if width < 1. {
             return;
         }
-        let shape = Shape::of(self.sidebar.width);
+        let shape = Shape::of(width);
         egui::SidePanel::left("sidebar")
-            .exact_width(self.sidebar.width)
+            .exact_width(width)
             .resizable(false)
             .show_separator_line(false)
             .frame(egui::Frame::NONE.fill(self.app_tone().sidebar))
@@ -856,6 +868,25 @@ mod tests {
         // The widest.
         s.edge(0., &[press(300., true), moved(900.)], true, free);
         assert_eq!(s.width, SIDEBAR_MAX);
+    }
+
+    #[test]
+    fn a_small_window_gives_it_less_and_a_large_one_its_own_width_again() {
+        let free = |_| true;
+        let mut s = Sidebar::new(350., 350.);
+        s.fit(980.);
+        assert_eq!((s.shown(), s.kept().0), (294., Some(350.)));
+        s.fit(1440.);
+        assert_eq!(s.shown(), 350.);
+        // Its edge is held where it is seen.
+        s.fit(980.);
+        s.edge(0., &[press(294., true), moved(320.)], true, free);
+        assert_eq!(s.shown(), 294.);
+        s.edge(0., &[moved(250.), press(250., false)], true, free);
+        assert_eq!((s.shown(), s.kept().0), (250., Some(250.)));
+        // The names always have their room.
+        s.fit(300.);
+        assert_eq!(s.shown(), SIDEBAR_START);
     }
 
     #[test]

@@ -396,6 +396,29 @@ fn a_memo_opened_from_a_list_waits_to_be_seen_and_hides_afterwards() {
 }
 
 #[test]
+fn the_eye_in_a_list_shows_a_hidden_memo_and_puts_it_back_into_its_tab() {
+    let mut desk = Desk::new(&[Mode::Sticker, Mode::Sticker], true);
+    desk.app.studio.edge.screens = vec![screen()];
+    assert!(!desk.app.sticker_seen(0));
+    desk.app.toggle_sticker(0, None);
+    desk.draw();
+    assert!(desk.app.sticker_seen(0) && desk.shown(0));
+    desk.app.toggle_sticker(0, None);
+    desk.draw();
+    assert!(!desk.shown(0) && desk.dock(0).is_some() && desk.w(0).open);
+    // A pinned one would come out again at once.
+    desk.app.data.notes[1].topmost = true;
+    desk.away(0.1);
+    assert!(desk.app.sticker_seen(1));
+    desk.app.toggle_sticker(1, None);
+    assert!(!desk.w(1).open);
+    // Without a tab it is closed, as ever.
+    desk.w(0).leave_edge(false);
+    desk.app.toggle_sticker(0, None);
+    assert!(!desk.w(0).open);
+}
+
+#[test]
 fn without_it_dragging_takes_a_memo_out_of_its_tab_for_good() {
     let mut desk = Desk::new(&[Mode::Sticker], true);
     desk.app.desktop.edge.auto_hide = false;

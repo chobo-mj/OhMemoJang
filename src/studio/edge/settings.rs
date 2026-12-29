@@ -197,6 +197,8 @@ impl crate::App {
             "스티커를 화면 끝으로 끌어 놓으면 탭으로 접혀요.\n탭에 마우스를 올리면 펼쳐지고, 메뉴의 ‘탭에서 꺼내기’로 다시 창이 돼요.",
         );
         if !self.desktop.edge.enabled {
+            // What there is to it can be seen before it is switched on.
+            ui.add_enabled_ui(false, |ui| self.desktop.edge.hiding(ui));
             return;
         }
         // The monitors first: where, then how.
@@ -208,22 +210,27 @@ impl crate::App {
             ui.ctx().request_repaint();
         }
         ui.add_space(6.);
-        let edge = &mut self.desktop.edge;
+        self.desktop.edge.hiding(ui);
+        self.desktop.edge.details(ui);
+    }
+}
+
+impl Settings {
+    fn hiding(&mut self, ui: &mut egui::Ui) {
         crate::ui::toggle_row(
             ui,
-            &mut edge.auto_hide,
+            &mut self.auto_hide,
             "자동 숨기기",
             "탭에서 꺼내 옮기거나 쓰던 메모가, 다 쓰면 제 탭으로 돌아가요.\n압정으로 고정한 동안에는 숨지 않아요.",
         );
-        if edge.auto_hide {
+        if self.auto_hide {
             crate::ui::toggle_row(
                 ui,
-                &mut edge.hide_folded,
+                &mut self.hide_folded,
                 "접은 메모도 숨기기",
                 "제목 한 줄이나 색상 상자로 접은 메모가 가까운 화면 끝에 숨어요.\n탭에 마우스를 올리면 펼쳐진 크기로 보여요.",
             );
         }
-        edge.details(ui);
     }
 }
 

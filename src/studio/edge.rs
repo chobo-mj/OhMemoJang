@@ -93,7 +93,7 @@ pub struct Dock {
 
 impl Window {
     /// Seen as a window of its own, not hidden in a tab.
-    pub(super) fn on_desktop(&self) -> bool {
+    pub(crate) fn on_desktop(&self) -> bool {
         self.open && (self.dock.is_none() || self.stay.out)
     }
 

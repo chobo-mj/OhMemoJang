@@ -309,16 +309,18 @@ impl App {
             w.sticker();
         }
     }
+    /// Memo `i` stands on the desktop; one hidden in a tab does not.
+    pub fn sticker_seen(&self, i: usize) -> bool {
+        self.studio.windows.get(&i).is_some_and(|w| w.on_desktop())
+    }
     /// Shows memo `i` as a sticker, for the day of the row it was asked for
-    /// in, or puts it away.
+    /// in, or puts it away: one that has a tab goes back there.
     pub fn toggle_sticker(&mut self, i: usize, day: Option<NaiveDate>) {
-        if let Some(w) = self.studio.windows.get_mut(&i) {
-            if w.open {
-                w.open = false;
-                return;
-            }
+        if !self.sticker_seen(i) {
+            self.open_sticker(i, day);
+        } else if let Some(w) = self.studio.windows.get_mut(&i) {
+            w.put_away(self.data.notes[i].topmost);
         }
-        self.open_sticker(i, day);
     }
     pub fn inline_note(&mut self, ui: &mut egui::Ui, i: usize) {
         self.studio.edge.main_hovered |= ui.rect_contains_pointer(ui.available_rect_before_wrap());

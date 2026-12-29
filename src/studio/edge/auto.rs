@@ -161,6 +161,16 @@ impl Window {
         !self.stay.out
     }
 
+    /// Out of sight: into its tab if it has one, else closed. A pinned one
+    /// does not stay in a tab.
+    pub(crate) fn put_away(&mut self, pinned: bool) {
+        if self.dock.is_some() && !pinned {
+            self.go_back();
+        } else {
+            self.open = false;
+        }
+    }
+
     fn go_back(&mut self) {
         if self.edge_preview.is_none() && self.mode == Mode::Editor {
             self.sticker();
