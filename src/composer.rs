@@ -1636,6 +1636,7 @@ pub fn footer(
 fn remap_cursor(old: &str, new: &str, idx: usize) -> usize {
     let old: Vec<char> = old.chars().collect();
     let new: Vec<char> = new.chars().collect();
+    let idx = idx.min(old.len());
     let max_common = old.len().min(new.len());
     let prefix = old
         .iter()
@@ -6745,6 +6746,13 @@ mod tests {
             remap_cursor(old, new, old.chars().count()),
             new.chars().count()
         );
+    }
+    #[test]
+    fn remap_cursor_takes_a_position_past_the_end_for_the_end() {
+        // The caret was left in a longer text, which another window or
+        // another workspace has cut short since.
+        assert_eq!(remap_cursor("abc", "xabc", 40), 4);
+        assert_eq!(remap_cursor("", "가", 7), 0);
     }
     #[test]
     fn remap_cursor_keeps_a_position_inside_an_untouched_common_prefix() {
