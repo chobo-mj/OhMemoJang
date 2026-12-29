@@ -868,16 +868,9 @@ impl App {
                             ui.set_min_height(34.);
                             let tone = crate::ui::t(ui);
                             self.project_color_button(ui, p);
-                            ui.label(if hidden {
-                                RichText::new(&self.data.projects[p]).color(tone.faint)
-                            } else {
-                                RichText::new(&self.data.projects[p])
-                            });
-                            if hidden {
-                                crate::ui::chip(ui, "숨김", tone.field, tone.muted);
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
+                            let name = RichText::new(&self.data.projects[p]);
+                            crate::ui::row_ends(
+                                ui,
                                 |ui| {
                                     if crate::icons::small_icon(
                                         ui,
@@ -919,6 +912,14 @@ impl App {
                                                 .collect();
                                         }
                                         self.project_filter = None;
+                                    }
+                                },
+                                |ui| {
+                                    if hidden {
+                                        crate::ui::cut_name(ui, name.color(tone.faint), 50.);
+                                        crate::ui::chip(ui, "숨김", tone.field, tone.muted);
+                                    } else {
+                                        crate::ui::cut_name(ui, name, 0.);
                                     }
                                 },
                             );
@@ -1318,6 +1319,61 @@ mod tests {
         assert_eq!(a.data.notes[i].project, Some(0));
         assert_eq!(a.data.notes[i].color, Color32::from_rgb(0xE5, 0x73, 0x73));
         assert!(frame(&mut a, vec![]).iter().any(|t| t.0 == project));
+    }
+
+    /// The names of projects and memos can be longer than their rows: they are
+    /// cut before the buttons at the right end.
+    #[test]
+    fn a_long_name_never_lies_under_the_buttons_of_its_row() {
+        use crate::ui::tests::{assert_apart, windows_with_texts};
+        const LONG: &str = "하반기 신제품 출시 준비와 홈페이지 개편을 함께 하는 아주 긴 이름의 ";
+        let mut a = app();
+        a.data.notes = vec![].into();
+        a.data.projects = vec!["짧은 것".into(), LONG.repeat(2), LONG.repeat(2)];
+        a.extra.hidden_projects.insert(2);
+        a.extra.project_manager = true;
+        let ctx = egui::Context::default();
+        let windows = windows_with_texts(&ctx, |ctx| a.extra_windows(ctx));
+        let [(size, texts)] = &windows[..] else {
+            panic!("one window");
+        };
+        assert_apart(texts, size.x);
+        let count = |name: &str| texts.iter().filter(|t| t.0 == name).count();
+        assert_eq!((count("이름 바꾸기"), count("숨김")), (3, 1));
+
+        // A memo with a table, completed on one day of its schedule.
+        let day = NaiveDate::from_ymd_opt(2026, 11, 9).unwrap();
+        let mut n = Note::new(&LONG.repeat(2), Some(day), 0);
+        n.body.clear();
+        n.duration = 2;
+        n.occurrence_completed
+            .insert(day, day.and_hms_opt(9, 0, 0).unwrap());
+        let tab = &mut n.document.tabs[0];
+        tab.insert_table(0..0, crate::composer::Table::new(1, 1));
+        n.body = tab.body.clone();
+        a.data.notes.push(n);
+        a.journal_date = day.to_string();
+        for page in [0, 1] {
+            a.extra.utilities_tab = page;
+            let ctx = egui::Context::default();
+            let mut texts = vec![];
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(720., 600.),
+                    )),
+                    ..Default::default()
+                };
+                let out = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| a.utilities(ui));
+                });
+                texts = crate::date_line::tests::texts(&out);
+            }
+            texts.retain(|t| t.1.is_positive());
+            assert!(texts.iter().any(|t| t.0.contains("신제품")), "{page}");
+            assert_apart(&texts, 720.);
+        }
     }
 
     #[test]

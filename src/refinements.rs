@@ -1277,22 +1277,28 @@ impl App {
                             crate::ui::accent(ui),
                         );
                         ui.add_space(4.);
-                        ui.label(RichText::new(&self.data.notes[i].title).strong().size(14.));
-                        if let Some(d) = d {
-                            crate::ui::hint(ui, format!("일정 {d}"));
+                        let title = RichText::new(&self.data.notes[i].title);
+                        let title = title.strong().size(14.);
+                        let mut edit = false;
+                        crate::ui::row_ends(
+                            ui,
+                            |ui| {
+                                let tip = "내용 / 완료 시각 수정";
+                                let icon = crate::icons::Icon::Edit;
+                                edit = crate::icons::small_icon(ui, icon, tip).clicked();
+                                crate::ui::hint(ui, t.format("%Y-%m-%d").to_string());
+                            },
+                            |ui| {
+                                let after = if d.is_some() { 110. } else { 0. };
+                                crate::ui::cut_name(ui, title, after);
+                                if let Some(d) = d {
+                                    crate::ui::hint(ui, format!("일정 {d}"));
+                                }
+                            },
+                        );
+                        if edit {
+                            self.open_note_on(i, d);
                         }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if crate::icons::small_icon(
-                                ui,
-                                crate::icons::Icon::Edit,
-                                "내용 / 완료 시각 수정",
-                            )
-                            .clicked()
-                            {
-                                self.open_note_on(i, d);
-                            }
-                            crate::ui::hint(ui, t.format("%Y-%m-%d").to_string());
-                        });
                     });
                     ui.add_space(2.);
                     ui.label(

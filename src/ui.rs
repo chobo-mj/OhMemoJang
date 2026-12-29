@@ -1462,6 +1462,24 @@ pub fn memo_head(ui: &mut Ui, icon: Icon, title: &str) {
     });
 }
 
+/// What stands at the right end of a row, and `rest` in the room it leaves:
+/// a long name there is cut and does not run under the buttons.
+pub fn row_ends(ui: &mut Ui, end: impl FnOnce(&mut Ui), rest: impl FnOnce(&mut Ui)) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        end(ui);
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), rest);
+    });
+}
+/// A name in the rest of its row, but for `after` points; cut if it is longer.
+pub fn cut_name(ui: &mut Ui, name: RichText, after: f32) -> Response {
+    let room = (ui.available_width() - after).max(20.);
+    ui.scope(|ui| {
+        ui.set_max_width(room);
+        ui.add(egui::Label::new(name).truncate())
+    })
+    .inner
+}
+
 /// Label + control on one aligned row.
 pub fn field(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
@@ -1843,6 +1861,16 @@ pub(crate) mod tests {
             let _ = ctx.run(egui::RawInput::default(), &mut run);
         }
         SEEN.with(|s| s.take())
+    }
+
+    /// No two of the texts lie on one another, and none leaves `width`.
+    pub(crate) fn assert_apart(texts: &[(String, Rect)], width: f32) {
+        for (k, (a, at)) in texts.iter().enumerate() {
+            assert!(at.right() <= width, "{a:?} ends at {} of {width}", at.right());
+            for (b, other) in &texts[..k] {
+                assert!(!at.intersects(*other), "{b:?} {other:?} and {a:?} {at:?}");
+            }
+        }
     }
 
     /// A new table is laid out twice in its first frame, and the second time

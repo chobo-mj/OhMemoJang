@@ -4981,7 +4981,7 @@ fn copy_range(
     };
     done
 }
-fn put_on_clipboard(html: Option<String>, text: String) -> Result<(), arboard::Error> {
+pub(crate) fn put_on_clipboard(html: Option<String>, text: String) -> Result<(), arboard::Error> {
     #[cfg(test)]
     {
         tests::CLIPBOARD_HTML.with(|h| *h.borrow_mut() = html);
@@ -6549,7 +6549,7 @@ fn shortcut_substitution(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     #[test]
     fn tab_moves_all_selected_lines_and_replaces_none() {
@@ -6726,9 +6726,9 @@ mod tests {
         pub(super) static CLIPBOARD_PICTURE: std::cell::RefCell<Option<Picture>> =
             const { std::cell::RefCell::new(None) };
         /// Stands in for the clipboard's HTML (`None`: no HTML).
-        pub(super) static CLIPBOARD_TEXT: std::cell::RefCell<Option<String>> =
+        pub(crate) static CLIPBOARD_TEXT: std::cell::RefCell<Option<String>> =
             const { std::cell::RefCell::new(None) };
-        pub(super) static CLIPBOARD_HTML: std::cell::RefCell<Option<String>> =
+        pub(crate) static CLIPBOARD_HTML: std::cell::RefCell<Option<String>> =
             const { std::cell::RefCell::new(None) };
     }
     #[test]
