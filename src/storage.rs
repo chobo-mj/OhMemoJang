@@ -2100,7 +2100,7 @@ pub static INPUT: AtomicBool = AtomicBool::new(true);
 /// Whether what the user did can have changed something. Moving the pointer
 /// and the wheel cannot: every list made again for each notch of the wheel
 /// is what made scrolling through thousands of memos heavy.
-fn may_change(event: &egui::Event) -> bool {
+pub(crate) fn may_change(event: &egui::Event) -> bool {
     match event {
         egui::Event::PointerMoved(_)
         | egui::Event::MouseMoved(_)

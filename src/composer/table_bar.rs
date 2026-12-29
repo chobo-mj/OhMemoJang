@@ -430,6 +430,10 @@ pub(super) mod tests {
             self.frame(vec![egui::Event::Text(text.into())]);
             self.frame(vec![]);
         }
+        /// Whether the window would have the input method on.
+        pub fn ime_wanted(&self) -> bool {
+            self.out.as_ref().is_some_and(|o| o.ime.is_some())
+        }
         pub fn grid(&self) -> Rect {
             LAST_TABLE_RECT
                 .with(|r| r.get())
@@ -661,6 +665,37 @@ pub(super) mod tests {
         d.doc.add_tab();
         d.frame(vec![]);
         assert_eq!(bars(), 0);
+    }
+
+    #[test]
+    fn what_was_written_is_a_step_to_undo_whichever_table_is_used_next() {
+        for (from, to) in [(0, 1), (1, 0)] {
+            let mut d = Desk::new("", Table::new(2, 2), "\n\n\n", Vec2::new(420., 420.));
+            let end = d.doc.tabs[0].body.chars().count();
+            d.doc.tabs[0].insert_table(end..end, Table::new(2, 2));
+            d.body = d.doc.tabs[0].body.clone();
+            for _ in 0..4 {
+                d.frame(vec![]);
+            }
+            let second = d.cell(0, 0);
+            let places = [egui::pos2(second.x, 24.), second];
+            let texts = |d: &Desk| -> Vec<String> {
+                let blocks = d.doc.tabs[0].blocks.iter();
+                let text = |b: &Block| match b {
+                    Block::Table(t) => t.cells[0][0].text.clone(),
+                    Block::Picture(_) => unreachable!(),
+                };
+                blocks.map(text).collect()
+            };
+            d.click(places[from]);
+            d.text("가");
+            assert_eq!(texts(&d)[from], "가");
+            d.click(places[to]);
+            assert_eq!(d.doc.tsel.as_ref().map(|s| s.bi), Some(to));
+            assert_eq!(d.doc.undo_steps(), 1);
+            d.key(Key::Z, Modifiers::CTRL);
+            assert_eq!(texts(&d), ["", ""]);
+        }
     }
 
     #[test]

@@ -748,6 +748,9 @@ pub struct Document {
     /// A tool of the memo was used on the selected cells: the keyboard stays
     /// with them.
     keep_cells: bool,
+    /// The window the memo was used in last. It can be open in two (the list
+    /// and its sticker): what is selected in it belongs to one of them.
+    used_in: Option<egui::ViewportId>,
     undo: UndoStack,
     undo_cursor: Option<usize>,
     /// The text takes the keyboard (back) in the next frame.
@@ -787,6 +790,7 @@ impl Default for Document {
             last_caret: 0,
             tsel: None,
             keep_cells: false,
+            used_in: None,
             undo: UndoStack::default(),
             undo_cursor: None,
             undo_focus: false,
@@ -1155,6 +1159,21 @@ impl Document {
         let (bi, r, c) = self.selected_cell?;
         let t = table(bi).filter(|t| inside(t, (r, c)))?;
         Some((bi, crate::table_edit::span_rect(t, r, c)))
+    }
+    /// Lets go of the selected cells.
+    fn leave_cells(&mut self, now: f64) {
+        self.selected_cell = None;
+        if let Some(s) = self.tsel.take() {
+            self.end_writing(s, now);
+        }
+    }
+    /// What was written in a cell that is no longer selected is a step of
+    /// its own to undo.
+    fn end_writing(&mut self, mut s: TSel, now: f64) {
+        let block = self.tabs.get(s.tab).and_then(|t| t.blocks.get(s.bi));
+        if let Some(Block::Table(t)) = block {
+            tbl_end(t, &mut s, &mut self.undo, now);
+        }
     }
     fn cell_looks(&self) -> Option<Looks> {
         let (bi, rng) = self.selected_cells()?;
@@ -1696,9 +1715,23 @@ fn content_impl(
             }
         }
     }
+    let now = ui.input(|i| i.time);
     let requested = doc.requested_selection.take();
     let requested_tab = doc.requested_tab.take();
     let requested_focus = requested.is_some();
+    // Another window may show this memo as well. Only the one being used
+    // says what is selected: the other one ended what was written in a cell,
+    // and took the selected text from the tools.
+    let window = ui.ctx().viewport_id();
+    let used = requested_focus
+        || ui.input(|i| {
+            !i.raw.dropped_files.is_empty() || i.events.iter().any(crate::storage::may_change)
+        });
+    if doc.used_in != Some(window) && (used || doc.used_in.is_none()) {
+        doc.leave_cells(now);
+        doc.used_in = Some(window);
+    }
+    let here = doc.used_in == Some(window);
     if requested.is_some() || requested_tab.is_some() {
         doc.active = requested_tab.filter(|&i| i < doc.tabs.len()).unwrap_or(0);
     }
@@ -1721,11 +1754,10 @@ fn content_impl(
         let step = if larger { 0.1 } else { -0.1 };
         doc.zoom = (doc.zoom + step).clamp(0.3, 2.);
     }
-    let cell_editing = doc.tsel.as_ref().is_some_and(|s| s.editing);
-    let table_focus = doc
-        .tsel
-        .as_ref()
-        .is_some_and(|s| ui.memory(|m| m.has_focus(id.with(("table_grid", s.tab, s.bi)))));
+    let cells = doc.tsel.as_ref().filter(|_| here);
+    let cell_editing = cells.is_some_and(|s| s.editing);
+    let table_focus =
+        cells.is_some_and(|s| ui.memory(|m| m.has_focus(id.with(("table_grid", s.tab, s.bi)))));
     if !doc.ime
         && !cell_editing
         && (table_focus || ui.memory(|m| m.has_focus(probe)))
@@ -1748,12 +1780,11 @@ fn content_impl(
             .unwrap_or_else(|| "되돌릴 내용이 없어요".to_owned());
     }
     let text_id = id.with(("text", doc.active));
-    if std::mem::take(&mut doc.undo_focus) {
+    if here && std::mem::take(&mut doc.undo_focus) {
         ui.memory_mut(|m| m.request_focus(text_id));
     }
     let mut before = doc.tabs[doc.active].body.clone();
     let spans_before = doc.tabs[doc.active].spans.clone();
-    let now = ui.input(|i| i.time);
     let mut table_undo_done = false;
     let hover = ui.rect_contains_pointer(ui.available_rect_before_wrap());
     let zoom_delta = ui.input(|i| {
@@ -2099,7 +2130,7 @@ fn content_impl(
                         c.set(Some((ui.clip_rect(), r)))
                     });
                     let caret = range.primary.ccursor.index;
-                    if caret != doc.last_caret {
+                    if here && caret != doc.last_caret {
                         doc.last_caret = caret;
                         let r = output
                             .galley
@@ -2150,18 +2181,19 @@ fn content_impl(
             CCursor::new(r.end),
         )));
     }
-    doc.selection = output
-        .state
-        .cursor
-        .char_range()
-        .map(|r| {
-            let [a, b] = r.sorted();
-            a.index..b.index
-        })
-        .unwrap_or(0..0);
-    if output.response.has_focus() {
-        doc.selected_cell = None;
-        doc.tsel = None;
+    if here {
+        doc.selection = output
+            .state
+            .cursor
+            .char_range()
+            .map(|r| {
+                let [a, b] = r.sorted();
+                a.index..b.index
+            })
+            .unwrap_or(0..0);
+        if output.response.has_focus() {
+            doc.leave_cells(now);
+        }
     }
     let mut new_strike = None;
     // What was typed is read from the text itself (one new character right
@@ -3151,7 +3183,8 @@ fn toolbar_height(width: f32, count: usize) -> f32 {
 }
 fn toolbar(ui: &mut egui::Ui, doc: &mut Document, id: Id, opacity: bool) -> egui::Response {
     // While cells are selected the tools are for them.
-    let looks = doc.cell_looks();
+    let here = doc.used_in == Some(ui.ctx().viewport_id());
+    let looks = doc.cell_looks().filter(|_| here);
     let mut picked = None;
     let response = toolbar_tools(ui, doc, id, opacity, looks.as_ref(), &mut picked);
     if let Some((look, live)) = picked {
@@ -3698,8 +3731,7 @@ fn tabs(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
             let r = tab_chip(ui, &short(&doc.tabs[i].title, 10), doc.active == i);
             if r.clicked() {
                 doc.active = i;
-                doc.selected_cell = None;
-                doc.tsel = None;
+                doc.leave_cells(ui.input(|i| i.time));
                 doc.selection = 0..0;
             }
             if r.double_clicked() {
@@ -4440,6 +4472,8 @@ struct TableCtx<'a> {
     now: f64,
     /// The keyboard stays with the selected cells (see `keep_cells`).
     keep: bool,
+    /// The cells of another table that were selected until now.
+    left: &'a mut Option<TSel>,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum TAct {
@@ -4487,11 +4521,14 @@ fn paint_tables(
     let tab = doc.active;
     let zoom = doc.zoom;
     let (ime, now) = (doc.ime, ui.input(|i| i.time));
-    let mut selected = doc.selected_cell;
-    let mut tsel = doc.tsel.take();
+    // Nothing is selected here while another window is used.
+    let here = doc.used_in == Some(ui.ctx().viewport_id());
+    let mut selected = doc.selected_cell.take_if(|_| here);
+    let mut tsel = doc.tsel.take_if(|_| here);
+    let mut left = None;
     let mut undo = std::mem::take(&mut doc.undo);
     let mut status = String::new();
-    let keep = std::mem::take(&mut doc.keep_cells);
+    let keep = here && std::mem::take(&mut doc.keep_cells);
     let mut delete_key = None;
     for (idx, _, c) in placeholders(&doc.tabs[tab].body) {
         let Some(size) = tables.iter().find(|t| t.key == c) else {
@@ -4531,6 +4568,7 @@ fn paint_tables(
                 ime,
                 now,
                 keep,
+                left: &mut left,
             };
             removed = table_widget(&mut child, id, t, font, bold_font, zoom, &mut cx);
         }
@@ -4548,9 +4586,14 @@ fn paint_tables(
             delete_key = Some(c);
         }
     }
-    doc.selected_cell = selected;
-    doc.tsel = tsel;
     doc.undo = undo;
+    if here {
+        doc.selected_cell = selected;
+        doc.tsel = tsel;
+    }
+    if let Some(s) = left {
+        doc.end_writing(s, now);
+    }
     if !status.is_empty() {
         doc.status = status;
     }
@@ -4605,11 +4648,13 @@ fn show_blocks(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
         return;
     }
     let mut remove = None;
-    let mut selected = doc.selected_cell;
-    let mut tsel = doc.tsel.take();
+    let here = doc.used_in == Some(ui.ctx().viewport_id());
+    let mut selected = doc.selected_cell.take_if(|_| here);
+    let mut tsel = doc.tsel.take_if(|_| here);
+    let mut left = None;
     let mut undo = std::mem::take(&mut doc.undo);
     let mut status = String::new();
-    let keep = std::mem::take(&mut doc.keep_cells);
+    let keep = here && std::mem::take(&mut doc.keep_cells);
     for (bi, block) in doc.tabs[tab].blocks.iter_mut().enumerate() {
         // A positioned table renders inline at its placeholder (see
         // `paint_tables`); only a legacy, never-positioned one still
@@ -4627,6 +4672,7 @@ fn show_blocks(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
                     ime,
                     now,
                     keep,
+                    left: &mut left,
                 };
                 if table_widget(ui, id, t, &font, &bold_font, zoom, &mut cx) {
                     remove = Some(bi);
@@ -4634,9 +4680,14 @@ fn show_blocks(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
             }
         }
     }
-    doc.selected_cell = selected;
-    doc.tsel = tsel;
     doc.undo = undo;
+    if here {
+        doc.selected_cell = selected;
+        doc.tsel = tsel;
+    }
+    if let Some(s) = left {
+        doc.end_writing(s, now);
+    }
     if !status.is_empty() {
         doc.status = status;
     }
@@ -4918,25 +4969,26 @@ fn before_look(t: &Table, typing: Option<&TSel>, (tab, bi): (usize, usize)) -> U
     UndoKind::Table { tab, bi, table }
 }
 /// Ends editing; the change becomes one undo step.
-fn tbl_commit(t: &mut Table, s: &mut TSel, cx: &mut TableCtx) {
+fn tbl_commit(t: &Table, s: &mut TSel, cx: &mut TableCtx) {
+    tbl_end(t, s, cx.undo, cx.now);
+}
+fn tbl_end(t: &Table, s: &mut TSel, undo: &mut UndoStack, now: f64) {
     if !s.editing {
         return;
     }
     s.editing = false;
     let (r, c) = s.head;
     let orig = std::mem::take(&mut s.orig);
-    if t.cells[r][c].text != orig {
+    let cell = t.cells.get(r).and_then(|row| row.get(c));
+    if cell.is_some_and(|cell| cell.text != orig) {
         let mut snap = t.clone();
         snap.cells[r][c].text = orig;
-        cx.undo.push(
-            "셀 편집",
-            UndoKind::Table {
-                tab: cx.tab,
-                bi: cx.bi,
-                table: snap,
-            },
-            cx.now,
-        );
+        let kind = UndoKind::Table {
+            tab: s.tab,
+            bi: s.bi,
+            table: snap,
+        };
+        undo.push("셀 편집", kind, now);
     }
 }
 fn tbl_cancel(t: &mut Table, s: &mut TSel) {
@@ -5977,9 +6029,10 @@ fn table_widget(
         None if cx.selected.is_some_and(|(b, _, _)| b == bi) => *cx.selected = None,
         None => {}
     }
-    if !remove {
-        if let Some(s) = sel {
-            *cx.tsel = Some(s);
+    if let Some(s) = sel.filter(|_| !remove) {
+        // Those of a table further down, which will not hear of it.
+        if let Some(other) = cx.tsel.replace(s) {
+            *cx.left = Some(other);
         }
     }
     remove
@@ -8123,6 +8176,67 @@ mod inline_table_tests {
             vec![b(false)],
         ]
     }
+    /// The list shows a memo that also stands on the desktop.
+    #[test]
+    fn a_memo_open_in_two_windows_is_worked_on_in_the_one_being_used() {
+        let mut cam = crate::picture::Camera::new(Vec2::new(420., 300.));
+        cam.size_of("sticker", Vec2::new(420., 300.));
+        let mut doc = Document::default();
+        doc.tabs[0].body = "사과 배\n\n".into();
+        doc.tabs[0].insert_table(6..6, Table::new(2, 2));
+        let mut body = doc.tabs[0].body.clone();
+        let mut run = |window: &str, frames: Vec<Vec<egui::Event>>| {
+            for events in frames {
+                let (list, sticker) = match window {
+                    "" => (events, vec![]),
+                    _ => (vec![], events),
+                };
+                cam.send("sticker", sticker);
+                cam.frame(list, |ctx| {
+                    let mut show = |ctx: &egui::Context, id: &str| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            show_with(ui, &mut body, &mut doc, id, 0.);
+                        });
+                    };
+                    show(ctx, "list");
+                    let builder = egui::ViewportBuilder::default().with_title("sticker");
+                    let id = egui::ViewportId::from_hash_of("sticker");
+                    ctx.show_viewport_immediate(id, builder, |ctx, _| show(ctx, "sticker"));
+                });
+            }
+            doc.clone()
+        };
+        run("", vec![vec![]; 4]);
+        let cell = table_area(&egui::Context::default()).min + Vec2::new(20., 16.);
+        // The caret stays in the text of the list.
+        let line = egui::pos2(100., 15.);
+        run("", click(line));
+        run("sticker", click(cell));
+        let doc = run("sticker", vec![vec![]; 3]);
+        assert_eq!(doc.tsel.map(|s| s.head), Some((0, 0)));
+        for text in ["가", "나", "다"] {
+            run("sticker", vec![vec![egui::Event::Text(text.into())]]);
+            run("sticker", vec![vec![]; 3]);
+        }
+        let doc = run("sticker", vec![vec![]]);
+        assert!(
+            matches!(&doc.tabs[0].blocks[0], Block::Table(t) if t.cells[0][0].text == "가나다")
+        );
+        assert!(doc.tsel.is_some_and(|s| s.editing));
+        // A line of the text in the list: its formats are for it.
+        for _ in 0..3 {
+            run("", click(line)[1..].to_vec());
+        }
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        let doc = run("", vec![vec![key(Key::B, ctrl)], vec![]]);
+        let bold = &doc.tabs[0].spans[0];
+        assert_eq!((bold.range.clone(), bold.format.bold), (0..4, true));
+        assert!(doc.tsel.is_none(), "the cell was left, as a step to undo");
+        run("", vec![vec![key(Key::Z, Modifiers::CTRL)], vec![]]);
+        let doc = run("", vec![vec![]]);
+        assert!(matches!(&doc.tabs[0].blocks[0], Block::Table(t) if t.cells[0][0].text.is_empty()));
+    }
+
     #[test]
     fn table_cells_select_edit_range_delete_and_undo_through_the_ui() {
         let ctx = egui::Context::default();
