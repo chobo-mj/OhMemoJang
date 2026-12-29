@@ -5808,7 +5808,12 @@ fn table_widget(
     });
     match &sel {
         Some(s) if table_bar::wanted(ui.ctx(), gid, active) => {
-            let place = |rng| cell_box(origin, &col_x, &widths, &geo, rng);
+            // A paste may just have made the table larger than it was drawn.
+            let place = |(r0, c0, r1, c1): te::Rng| {
+                let (r, c) = (nr - 1, nc - 1);
+                let drawn = (r0.min(r), c0.min(c), r1.min(r), c1.min(c));
+                cell_box(origin, &col_x, &widths, &geo, drawn)
+            };
             let rng = s.range(t);
             let bar = table_bar::Bar {
                 id: gid,
