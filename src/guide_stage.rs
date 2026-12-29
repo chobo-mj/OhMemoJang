@@ -140,10 +140,20 @@ fn guide_stage() {
         a.data.notes[shop].reminder =
             Some(Local::now().naive_local() + chrono::Duration::seconds(secs));
     }
+    let table = note(&mut a, "견적 비교", "", None, 1);
+    let n = &mut a.data.notes[table];
+    n.document.tabs[0].body = "자세히 https://example.com/report?q=1 참고\n".into();
+    let end = n.document.tabs[0].body.chars().count();
+    let prices =
+        "업체\t단가\t수량\n가나상사\t12,000\t30\n다라산업\t11,500\t30\n마바무역\t13,200\t25";
+    let prices = crate::composer::Table::from_tsv(prices);
+    n.document.tabs[0].insert_table(end..end, prices);
+    n.body = n.document.tabs[0].body.clone();
     let mut saved = a.snapshot(&dir);
     saved.session = match std::env::var("OHMEMO_STAGE_MODE").as_deref() {
-        // Stickers on the desktop: two open, three folded to titles on the right.
+        // Stickers on the desktop.
         Ok("stickers") => vec![sticker(shop, 260., 120., 3), sticker(meet, 640., 120., 3)],
+        Ok("table") => vec![sticker(table, 260., 120., 3), sticker(meet, 640., 120., 3)],
         _ => vec![],
     };
     crate::storage::write_all(&dir, &saved).unwrap();

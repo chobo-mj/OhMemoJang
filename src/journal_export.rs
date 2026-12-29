@@ -444,7 +444,7 @@ impl App {
         let all = self.completed_between(x.from, x.to, true).len();
         let shown = self.completed_between(x.from, x.to, false).len();
         let count = if x.hidden { all } else { shown };
-        let (mut open, mut copy, mut save) = (true, false, false);
+        let (mut open, mut copy) = (true, false);
         let size = [320., if all > shown { 452. } else { 424. }];
         ui::dialog(
             ctx,
@@ -500,6 +500,7 @@ impl App {
                     ui.checkbox(&mut x.hidden, text);
                     ui.add_space(4.);
                 }
+                let mut save = false;
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("완료한 일 {count}건")).strong());
                     let right = egui::Layout::right_to_left(egui::Align::Center);
@@ -510,21 +511,23 @@ impl App {
                         });
                     });
                 });
+                if save {
+                    let (text, count) = self.journal_markdown(x.from, x.to, x.hidden);
+                    let dialog = rfd::FileDialog::new()
+                        .add_filter("마크다운 문서", &["md"])
+                        .set_file_name(format!("업무일지 {} ~ {}.md", x.from, x.to));
+                    // From in here: it belongs to this window and opens over it.
+                    self.ask_file(ui.ctx(), files::Pick::Save, dialog, move |app, path| {
+                        app.journal_exported(std::fs::write(path, text), count);
+                    });
+                }
             },
         );
-        if copy || save {
+        if copy {
             let (text, count) = self.journal_markdown(x.from, x.to, x.hidden);
-            if copy {
-                ctx.copy_text(text);
-                self.toast = format!("완료한 일 {count}건을 복사했어요");
-                return;
-            }
-            let dialog = rfd::FileDialog::new()
-                .add_filter("마크다운 문서", &["md"])
-                .set_file_name(format!("업무일지 {} ~ {}.md", x.from, x.to));
-            self.ask_file(ctx, files::Pick::Save, dialog, move |app, path| {
-                app.journal_exported(std::fs::write(path, text), count);
-            });
+            ctx.copy_text(text);
+            self.toast = format!("완료한 일 {count}건을 복사했어요");
+            return;
         }
         // Without a file it was not exported: the days chosen stay.
         if open {

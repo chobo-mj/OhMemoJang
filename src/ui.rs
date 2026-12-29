@@ -1334,6 +1334,12 @@ pub fn second_layout(ctx: &egui::Context) {
     keep_picture(ctx);
     ctx.request_repaint();
 }
+/// The window being drawn, if it is a dialog.
+pub fn dialog_window(ctx: &egui::Context) -> Option<isize> {
+    let key = Id::new(("dialog_shown", ctx.viewport_id()));
+    ctx.data(|d| d.get_temp::<DialogShown>(key))
+        .and_then(|_| crate::win_style::hwnd(ctx))
+}
 /// How a dialog was opened.
 #[derive(Clone, Copy)]
 struct DialogShown {

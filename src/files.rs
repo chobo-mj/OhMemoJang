@@ -56,8 +56,11 @@ impl App {
             return;
         }
         // The window it belongs to waits behind it; all others stay usable.
-        let dialog = match crate::chrome::host(ctx) {
-            Some(host) => dialog.set_parent(&Owner(host.hwnd)),
+        // One asked for in a dialog belongs to that, which lies over all.
+        let owner = crate::ui::dialog_window(ctx);
+        let owner = owner.or_else(|| crate::chrome::host(ctx).map(|h| h.hwnd));
+        let dialog = match owner {
+            Some(owner) => dialog.set_parent(&Owner(owner)),
             None => dialog,
         };
         let started = self.work("file-window", move || {
