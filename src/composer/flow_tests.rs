@@ -340,6 +340,32 @@ fn a_layout_is_kept_while_nothing_changes() {
 }
 
 #[test]
+fn the_characters_in_view_are_known() {
+    let fonts = fonts(1.);
+    let mut look = look(&fonts);
+    let mut rng = Rng(5);
+    for _ in 0..40 {
+        some_blocks(&mut rng, &mut look);
+        let text = some_text(&mut rng, 60);
+        let galley = Flow::default().galley(&fonts, &text, &look, 150.);
+        let top = rng.next(300) as f32 - 20.5;
+        let y = Rangef::new(top, top + rng.next(200) as f32);
+        let seen = flow::chars_between(&galley, y);
+        let boxes = flow::checks(&galley, y);
+        for (index, c) in text.chars().enumerate() {
+            let at = galley.pos_from_ccursor(CCursor {
+                index,
+                prefer_next_row: true,
+            });
+            let inside = at.min.y <= y.max && at.max.y >= y.min;
+            assert_eq!(seen.contains(&index), inside, "{index} {y:?} {text:?}");
+            let shown = boxes.contains(&(index, c));
+            assert_eq!(shown, inside && c == '☐', "{index} {y:?} {text:?}");
+        }
+    }
+}
+
+#[test]
 fn a_memo_not_drawn_for_a_while_gives_its_layout_back() {
     let ctx = egui::Context::default();
     let at = |time| egui::RawInput {
@@ -574,6 +600,11 @@ fn a_memo_looks_and_behaves_as_with_the_layout_of_egui() {
                 let what = format!("run {run}, step {step}, {size}, {events:?}");
                 for editor in &mut editors {
                     editor.doc.zoom = zoom.unwrap_or(editor.doc.zoom);
+                    // As with the find bar open.
+                    let body = &editor.doc.tabs[0].body;
+                    let found = &mut editor.doc.found;
+                    found.ranges = crate::catalog::find_ranges(body, "가");
+                    found.follow = step % 9 == 0;
                     editor.frame(time, size, ppp, dark, events.clone());
                 }
                 let [a, b] = &editors;

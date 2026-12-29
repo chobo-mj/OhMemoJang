@@ -757,6 +757,21 @@ pub(crate) fn release(ctx: &egui::Context) {
     }
 }
 
+/// The characters on the rows between two heights, with their line breaks.
+pub(super) fn chars_between(galley: &Galley, y: Rangef) -> Range<usize> {
+    let (mut first, mut end) = (0, 0);
+    for row in &galley.rows {
+        if row.min_y() > y.max {
+            break;
+        }
+        end += row.char_count_including_newline();
+        if row.max_y() < y.min {
+            first = end;
+        }
+    }
+    first..end
+}
+
 /// The check boxes on the rows between two heights: which character each is.
 pub(super) fn checks(galley: &Galley, y: Rangef) -> Vec<(usize, char)> {
     let mut out = vec![];

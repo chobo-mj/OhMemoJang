@@ -3643,8 +3643,13 @@ fn paint_found(
         let r = output.galley.pos_from_ccursor(cursor);
         r.translate(output.galley_pos.to_vec2())
     };
+    let near = clip.expand(40.).translate(-output.galley_pos.to_vec2());
+    let near = flow::chars_between(&output.galley, near.y_range());
     for (k, range) in doc.found.ranges.iter().enumerate() {
         let here = k == doc.found.at;
+        if !near.contains(&range.start) && !(here && follow) {
+            continue;
+        }
         let first = place(range.start, true);
         if here && follow {
             ui.scroll_to_rect(first, Some(egui::Align::Center));
