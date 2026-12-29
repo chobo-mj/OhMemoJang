@@ -2830,6 +2830,24 @@ mod tests {
         assert_eq!(a.data.notes[id].color, color);
     }
 
+    #[test]
+    fn of_folders_inside_a_project_the_deepest_that_is_named_counts() {
+        let mut a = app();
+        let base = a.catalog.project_folders.len();
+        for (k, t) in ["기획실", "중간", "초안함"].into_iter().enumerate() {
+            a.catalog.project_folders.push(ProjectFolder {
+                project: 1,
+                parent: k.checked_sub(1).map(|k| base + k),
+                title: t.into(),
+            });
+        }
+        let m = memos(&mut a, &["베타 기획실 초안함"]);
+        let preview = a.revamp_suggest(PROJECT_TAB, Range::All);
+        let row = preview.rows.iter().find(|r| r.id == m[0]).unwrap();
+        let place = row.project.chosen().unwrap();
+        assert_eq!(place.folder, Some(base + 2));
+    }
+
     /// A workspace with memos that have a place to go.
     fn office(dark: bool) -> App {
         let mut a = app();

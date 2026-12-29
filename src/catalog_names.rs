@@ -150,7 +150,11 @@ impl Places {
         let place = |p: usize| {
             let mut inner = (self.inner.get(&p)).map_or(Vec::new(), |names| names.found(text));
             let folders = &app.catalog.project_folders;
-            let above: Vec<usize> = inner.iter().filter_map(|&f| folders[f].parent).collect();
+            // A parent is older than what is in it (anything else is damage).
+            let parent = |&f: &usize| folders[f].parent.filter(|&p| p < f);
+            let above: HashSet<usize> = (inner.iter())
+                .flat_map(|f| std::iter::successors(parent(f), parent))
+                .collect();
             inner.retain(|f| !above.contains(f));
             ProjectLocation {
                 project: Some(p),
