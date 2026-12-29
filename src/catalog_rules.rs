@@ -2790,6 +2790,27 @@ mod tests {
         assert_eq!(a.catalog.assignments.get(&m[2]), Some(&to));
     }
 
+    #[test]
+    fn a_window_of_the_views_does_not_hold_up_the_keys_of_the_other_tabs() {
+        let mut a = app();
+        memos(&mut a, &["D 하나"]);
+        a.catalog.tab = FOLDER_TAB;
+        for what in 0..2 {
+            match what {
+                0 => a.revamp_open_suggestions(),
+                _ => a.revamp_open_hidden_dialog(0),
+            }
+            assert!(a.catalog_modal_open());
+            // What a click on 목록 does.
+            a.catalog.tab = 2;
+            a.close_view_dialogs();
+            assert!(!a.catalog_modal_open(), "{what}: nothing to be seen of it");
+            a.catalog.tab = FOLDER_TAB;
+            assert_eq!(a.catalog_modal_open(), what == 0, "half a rule is kept");
+            a.catalog.revamp.rules.preview = None;
+        }
+    }
+
     /// A workspace with memos that have a place to go.
     fn office(dark: bool) -> App {
         let mut a = app();

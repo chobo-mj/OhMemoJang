@@ -1516,6 +1516,7 @@ impl App {
 
     pub(super) fn close_view_dialogs(&mut self) {
         let v = &mut self.catalog.revamp;
+        v.hidden_dialog = None;
         v.style_dialog = None;
         v.color_apply = None;
         v.status_dialog = None;
