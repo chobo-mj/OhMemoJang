@@ -26,6 +26,10 @@ pub struct CalTheme {
     pub sat: Color32,
 }
 
+/// What a month of seven days and the list of a day need beside each other,
+/// with the handle between them.
+const BESIDE: f32 = 280. + 12. + 220.;
+
 /// Index 0 follows the app's own look.
 pub const THEMES: [CalTheme; 3] = [
     CalTheme {
@@ -166,6 +170,8 @@ pub struct Dock {
     /// True: the detached window shows the grid and the day's memos side by
     /// side instead of stacked.
     pub horizontal: bool,
+    /// They are now: the window has room for it.
+    pub beside: bool,
     /// Fraction of the horizontal layout's width given to the day-detail
     /// pane on the right. Kept as a fraction (not pixels) so the split stays
     /// proportional as the window is resized.
@@ -204,6 +210,7 @@ impl Default for Dock {
             standing: None,
             focus_requested: false,
             horizontal: false,
+            beside: false,
             split_frac: 1. / 3.,
             stand_on_start: false,
         }
@@ -384,6 +391,9 @@ impl App {
                     bottom: 14,
                 }))
                 .show(ctx, |ui| {
+                    // In a narrow window the day's schedule goes below by
+                    // itself, as in the main window.
+                    self.cal.beside = self.cal.horizontal && ui.available_width() >= BESIDE;
                     pressed = self.calendar_toolbar(ui);
                     crate::tutorial::mark(ui.ctx(), crate::tutorial::Spot::Stand, pressed.button);
                     ui.add_space(2.);
@@ -400,7 +410,7 @@ impl App {
                             });
                     }
                     self.cal.painting = true;
-                    if self.cal.horizontal {
+                    if self.cal.beside {
                         self.calendar_horizontal(ui);
                     } else {
                         egui::ScrollArea::vertical()
@@ -631,7 +641,11 @@ impl App {
                     if icons::toggle_icon_sized(
                         ui,
                         icons::Icon::SplitView,
-                        "달력과 메모를 나란히",
+                        if row.width() >= BESIDE {
+                            "달력과 메모를 나란히"
+                        } else {
+                            "달력과 메모를 나란히 · 창을 넓히면 보여요"
+                        },
                         side,
                         32.,
                     )
@@ -1057,6 +1071,36 @@ mod standing_tests {
         hand(&mut app, vec![]);
         hand(&mut app, vec![button(to, false)]);
         assert_eq!(list(&app), [(day, later, "제주도".to_owned())]);
+    }
+
+    /// With the day's list beside the month, Saturday was outside of a
+    /// window narrower than 552 points, and nothing told so.
+    #[test]
+    fn the_whole_week_is_in_sight_at_every_width() {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let mut beside = vec![];
+        for width in (480..=720).step_by(8) {
+            let mut app = App::sample(day);
+            app.day = day;
+            app.cal.state = DockState::Window;
+            app.cal.horizontal = true;
+            let ctx = egui::Context::default();
+            ctx.set_fonts(crate::program_fonts());
+            let size = Vec2::new(width as f32, 600.);
+            let texts = crate::ui::tests::window_with_texts(&ctx, size, |ctx| {
+                app.theme(ctx);
+                app.calendar_dock(ctx);
+            });
+            let find = |s: &str| texts.iter().find(|t| t.0 == s).unwrap().1;
+            let (saturday, list) = (find("토"), find("12월 16일 수"));
+            assert!(saturday.right() < width as f32 - 20., "{width}");
+            let below = list.top() > saturday.bottom();
+            assert!(below || saturday.right() < list.left(), "{width}");
+            assert!(!list.intersects(find("+ 스티커")), "{width}");
+            beside.push(!below);
+        }
+        // Wide enough for both it is beside the month, as he wants it.
+        assert!(beside.is_sorted() && !beside[0] && beside[9..].iter().all(|&b| b));
     }
 
     /// The options of the calendar, 내 기념일 among them, open over its own

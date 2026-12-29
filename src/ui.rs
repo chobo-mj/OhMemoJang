@@ -1847,12 +1847,30 @@ pub(crate) mod tests {
     /// where its texts are once it has settled.
     pub(crate) fn windows_with_texts(
         ctx: &egui::Context,
+        run: impl FnMut(&egui::Context),
+    ) -> Vec<(Vec2, Vec<(String, Rect)>)> {
+        sized_windows_with_texts(ctx, None, run)
+    }
+    /// The texts of the one window `run` opens, made as large as `size`.
+    pub(crate) fn window_with_texts(
+        ctx: &egui::Context,
+        size: Vec2,
+        run: impl FnMut(&egui::Context),
+    ) -> Vec<(String, Rect)> {
+        let mut windows = sized_windows_with_texts(ctx, Some(size), run);
+        assert_eq!(windows.len(), 1);
+        windows.remove(0).1
+    }
+    fn sized_windows_with_texts(
+        ctx: &egui::Context,
+        given: Option<Vec2>,
         mut run: impl FnMut(&egui::Context),
     ) -> Vec<(Vec2, Vec<(String, Rect)>)> {
         ctx.set_embed_viewports(false);
-        egui::Context::set_immediate_viewport_renderer(|ctx, window| {
+        egui::Context::set_immediate_viewport_renderer(move |ctx, window| {
             let id = window.ids.this;
-            let size = window.builder.inner_size.unwrap_or(Vec2::splat(400.));
+            let asked = window.builder.inner_size.unwrap_or(Vec2::splat(400.));
+            let size = given.unwrap_or(asked);
             let mut draw = window.viewport_ui_cb;
             let mut input = egui::RawInput {
                 viewport_id: id,

@@ -759,7 +759,7 @@ impl App {
             _ => 122.,
         };
         // Beside the day's list it has the whole height for itself.
-        let alone = side == Some(true) || (self.cal.painting && self.cal.horizontal);
+        let alone = side == Some(true) || (self.cal.painting && self.cal.beside);
         // What is left below the headings, however far it is scrolled.
         let room = ui.clip_rect().height() - (ui.cursor().top() - start) - 6.;
         // A day with two memos shows at least one of them by name.

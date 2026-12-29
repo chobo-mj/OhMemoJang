@@ -77,6 +77,13 @@ fn day_words(
     Some(ui.fonts(|f| f.layout_job(job)))
 }
 
+/// The middle of the day's number in `cell`.
+pub(crate) fn number_at(ui: &egui::Ui, cell: Rect) -> egui::Pos2 {
+    // Under the names of the weekdays, which stand further in there.
+    let roomy = ui::variant(ui) == 2 && ui.ctx().viewport_id() != crate::main_viewport();
+    cell.min + Vec2::new(if roomy { 19. } else { 17. }, NUMBER)
+}
+
 impl App {
     /// Returns the vacations, for [`Self::date_buttons`].
     pub(crate) fn date_lines(&mut self, ui: &mut egui::Ui, grid: Grid) -> Vec<Strip> {
@@ -142,9 +149,7 @@ impl App {
             tone.ink
         }
         .gamma_multiply(fade);
-        // Under the names of the weekdays, which stand further in there.
-        let roomy = ui::variant(ui) == 2 && ui.ctx().viewport_id() != crate::main_viewport();
-        let number = rect.min + Vec2::new(if roomy { 19. } else { 17. }, NUMBER);
+        let number = number_at(ui, rect);
         if weekday == 0 {
             ui.painter().text(
                 pos2(number.x, rect.top() + WEEK),

@@ -688,7 +688,8 @@ impl App {
     }
 
     /// Where the buttons of a day go, `side` wide each: beside each other at
-    /// the right end of its line, or below it if they would cover the word.
+    /// the right end of its line, or below it if they would cover the number
+    /// or the word.
     pub(crate) fn button_places(
         &mut self,
         ui: &egui::Ui,
@@ -708,7 +709,9 @@ impl App {
         };
         let beside = row(rect.top() + 5., rect.right() - if ends { 10. } else { 4. });
         let word = strip.and_then(|s| s.word).filter(|w| rect.intersects(*w));
-        if !word.is_some_and(|w| w.right() + 2. > beside[0].left()) {
+        let number = crate::date_line::number_at(ui, rect).x + 9.;
+        let taken = word.map_or(number, |w| number.max(w.right() + 2.));
+        if taken <= beside[0].left() {
             return Some(beside);
         }
         // They come when the pointer is on the line, and stay while it is on
@@ -972,16 +975,32 @@ mod tests {
         assert!(matches!(undo, Some((_, message::Undo::Schedule(0, _)))));
     }
 
-    /// In narrow days the buttons make room for the word.
+    /// In narrow days the buttons make room for the word and the number.
     #[test]
     fn the_buttons_never_cover_the_word() {
-        for width in [440., 480., 560., 700., 1200.] {
+        for width in [296., 340., 400., 440., 480., 560., 700., 1200.] {
             let mut h = Hand::new();
             h.app.toggle_vacation(d("2026-12-16"));
             let mut memo = Note::new("일정", Some(d("2026-12-15")), 0);
             memo.duration = 4;
             h.app.data.notes.push(memo);
             let size = Vec2::new(width, 700.);
+            let press = |h: &mut Hand, at: Pos2| {
+                let button = |pressed| Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                };
+                for events in [
+                    vec![Event::PointerMoved(at)],
+                    vec![],
+                    vec![button(true)],
+                    vec![button(false)],
+                ] {
+                    grid_frame(&mut h.app, &h.ctx, size, events);
+                }
+            };
             let mut texts = vec![];
             for _ in 0..3 {
                 let cells = h.app.cal_cells.values().next().unwrap();
@@ -991,24 +1010,22 @@ mod tests {
             }
             let find = |s: &str| texts.iter().find(|t| t.0 == s).unwrap().1;
             assert!(!find("휴").expand(3.).intersects(find("휴가")), "{width}");
+            assert!(!find("휴").expand(3.).intersects(find("16")), "{width}");
             // Also where a memo's band is: it is the button that is pressed.
-            let at = find("휴").center();
-            let button = |pressed| Event::PointerButton {
-                pos: at,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Default::default(),
-            };
-            for events in [
-                vec![Event::PointerMoved(at)],
-                vec![],
-                vec![button(true)],
-                vec![button(false)],
-            ] {
-                grid_frame(&mut h.app, &h.ctx, size, events);
-            }
+            press(&mut h, find("휴").center());
             assert!(h.app.extra.vacations.list.is_empty(), "{width}");
             assert!(!h.app.studio.windows.values().any(|w| w.open));
+            // A day without one: the button makes room for the number, and
+            // can be reached.
+            let cells = h.app.cal_cells.values().next().unwrap();
+            let cell = cells.1.iter().find(|c| c.1 == d("2026-12-23")).unwrap().0;
+            let at = pos2(cell.left() + 20., cell.top() + 20.);
+            let moved = vec![Event::PointerMoved(at)];
+            let texts = grid_frame(&mut h.app, &h.ctx, size, moved);
+            let find = |s: &str| texts.iter().find(|t| t.0 == s).unwrap().1;
+            assert!(!find("휴").expand(3.).intersects(find("23")), "{width}");
+            press(&mut h, find("휴").center());
+            assert_eq!(h.app.extra.vacations.list.len(), 1, "{width}");
         }
     }
 
