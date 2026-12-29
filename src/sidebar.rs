@@ -15,6 +15,11 @@ const SLIDE: f64 = 0.18;
 const ICON: f32 = SIDEBAR_ICONS - SIDEBAR_PADDING;
 /// The least room everything is laid out for that comes with the names.
 const NAMES: f32 = SIDEBAR_START - SIDEBAR_PADDING;
+/// The height of an entry, the least it is squeezed to, and the space
+/// below the pages.
+const ROW: f32 = 33.;
+const ROW_MIN: f32 = 18.;
+const BELOW_PAGES: f32 = 18.;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sidebar {
@@ -195,6 +200,7 @@ pub struct Entry<'a> {
     pub badge: Option<String>,
     /// The one command among the pages.
     pub strong: bool,
+    pub height: f32,
 }
 impl<'a> Entry<'a> {
     pub fn new(icon: Icon, name: &'a str, selected: bool) -> Self {
@@ -204,6 +210,7 @@ impl<'a> Entry<'a> {
             selected,
             badge: None,
             strong: false,
+            height: ROW,
         }
     }
     /// `names` tells how visible the name is (0 to 1).
@@ -211,7 +218,8 @@ impl<'a> Entry<'a> {
         let tone = ui::t(ui);
         let paper = ui::paper(ui);
         let (selected, strong) = (self.selected, self.strong);
-        let (rect, r) = ui.allocate_exact_size(Vec2::new(width, 33.), Sense::click());
+        let size = Vec2::new(width, self.height);
+        let (rect, r) = ui.allocate_exact_size(size, Sense::click());
         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, self.name));
         if selected || r.hovered() || strong {
             let fill = match () {
@@ -225,7 +233,7 @@ impl<'a> Entry<'a> {
         }
         if selected && !paper {
             let long = if ui::variant(ui) == 2 { 22. } else { 16. };
-            let min = rect.left_top() + Vec2::new(0., 7.);
+            let min = rect.left_top() + Vec2::new(0., 7. - (ROW - self.height) / 2.);
             let marker = Rect::from_min_size(min, Vec2::new(3., long));
             ui.painter().rect_filled(marker, 2., ui::accent(ui));
         }
@@ -372,6 +380,21 @@ impl App {
                 .count()
         });
         self.lists = cache;
+        // The footer stands at the bottom of the visible panel, whatever is
+        // above it.
+        let clip = ui.clip_rect();
+        let floor = clip.bottom() - 48. - 36. * shape.icons;
+        // In a low window (a laptop with large letters) the pages move
+        // together, so that nothing lies on the footer.
+        let gap = ui.spacing().item_spacing.y;
+        let hidden = &self.prefs.hidden_pages;
+        let pages = PAGES.iter().filter(|(p, ..)| !hidden.contains(p)).count() as f32;
+        // The entry of the projects, or their heading and two of them.
+        let projects = ROW + 60. * names;
+        let free = floor - ui.cursor().top() - projects - pages * (ROW + gap);
+        let below = BELOW_PAGES.min(free).max(4.);
+        let pitch = (ROW + gap + (free - below).min(0.) / pages.max(1.)).max(ROW_MIN);
+        ui.spacing_mut().item_spacing.y = (pitch - ROW).max(0.);
         for (page, name, icon) in PAGES {
             if self.prefs.hidden_pages.contains(&page) {
                 continue;
@@ -379,6 +402,7 @@ impl App {
             let selected = page_shown(page, self.page) && !self.settings;
             let mut entry = Entry::new(icon, name, selected);
             entry.badge = (page == 2 && today_count > 0).then(|| today_count.to_string());
+            entry.height = pitch.min(ROW);
             let r = entry.show(ui, room, names);
             if page == 6 {
                 tutorial::mark(ui.ctx(), tutorial::Spot::NavUtilities, r.rect);
@@ -390,7 +414,8 @@ impl App {
                 self.open_page(page);
             }
         }
-        ui.add_space(18.);
+        ui.spacing_mut().item_spacing.y = gap;
+        ui.add_space(below);
         // The projects by name, or one entry that lists them.
         let place = ui.available_rect_before_wrap();
         if names > 0. {
@@ -405,9 +430,6 @@ impl App {
             ui.multiply_opacity(shape.icons);
             self.project_menu(&mut ui);
         }
-        // A fixed footer against the visible panel, even when the projects
-        // take all there is.
-        let clip = ui.clip_rect();
         let footer = |up: f32| {
             Rect::from_min_size(
                 pos2(place.left(), clip.bottom() - 48. - up),
@@ -931,6 +953,56 @@ mod tests {
             last = Some((icons, name));
         }
         assert_eq!(last.unwrap().1, 255.);
+    }
+
+    /// A laptop whose letters are enlarged leaves the window less height
+    /// than its usual least one: no entry lies on another.
+    #[test]
+    fn nothing_lies_on_the_footer_in_a_low_window() {
+        for height in [640., 566., 520., 480.] {
+            for width in [SIDEBAR_ICONS, SIDEBAR_START, SIDEBAR_MAX] {
+                if width == SIDEBAR_MAX && height < 566. {
+                    continue;
+                }
+                let mut app = App::sample(Local::now().date_naive());
+                app.sidebar = Sidebar::new(width, SIDEBAR_START);
+                let ctx = egui::Context::default();
+                let mut icons: Vec<Rect> = vec![];
+                for _ in 0..2 {
+                    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(980., height));
+                    let input = egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    };
+                    let _ = ctx.run(input, |ctx| {
+                        app.theme(ctx);
+                        app.sidebar_panel(ctx);
+                    });
+                    // Every clickable place in the icons' column.
+                    icons = ctx.viewport(|v| {
+                        let all = v.prev_pass.widgets.layers().flat_map(|(_, w)| w.iter());
+                        all.filter(|w| w.sense.senses_click() && w.interact_rect.left() < 14.)
+                            .map(|w| w.interact_rect)
+                            .filter(|r| r.is_positive() && r.top() > 100. && r.height() < 40.)
+                            .collect()
+                    });
+                }
+                icons.sort_by(|a, b| a.top().total_cmp(&b.top()));
+                assert!(icons.len() >= 10, "{} at {width} x {height}", icons.len());
+                for pair in icons.windows(2) {
+                    let (a, b) = (pair[0], pair[1]);
+                    assert!(
+                        a.bottom() <= b.top() + 0.5,
+                        "{a:?} and {b:?} at {width} x {height}"
+                    );
+                }
+                assert!(icons.last().unwrap().bottom() <= height);
+                if width > SIDEBAR_ICONS {
+                    // Two projects besides the pages, search and settings.
+                    assert!(icons.len() >= 12, "{} at {width} x {height}", icons.len());
+                }
+            }
+        }
     }
 
     /// What the program does with a few frames of `events`.
