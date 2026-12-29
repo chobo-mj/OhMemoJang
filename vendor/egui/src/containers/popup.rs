@@ -206,6 +206,9 @@ fn show_tooltip_at_dyn<'c, R>(
         .fixed_pos(anchor)
         .default_width(ctx.style().spacing.tooltip_width)
         .sense(Sense::hover()) // don't click to bring to front
+        // OhMemoJang: nothing in our tooltips can be clicked, and what is behind one is under
+        // the mouse as before. See `Order::allow_interaction`.
+        .interactable(false)
         .show(ctx, |ui| {
             // By default the text in tooltips aren't selectable.
             // This means that most tooltips aren't interactable,

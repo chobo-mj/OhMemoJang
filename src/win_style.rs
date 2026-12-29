@@ -515,8 +515,9 @@ mod desk {
     }
 
     /// When to look again after something came to the front, in milliseconds:
-    /// Win+D raises the desktop a moment after making it the foreground.
-    const AGAIN: [u32; 4] = [40, 120, 300, 900];
+    /// Win+D raises the desktop a moment after making it the foreground, on a
+    /// busy PC more than a second.
+    const AGAIN: [u32; 7] = [40, 120, 300, 500, 700, 900, 900];
     /// And now and then, for what no event told.
     const IDLE: u32 = 3000;
 

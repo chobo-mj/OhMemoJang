@@ -243,7 +243,7 @@ impl App {
             // Without windows of their own.
             let at = ctx.screen_rect().center_bottom() - Vec2::new(size.x * 0.5, 64.);
             egui::Area::new(egui::Id::new("message"))
-                .order(egui::Order::Tooltip)
+                .order(egui::Order::Foreground)
                 .fixed_pos(at)
                 .show(ctx, |ui| {
                     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());

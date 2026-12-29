@@ -369,6 +369,58 @@ pub(crate) mod tests {
         }
     }
 
+    /// The tip of a button comes when the mouse has rested on it for half a
+    /// second. In its first frame it lay over the button, where there was not
+    /// much room below: the button blinked, and what was pressed was lost.
+    #[test]
+    fn a_press_counts_also_in_the_moment_the_tip_comes() {
+        let day = d("2026-12-15");
+        let mut tips = 0;
+        for (height, wait) in (560..=900).step_by(10).flat_map(|h| [(h, 29), (h, 45)]) {
+            let mut a = App::sample(day);
+            a.data.notes = vec![].into();
+            let ctx = egui::Context::default();
+            let mut time = 0.;
+            let mut frame = |a: &mut App, events: Vec<egui::Event>| {
+                time += 1. / 60.;
+                let size = Vec2::new(860., height as f32);
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                };
+                let out = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| a.calendar_grid(ui));
+                });
+                texts(&out)
+            };
+            let at = |texts: &[(String, Rect)], text: &str| {
+                let found = texts.iter().find(|t| t.0 == text);
+                found.map(|t| t.1.center())
+            };
+            let number = (0..3).map(|_| frame(&mut a, vec![])).last();
+            let cell = at(&number.unwrap(), "15").unwrap() + Vec2::new(30., 30.);
+            frame(&mut a, vec![egui::Event::PointerMoved(cell)]);
+            let off = at(&frame(&mut a, vec![]), "휴").unwrap();
+            frame(&mut a, vec![egui::Event::PointerMoved(off)]);
+            for k in 0..wait {
+                let shown = frame(&mut a, vec![]);
+                assert!(at(&shown, "휴").is_some(), "frame {k} of {height}");
+                tips += usize::from(at(&shown, "휴가").is_some());
+            }
+            let [press, release] = crate::picture::Camera::click(off);
+            frame(&mut a, press);
+            for k in 0..4 {
+                let shown = frame(&mut a, vec![]);
+                assert!(at(&shown, "휴").is_some(), "held for {k} of {height}");
+            }
+            frame(&mut a, release);
+            assert!(a.extra.vacations.on(day).is_some(), "{height}");
+        }
+        assert!(tips > 0, "the tip came");
+    }
+
     /// The week's number is clear of the number below it, whatever the font
     /// of the calendar and its size, and clear of the bands.
     #[test]

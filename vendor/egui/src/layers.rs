@@ -40,9 +40,11 @@ impl Order {
     #[inline(always)]
     pub fn allow_interaction(&self) -> bool {
         match self {
-            Self::Background | Self::Middle | Self::Foreground | Self::Tooltip | Self::Debug => {
-                true
-            }
+            Self::Background | Self::Middle | Self::Foreground | Self::Debug => true,
+            // OhMemoJang: a tooltip gets a large place to measure itself in when it first comes,
+            // over the very widget it is for. For a frame that was not hovered: it blinked, and
+            // a press in that moment was lost.
+            Self::Tooltip => false,
         }
     }
 
