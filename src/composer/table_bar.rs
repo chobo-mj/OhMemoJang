@@ -862,6 +862,56 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn escape_closes_a_sticker_that_does_not_show_its_table() {
+        use crate::picture::Camera;
+        for locked in [false, true] {
+            let mut a = crate::App::sample(chrono::Local::now().date_naive());
+            let mut n = crate::Note::new("표", None, 0);
+            n.document.tabs[0].insert_table(0..0, Table::new(2, 2));
+            n.body = n.document.tabs[0].body.clone();
+            a.data.notes.push(n);
+            let id = a.data.notes.len() - 1;
+            a.studio.open(id, None);
+            a.studio.windows.get_mut(&id).unwrap().mode = crate::studio::Mode::Sticker;
+            let mut cam = Camera::new(Vec2::splat(20.));
+            cam.size_of("표", Vec2::new(300., 240.));
+            let mut run = |a: &mut crate::App, frames: Vec<Vec<egui::Event>>| {
+                for events in frames {
+                    cam.send("표", events);
+                    cam.frame(vec![], |ctx| {
+                        a.theme(ctx);
+                        a.detached_note(ctx);
+                    });
+                }
+                a.studio.windows[&id].open
+            };
+            run(&mut a, vec![vec![]; 4]);
+            let grid = LAST_TABLE_RECT.with(|r| r.get()).unwrap();
+            let cell = Camera::click(grid.min + Vec2::new(20., 16.));
+            run(&mut a, cell.into());
+            assert!(a.data.notes[id].document.keys_in_cells);
+            if locked {
+                a.data.notes[id].locked = true;
+            } else {
+                a.studio.windows.get_mut(&id).unwrap().fold();
+            }
+            let escape = |pressed| {
+                vec![egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }]
+            };
+            for open in [true, false] {
+                let now = run(&mut a, vec![escape(true), escape(false)]);
+                assert_eq!(now, open, "locked: {locked}");
+            }
+        }
+    }
+
+    #[test]
     fn a_korean_word_can_be_typed_on_a_selected_cell() {
         use egui::{Event::Ime, ImeEvent::*};
         let mut d = desk(2, 2, "");
