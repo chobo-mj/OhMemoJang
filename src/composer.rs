@@ -6082,11 +6082,12 @@ fn transform_spans(before: &str, after: &str, spans: &mut Vec<Span>, typing: &Fo
         };
     }
     spans.retain(|s| s.range.start < s.range.end && s.range.end <= len);
-    if new_end > head
-        && !spans
-            .last()
-            .is_some_and(|s| s.format == *typing && s.range.start <= head && s.range.end >= new_end)
-    {
+    // Every range reaches over all of what is new or over none of it. One is
+    // added only where that would look otherwise: else the list grew with
+    // every place that is ever written at.
+    let there = |s: &&Span| s.range.start <= head && s.range.end >= new_end;
+    let there = spans.iter().rev().find(there).map(|s| &s.format);
+    if new_end > head && *there.unwrap_or(&Format::default()) != *typing {
         spans.push(Span {
             range: head..new_end,
             format: typing.clone(),
@@ -7647,6 +7648,42 @@ mod inline_picture_tests {
         let fit = picture_sizes(&tab, 1.)[0].at(201.);
         assert_eq!(fit, Vec2::new(196., 98.));
     }
+    #[test]
+    fn writing_here_and_there_adds_no_formats_that_change_nothing() {
+        let (plain, bold) = (
+            Format::default(),
+            Format {
+                bold: true,
+                ..Default::default()
+            },
+        );
+        let (mut text, mut spans) = ("가나다라마바사".to_owned(), vec![]);
+        let mut write = |at: usize, word: &str, spans: &mut Vec<Span>, format: &Format| {
+            let before = text.clone();
+            replace_chars(&mut text, at..at, word);
+            transform_spans(&before, &text, spans, format);
+            text.clone()
+        };
+        for at in [3, 1, 6, 0, 9] {
+            write(at, "x", &mut spans, &plain);
+        }
+        assert!(spans.is_empty(), "plain text in plain text: {spans:?}");
+        write(2, "굵게", &mut spans, &bold);
+        write(4, "더", &mut spans, &bold);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].range, 2..5);
+        // Plain letters inside bold ones have to say so.
+        write(3, "얇게", &mut spans, &plain);
+        assert_eq!(spans.len(), 2);
+        assert_eq!((spans[1].range.clone(), &spans[1].format), (3..5, &plain));
+        write(4, "또", &mut spans, &plain);
+        assert_eq!(spans.len(), 2);
+        assert_eq!(
+            (spans[0].range.clone(), spans[1].range.clone()),
+            (2..8, 3..6)
+        );
+    }
+
     #[test]
     fn plain_text_and_title_inference_skip_picture_placeholders() {
         let mut doc = Document::default();
