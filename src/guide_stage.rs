@@ -190,3 +190,38 @@ fn guide_pictures() {
     a.settings_from = 1;
     shoot(&mut a, &mut cam, "settings");
 }
+
+/// Every page of the main window at its smallest, in two looks.
+#[test]
+#[ignore]
+fn small_window_pictures() {
+    use crate::picture::Camera;
+    for dark in [false, true] {
+        let (mut a, _, _) = staged(Local::now().date_naive());
+        a.dark = dark;
+        let mut cam = Camera::new(Vec2::new(980., 640.));
+        let mut shoot = |a: &mut App, name: &str| {
+            for _ in 0..4 {
+                cam.frame(vec![], |ctx| {
+                    a.theme(ctx);
+                    a.main_ui(ctx);
+                });
+            }
+            let look = if dark { "_dark" } else { "" };
+            cam.save("", &format!("small_{name}{look}"));
+        };
+        for (page, name, _) in PAGES {
+            a.page = page;
+            if page == 4 {
+                a.catalog.selected = Some(a.data.notes.len() - 1);
+            }
+            shoot(&mut a, &format!("{page}_{name}"));
+        }
+        a.settings = true;
+        for tab in 0..10 {
+            a.settings_from = a.page;
+            a.desktop.settings_tab = tab;
+            shoot(&mut a, &format!("set{tab}"));
+        }
+    }
+}

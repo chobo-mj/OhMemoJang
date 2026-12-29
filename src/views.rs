@@ -758,14 +758,16 @@ impl App {
         let alone = side == Some(true) || (self.cal.painting && self.cal.horizontal);
         // What is left below the headings, however far it is scrolled.
         let room = ui.clip_rect().height() - (ui.cursor().top() - start) - 6.;
+        // A day with two memos shows at least one of them by name.
+        let least = crate::date_line::LINE + 3. + 2. * self.band_step();
         let height = if alone {
-            (room / rows as f32).floor().clamp(74., 260.)
+            (room / rows as f32).floor().clamp(least, 260.)
         } else {
             // All weeks in sight, and in the main window the beginning of
             // the day's list below them.
             let list = if self.cal.painting { 0. } else { 150. };
             let room = ((room - list) / rows as f32).floor();
-            height.min(room.max(74.))
+            height.max(least).min(room.max(least))
         };
         let (all, _) =
             ui.allocate_exact_size(Vec2::new(width, rows as f32 * height), Sense::hover());
@@ -947,6 +949,10 @@ impl App {
             crate::tutorial::mark(ui.ctx(), spot, ui.min_rect().intersect(ui.clip_rect()));
         }
         toggled
+    }
+    /// The height of a memo's band in the calendar, with the gap below it.
+    fn band_step(&self) -> f32 {
+        (self.prefs.cal_font + 8.5).round() + 2.
     }
     /// The main window's calendar. `work` is 내 작업실's panel, else the
     /// 캘린더 page. With the side-by-side toggle on, the selected day's
@@ -1239,8 +1245,8 @@ impl App {
             );
         }
         let hide_done = self.prefs.cal_hide_done;
-        let band = (self.prefs.cal_font + 8.5).round();
-        let step = band + 2.;
+        let step = self.band_step();
+        let band = step - 2.;
         let capacity = (((height - crate::date_line::LINE - 3.) / step).floor() as usize).max(1);
         // Bands and lanes of every week row, reused until something changes.
         let mut cache = std::mem::take(&mut self.lists);
