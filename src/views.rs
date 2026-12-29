@@ -1532,8 +1532,11 @@ impl App {
             && n.date.is_some();
         let band_drag = if standing { standing_move } else { band_on };
         let done = days.iter().all(|&d| n.done_on(Some(d)));
-        let fill = if self.dark {
-            Color32::from_rgb(52, 50, 46)
+        // The calendar's window can have a look of its own.
+        let dark = self.cal.active().map_or(self.dark, |look| look.dark);
+        let fill = if dark {
+            // A trace of its color: that tells the project.
+            ui::lerp_color(Color32::from_rgb(52, 50, 46), n.color, 0.22)
         } else {
             n.color
         };
@@ -1581,7 +1584,7 @@ impl App {
                 font_id: egui::FontId::proportional(self.prefs.cal_font),
                 color: if done {
                     tone.faint
-                } else if self.dark {
+                } else if dark {
                     tone.ink
                 } else {
                     INK
@@ -1627,7 +1630,7 @@ impl App {
         } else {
             None
         };
-        let border = (!self.dark && pale(fill))
+        let border = (!dark && pale(fill))
             .then(|| Stroke::new(1.0_f32, ui::lerp_color(fill, Color32::BLACK, 0.42)));
         let paint = |painter: &egui::Painter, rect: Rect, fill| {
             painter.rect_filled(rect, corners, fill);

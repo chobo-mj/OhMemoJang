@@ -583,26 +583,34 @@ impl App {
         };
         let (mut open, mut answer) = (true, None);
         let size = [280., 92.];
-        ui::dialog(ctx, "vacation", "휴가 이름", size, true, &mut open, |ui| {
-            let field = egui::TextEdit::singleline(&mut asked.name)
-                .hint_text(WORD)
-                .char_limit(60)
-                .margin(egui::Margin::symmetric(10, 7))
-                .desired_width(f32::INFINITY);
-            let out = field.show(ui);
-            if std::mem::take(&mut asked.fresh) {
-                select_all(ui, out, &asked.name);
-            } else if out.response.lost_focus() {
-                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                answer = enter.then_some(true);
-            }
-            let (save, cancel) = ui::dialog_buttons(ui, "저장", "취소");
-            answer = match (save, cancel) {
-                (true, _) => Some(true),
-                (_, true) => Some(false),
-                _ => answer,
-            };
-        });
+        ui::dialog(
+            ctx,
+            "vacation",
+            "휴가 이름",
+            size,
+            true,
+            &mut open,
+            |ui| {
+                let field = egui::TextEdit::singleline(&mut asked.name)
+                    .hint_text(WORD)
+                    .char_limit(60)
+                    .margin(egui::Margin::symmetric(10, 7))
+                    .desired_width(f32::INFINITY);
+                let out = field.show(ui);
+                if std::mem::take(&mut asked.fresh) {
+                    select_all(ui, out, &asked.name);
+                } else if out.response.lost_focus() {
+                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    answer = enter.then_some(true);
+                }
+                let (save, cancel) = ui::dialog_buttons(ui, "저장", "취소");
+                answer = match (save, cancel) {
+                    (true, _) => Some(true),
+                    (_, true) => Some(false),
+                    _ => answer,
+                };
+            },
+        );
         match answer {
             Some(true) => {
                 let mut list = self.extra.vacations.list.clone();

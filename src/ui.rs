@@ -1839,8 +1839,10 @@ pub(crate) mod tests {
         DRAWN.with(|d| d.take())
     }
 
+    /// Texts and where they are.
+    type Texts = Vec<(String, Rect)>;
     thread_local! {
-        static SEEN: std::cell::RefCell<Vec<(Vec2, Vec<(String, Rect)>)>> =
+        static SEEN: std::cell::RefCell<Vec<(Vec2, Texts)>> =
             const { std::cell::RefCell::new(vec![]) };
     }
     /// The windows `run` opens, each at the size it asks for: that size, and
@@ -1893,7 +1895,11 @@ pub(crate) mod tests {
     /// No two of the texts lie on one another, and none leaves `width`.
     pub(crate) fn assert_apart(texts: &[(String, Rect)], width: f32) {
         for (k, (a, at)) in texts.iter().enumerate() {
-            assert!(at.right() <= width, "{a:?} ends at {} of {width}", at.right());
+            assert!(
+                at.right() <= width,
+                "{a:?} ends at {} of {width}",
+                at.right()
+            );
             for (b, other) in &texts[..k] {
                 assert!(!at.intersects(*other), "{b:?} {other:?} and {a:?} {at:?}");
             }

@@ -3743,7 +3743,9 @@ fn tabs(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
         let whole = visible.len() < 2 || widths.iter().sum::<f32>() <= width - icon;
         let room = width - if whole { 1. } else { 3. } * icon;
         widths.iter_mut().for_each(|w| *w = w.min(room));
-        let max_scroll = visible.len().saturating_sub(tabs_in(widths.iter().rev(), room));
+        let max_scroll = visible
+            .len()
+            .saturating_sub(tabs_in(widths.iter().rev(), room));
         doc.tab_scroll = doc.tab_scroll.min(max_scroll);
         let limit = tabs_in(widths.iter().skip(doc.tab_scroll), room);
         if max_scroll > 0 && tab_icon(ui, crate::icons::Icon::ChevronLeft, "이전 탭").clicked() {
@@ -6626,7 +6628,7 @@ pub(crate) mod tests {
                     doc.push_tab((*name).into());
                 }
                 let ctx = egui::Context::default();
-                let mut frame = |doc: &mut Document| {
+                let frame = |doc: &mut Document| {
                     let size = Vec2::new(width as f32, 60.);
                     let input = egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),

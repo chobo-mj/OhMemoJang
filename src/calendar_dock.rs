@@ -1073,6 +1073,53 @@ mod standing_tests {
         assert_eq!(list(&app), [(day, later, "제주도".to_owned())]);
     }
 
+    /// The calendar's window can be light in a dark program: schedules were
+    /// dark letters on dark bands there.
+    #[test]
+    fn schedules_can_be_read_in_every_look_of_the_calendar() {
+        fn walk(shape: &egui::Shape, under: &mut Color32, read: &mut Vec<(Color32, Color32)>) {
+            match shape {
+                egui::Shape::Vec(all) => all.iter().for_each(|s| walk(s, under, read)),
+                egui::Shape::Rect(r) if r.fill != Color32::TRANSPARENT => *under = r.fill,
+                egui::Shape::Text(t) if t.galley.job.text == "보고서" => {
+                    read.push((*under, t.galley.job.sections[0].format.color));
+                }
+                _ => {}
+            }
+        }
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let light =
+            |c: Color32| (2 * i32::from(c.r()) + 5 * i32::from(c.g()) + i32::from(c.b())) / 8;
+        for (dark, theme) in (0..=THEMES.len()).flat_map(|t| [(false, t), (true, t)]) {
+            let mut app = App::sample(day);
+            app.dark = dark;
+            (app.cal.theme, app.cal.painting) = (theme, true);
+            let i = app.data.notes.len();
+            // The day itself is full.
+            app.data.notes.push(Note::new("보고서", day.succ_opt(), i));
+            let ctx = egui::Context::default();
+            let out = ctx.run(Default::default(), |ctx| {
+                match app.cal.active() {
+                    Some(own) => app.look().apply_with(ctx, own.palette()),
+                    None => app.theme(ctx),
+                }
+                egui::CentralPanel::default().show(ctx, |ui| app.calendar_grid(ui));
+            });
+            let (mut under, mut read) = (Color32::TRANSPARENT, vec![]);
+            out.shapes
+                .iter()
+                .for_each(|s| walk(&s.shape, &mut under, &mut read));
+            assert!(!read.is_empty());
+            for (band, ink) in read {
+                let apart = (light(band) - light(ink)).abs();
+                assert!(
+                    apart > 110,
+                    "{ink:?} on {band:?}: dark {dark}, theme {theme}"
+                );
+            }
+        }
+    }
+
     /// With the day's list beside the month, Saturday was outside of a
     /// window narrower than 552 points, and nothing told so.
     #[test]

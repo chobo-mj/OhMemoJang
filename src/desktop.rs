@@ -1415,7 +1415,9 @@ mod tests {
     /// on one another.
     #[test]
     fn no_button_of_a_preview_lies_on_another() {
-        let cases = (200..=460).step_by(10).flat_map(|w| [(w, 1), (w, 2), (w, 4)]);
+        let cases = (200..=460)
+            .step_by(10)
+            .flat_map(|w| [(w, 1), (w, 2), (w, 4)]);
         for (width, tabs) in cases {
             let mut a = App::sample(Local::now().date_naive());
             for _ in 1..tabs {
