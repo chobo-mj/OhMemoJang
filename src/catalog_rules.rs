@@ -387,6 +387,31 @@ impl App {
         }
     }
 
+    /// The suggestions anew after something changed. What the user unticked
+    /// or decided in `old` stays so.
+    fn revamp_suggest_again(&self, old: &Preview, range: Range) -> Preview {
+        fn decide<T: Clone + PartialEq>(new: &mut Proposal<T>, old: &Proposal<T>) {
+            if let (Proposal::Conflict(list, choice), Some(to)) = (new, old.chosen()) {
+                *choice = list.iter().position(|(t, _)| t == to);
+            }
+        }
+        let mut new = if old.triggered && old.rules == self.catalog.m5.rules_revision() {
+            let ids: Vec<usize> = old.rows.iter().map(|r| r.id).collect();
+            self.triggered_preview(self.triggered_rows(&ids))
+        } else {
+            self.revamp_suggest(old.tab, range)
+        };
+        let before: HashMap<usize, &Suggestion> = old.rows.iter().map(|r| (r.id, r)).collect();
+        for row in &mut new.rows {
+            if let Some(was) = before.get(&row.id) {
+                decide(&mut row.folder, &was.folder);
+                decide(&mut row.project, &was.project);
+                row.selected = row.ready() && (was.selected || !was.ready());
+            }
+        }
+        new
+    }
+
     /// The suggestions for these candidates, by memo: what the enabled rules
     /// ask for, else what the names of the places say.
     fn revamp_suggest_rows(&self, candidates: &[usize]) -> Vec<Suggestion> {
@@ -1353,14 +1378,7 @@ impl App {
         // with what was unticked left so.
         if preview.seen != self.catalog.m5.revision {
             if preview.rules != self.catalog.m5.rules_revision() {
-                let off: HashSet<usize> = (preview.rows.iter())
-                    .filter(|r| !r.selected && r.ready())
-                    .map(|r| r.id)
-                    .collect();
-                preview = self.revamp_suggest(preview.tab, preview.range);
-                for row in &mut preview.rows {
-                    row.selected &= !off.contains(&row.id);
-                }
+                preview = self.revamp_suggest_again(&preview, preview.range);
             }
             preview.seen = self.catalog.m5.revision;
         }
@@ -1441,7 +1459,7 @@ impl App {
             None => {}
         }
         if range != preview.range {
-            preview = self.revamp_suggest(preview.tab, range);
+            preview = self.revamp_suggest_again(&preview, range);
         }
         // Asked for by a rule: what was not wanted is not asked about again.
         let left = |all: bool| -> Vec<usize> {
@@ -1455,11 +1473,11 @@ impl App {
                     self.revamp_decline_suggestions(&left);
                 } else {
                     // Something changed: worked out again, the window stays.
-                    if !preview.triggered {
-                        self.catalog.revamp.rules.preview =
-                            Some(self.revamp_suggest(preview.tab, preview.range));
-                    } else {
+                    let again = self.revamp_suggest_again(&preview, preview.range);
+                    if again.triggered && again.rows.is_empty() {
                         self.toast = "그사이 메모나 규칙이 바뀌어 옮기지 않았어요".into();
+                    } else {
+                        self.catalog.revamp.rules.preview = Some(again);
                     }
                 }
             }
@@ -2599,6 +2617,177 @@ mod tests {
             a.catalog.m5.rules[0].name = "다른 이름".into();
             assert_eq!(edit(&mut a, "회의 셋"), Some(3), "undo: {by_undo}");
         }
+    }
+
+    /// Whatever goes on around a memo that is written in, the letters land in
+    /// it and nowhere else.
+    #[test]
+    fn typing_stays_in_its_memo_whatever_changes_around_it() {
+        let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+        let mut rnd = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 20) as usize % n
+        };
+        for round in 0..18 {
+            let mut a = app();
+            memos(&mut a, &["회의 하나", "회의 둘", "알파 셋", "넷"]);
+            a.revamp_activity_loaded();
+            rule(&mut a, "회의", vec![title("회의")], to_folder(3));
+            rule(&mut a, "가", vec![title("가")], to_project(1, None));
+            for r in &mut a.catalog.m5.rules {
+                r.mode = RunMode::ALL[1 + rnd(3)];
+            }
+            a.catalog.tab = [FOLDER_TAB, PROJECT_TAB][round % 2];
+            let tab = a.revamp_tab();
+            a.catalog.nav.views[tab].layout = [0, 1, 3][round / 2 % 3];
+            a.catalog.project_expanded = [
+                ProjectBranch::Project(0),
+                ProjectBranch::Project(1),
+                ProjectBranch::Unfiled,
+            ]
+            .into();
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut time = 0.;
+            let mut frame = |a: &mut App, events: Vec<egui::Event>, step: f64| {
+                time += step;
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(1200., 800.),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                };
+                ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| a.catalog_ui(ui));
+                })
+            };
+            frame(&mut a, vec![], 0.1);
+            let shown = a.catalog.revamp.shown_order().to_vec();
+            if shown.is_empty() {
+                continue;
+            }
+            let id = shown[rnd(shown.len())];
+            a.catalog.selected = Some(id);
+            frame(&mut a, vec![], 0.1);
+            let out = frame(&mut a, vec![], 0.1);
+            if a.catalog.selected != Some(id) {
+                continue;
+            }
+            let texts = super::super::appearance::tests::texts(&out);
+            let there =
+                |(t, r): &(String, egui::Rect)| *t == a.data.notes[id].title && r.left() > 330.;
+            let Some(field) = texts.iter().rev().find(|t| there(t)).map(|t| t.1.center()) else {
+                continue;
+            };
+            let press = |pressed| egui::Event::PointerButton {
+                pos: field,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(
+                &mut a,
+                vec![egui::Event::PointerMoved(field), press(true)],
+                0.1,
+            );
+            frame(&mut a, vec![press(false)], 0.1);
+            frame(&mut a, vec![], 0.1);
+            let mut done = vec![];
+            for _ in 0..40 {
+                let what = rnd(14);
+                done.push(what);
+                match what {
+                    0 => a.color_project(rnd(2), Some(style::PALETTE[rnd(20)])),
+                    1 => a.catalog_history(rnd(2) == 0),
+                    2 => a.catalog.nav.views[tab].sort = rnd(4) as u8,
+                    3 => a.catalog.revamp.query[tab] = ["", "회의", "없는 말", "메"][rnd(4)].into(),
+                    4 => a.catalog.nav.views[tab].body_search ^= true,
+                    5 => a.catalog.nav.views[tab].status = rnd(4) as u8,
+                    6 => a.catalog.nav.views[tab].starred ^= true,
+                    7 => saved(&mut a, id),
+                    8 => {
+                        let other = rnd(a.data.notes.len());
+                        if other != id {
+                            a.data.notes[other].title.push('가');
+                            saved(&mut a, other);
+                        }
+                    }
+                    9 => {
+                        let f = rnd(a.catalog.folders.len());
+                        a.catalog.folders[f].open ^= true;
+                    }
+                    10 => {
+                        let b = ProjectBranch::Project(rnd(2));
+                        if !a.catalog.project_expanded.remove(&b) {
+                            a.catalog.project_expanded.insert(b);
+                        }
+                    }
+                    11 => {
+                        let other = rnd(a.data.notes.len());
+                        if other != id {
+                            a.trash_note(other);
+                        }
+                    }
+                    12 => a.catalog.nav.views[tab].period = rnd(3) as u8,
+                    _ => {
+                        let other = rnd(a.data.notes.len());
+                        let to = [None, Some(3)][rnd(2)];
+                        if other != id && !a.data.notes[other].deleted {
+                            a.catalog_batch_action(vec![other], BatchAction::Folder(to));
+                        }
+                    }
+                }
+                let step = [0.05, 0.4, 5.][rnd(3)];
+                frame(&mut a, vec![], step);
+                let before: Vec<_> = a.data.notes.iter().map(|n| n.title.clone()).collect();
+                let bodies: Vec<_> = a.data.notes.iter().map(|n| n.body.clone()).collect();
+                frame(&mut a, vec![egui::Event::Text("의".into())], 0.05);
+                for (k, n) in a.data.notes.iter().enumerate() {
+                    let hands = k == id;
+                    assert_eq!(n.title != before[k], hands, "{round} {k} {id}: {done:?}");
+                    assert_eq!(n.body, bodies[k]);
+                }
+                assert_eq!(a.catalog.selected, Some(id), "{done:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_was_unticked_or_decided_stays_so_when_the_suggestions_are_made_anew() {
+        let mut a = app();
+        let m = memos(&mut a, &["D 하나", "D 둘", "D, A", "D 넷"]);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        a.revamp_open_suggestions();
+        let preview = a.catalog.revamp.rules.preview.as_mut().unwrap();
+        assert_eq!(ids(preview), m);
+        preview.rows[1].selected = false;
+        let Proposal::Conflict(places, choice) = &mut preview.rows[2].folder else {
+            panic!("two places");
+        };
+        let to = places[1].0;
+        *choice = Some(1);
+        preview.rows[2].selected = true;
+        // One is filed meanwhile, from a sticker say: nothing moves yet.
+        a.catalog.assignments.insert(m[3], 0);
+        run(&mut a, &ctx, vec![]);
+        let out = run(&mut a, &ctx, vec![]);
+        click(&mut a, &ctx, button(&out, "3개 옮기기").unwrap());
+        let preview = a.catalog.revamp.rules.preview.as_ref().expect("still open");
+        assert_eq!(ids(preview), m[..3]);
+        let ticks: Vec<_> = preview.rows.iter().map(|r| r.selected).collect();
+        assert_eq!(ticks, [true, false, true]);
+        run(&mut a, &ctx, vec![]);
+        let out = run(&mut a, &ctx, vec![]);
+        click(&mut a, &ctx, button(&out, "2개 옮기기").unwrap());
+        assert_eq!(a.catalog.assignments.get(&m[0]), Some(&4));
+        assert_eq!(a.catalog.assignments.get(&m[1]), None);
+        assert_eq!(a.catalog.assignments.get(&m[2]), Some(&to));
     }
 
     /// A workspace with memos that have a place to go.
