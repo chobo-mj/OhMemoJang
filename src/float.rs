@@ -53,7 +53,20 @@ fn open(ctx: &egui::Context, id: Id, anchor: Rect, above: bool, width: f32) {
 /// Marks that the window `ctx` is drawing has one of these menus open.
 fn note_open(ctx: &egui::Context) {
     let key = open_in_key(ctx);
-    ctx.data_mut(|d| d.insert_temp(key, true));
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        d.insert_temp(key, true);
+        d.insert_temp(key.with("pass"), pass);
+    });
+}
+
+/// Whether one of these menus was shown for the window `ctx` draws in its
+/// previous frame, whoever took [`was_open_in`].
+#[cfg(feature = "catalog-revamp")]
+pub fn open_now(ctx: &egui::Context) -> bool {
+    let key = open_in_key(ctx).with("pass");
+    let shown = ctx.data(|d| d.get_temp::<u64>(key));
+    shown.is_some_and(|pass| ctx.cumulative_pass_nr() <= pass + 1)
 }
 /// Read before taking the context's data: asking for the viewport inside
 /// `data_mut` would wait on the lock it holds.

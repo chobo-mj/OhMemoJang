@@ -472,6 +472,8 @@ impl App {
             self.send_to_bin(i);
         }
         self.extra.deleted_wiki_tabs.insert(t);
+        // Had back from the bin, it is looked for in the bar.
+        self.extra.hidden_wiki_tabs.remove(&t);
         let name = self.group_name(Group::Wiki(t));
         self.toast = format!("‘{name}’ 탭과 메모 {count}개를 휴지통으로 옮겼어요");
     }

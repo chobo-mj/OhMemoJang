@@ -276,6 +276,12 @@ pub(super) struct IndexCache {
 }
 
 impl IndexCache {
+    /// The next look works everything out from nothing.
+    #[cfg(test)]
+    pub(super) fn forget(&mut self) {
+        (self.revision, self.structure) = (None, None);
+        self.notes.clear();
+    }
     pub(super) fn get(&mut self, app: &App) -> Rc<Index> {
         let structure = crate::lists::key((
             &app.catalog.assignments,

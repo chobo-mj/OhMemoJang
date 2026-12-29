@@ -1263,7 +1263,7 @@ pub(super) struct ViewState {
     listed: Option<(usize, u64)>,
     /// The memo written in within the preview, its field, and when the
     /// keyboard was last in it.
-    wrote: Option<(usize, egui::Id, f64)>,
+    pub(super) wrote: Option<(usize, egui::Id, f64)>,
     last_projection: Option<Rc<Projection>>,
     /// The folder deletion waiting for its confirmation.
     pub(super) delete_dialog: Option<super::panes::DeleteDialog>,
@@ -1516,6 +1516,7 @@ impl App {
 
     pub(super) fn close_view_dialogs(&mut self) {
         let v = &mut self.catalog.revamp;
+        v.hidden_dialog = None;
         v.style_dialog = None;
         v.color_apply = None;
         v.status_dialog = None;
@@ -1819,11 +1820,13 @@ impl App {
     }
 
     /// The memo being written in within the preview, or that was a moment
-    /// ago: on the way from the title to the text no field has the keyboard.
+    /// ago: on the way from the title to the text no field has the keyboard,
+    /// nor while a menu of its tools is open.
     pub(super) fn revamp_written_in(&mut self, ctx: &egui::Context) -> Option<usize> {
         let (id, field, at) = self.catalog.revamp.wrote.as_mut()?;
         let now = ctx.input(|i| i.time);
-        if ctx.memory(|m| m.focused()) == Some(*field) {
+        let menu = crate::float::open_now(ctx) || ctx.memory(|m| m.any_popup_open());
+        if menu || ctx.memory(|m| m.focused()) == Some(*field) {
             *at = now;
         }
         (now - *at < 1. && self.catalog.selected == Some(*id)).then_some(*id)
@@ -2928,6 +2931,88 @@ mod tests {
                 app.trash_note(1);
                 view_frame(&mut app, &ctx, vec![]);
                 assert_eq!(app.catalog.selected, None);
+            }
+        }
+    }
+
+    /// What is kept from frame to frame says the same as what is worked out
+    /// from nothing, whatever changed in between.
+    #[test]
+    fn kept_lists_cards_and_numbers_are_never_out_of_date() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut rnd = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 20) as usize % n
+        };
+        let words = ["", "회의", "알파", "MAIL", "ㅎㅇ", "🙂", "메모 7"];
+        for round in 0..40 {
+            let mut app = app(30);
+            app.data.projects = vec!["알파".into(), "Beta".into(), "".into()];
+            for id in 0..30 {
+                app.data.notes[id].project = [None, Some(id % 3)][id % 2];
+            }
+            let tab = [FOLDER_TAB, PROJECT_TAB][round % 2];
+            app.catalog.tab = tab;
+            app.catalog.project_expanded = [
+                ProjectBranch::Unfiled,
+                ProjectBranch::Project(0),
+                ProjectBranch::Project(1),
+            ]
+            .into();
+            for step in 0..120 {
+                let id = rnd(app.data.notes.len());
+                let what = rnd(20);
+                match what {
+                    0 => app.data.notes[id].title = words[rnd(7)].into(),
+                    1 | 2 => app.data.notes[id].body = words[rnd(7)].into(),
+                    3 => app.data.notes[id].starred ^= true,
+                    4 => app.data.notes[id].done ^= true,
+                    5 => {
+                        let days = chrono::Duration::days(rnd(9) as i64 - 4);
+                        app.data.notes[id].date = [None, Some(today() + days)][rnd(2)];
+                    }
+                    6 => app.data.notes[id].wiki ^= true,
+                    7 => app.trash_note(id),
+                    8 => app.data.notes[id].locked ^= true,
+                    9 => app.catalog.revamp.query[tab] = words[rnd(7)].into(),
+                    10 => app.catalog.nav.views[tab].body_search ^= true,
+                    11 => app.catalog.nav.views[tab].status = rnd(4) as u8,
+                    12 => app.catalog.nav.views[tab].schedule = rnd(4) as u8,
+                    13 => app.catalog.nav.views[tab].sort = rnd(4) as u8,
+                    14 => app.assign_project(id, [None, Some(1)][rnd(2)]),
+                    15 => {
+                        let note = Note::new(words[rnd(7)], Some(today()), id);
+                        app.data.notes.push(note);
+                    }
+                    16 => {
+                        for n in app.data.notes.iter_mut().skip(rnd(20)) {
+                            n.body = "회의".into();
+                        }
+                    }
+                    17 => app.catalog.nav.views[tab].group_sort = rnd(4) as u8,
+                    18 => {
+                        app.extra.hidden_projects =
+                            [HashSet::new(), HashSet::from([1])][rnd(2)].clone();
+                    }
+                    _ => app.catalog_history(rnd(2) == 0),
+                }
+                let kept = app.revamp_projection(today()).1;
+                let (cards, numbers) = (app.revamp_card_grid(today()), app.revamp_summary(today()));
+                if step % 3 > 0 {
+                    continue;
+                }
+                let state = &mut app.catalog.revamp;
+                (state.projection, state.titles, state.schedules) = (None, None, None);
+                (state.ranks, state.cards, state.summary) = (None, None, None);
+                state.found = Found::default();
+                state.index.forget();
+                let new = app.revamp_projection(today()).1;
+                assert_eq!(kept.order, new.order, "{round} {step} {what}");
+                assert_eq!(kept.rows.len(), new.rows.len(), "{round} {step} {what}");
+                assert_eq!(cards, app.revamp_card_grid(today()), "{step} {what}");
+                assert_eq!(numbers, app.revamp_summary(today()), "{step} {what}");
             }
         }
     }

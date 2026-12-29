@@ -136,19 +136,25 @@ mod tests {
     use super::*;
     #[test]
     fn cached_list_is_reused_until_input_or_key_changes() {
-        let mut cache = Cache::default();
-        let mut made = 0;
-        let mut get = |cache: &mut Cache, key| {
-            cache.get("t", key, || {
-                made += 1;
-                vec![made]
-            })
-        };
-        assert_eq!(*get(&mut cache, 1), vec![1]);
-        assert_eq!(*get(&mut cache, 1), vec![1]);
-        assert_eq!(*get(&mut cache, 2), vec![2]);
-        CHANGES.fetch_add(1, Ordering::Relaxed);
-        assert_eq!(*get(&mut cache, 2), vec![3]);
+        // Other tests count their changes too: again until none was in between.
+        loop {
+            let before = CHANGES.load(Ordering::Relaxed);
+            let mut cache = Cache::default();
+            let mut made = 0;
+            let mut get = |key| {
+                *cache.get("t", key, || {
+                    made += 1;
+                    made
+                })
+            };
+            let seen = [get(1), get(1), get(2)];
+            CHANGES.fetch_add(1, Ordering::Relaxed);
+            let after = get(2);
+            if CHANGES.load(Ordering::Relaxed) == before + 1 {
+                assert_eq!((seen, after), ([1, 1, 2], 3));
+                break;
+            }
+        }
     }
 
     #[test]

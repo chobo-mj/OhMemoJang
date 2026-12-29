@@ -25,6 +25,8 @@ pub(super) enum Edit {
     Trash(Vec<usize>),
     Order(OrderScope, Vec<usize>, Vec<usize>),
     ProjectColor(Box<super::colors::Recolor>),
+    /// New memos filed, with the colors (before, after) they took from it.
+    Filed(Box<Edit>, Vec<(usize, Color32, Color32)>),
     /// Hide marks that changed, and the folder structure they were computed
     /// for (folder count, `visibility::structure_key`).
     #[cfg(feature = "catalog-revamp")]
@@ -457,6 +459,7 @@ impl App {
                 // Its toast takes it back too (M5.6).
                 self.revamp_offer(super::undo::ToastAction::Undo);
             }
+            let edit = self.with_new_colors(edit);
             self.catalog.undo.push(edit);
             if self.catalog.undo.len() > 30 {
                 self.catalog.undo.remove(0);
@@ -594,6 +597,14 @@ impl App {
                 self.catalog.manual_order.insert(*scope, to.clone());
                 self.catalog.order_revision = self.catalog.order_revision.wrapping_add(1);
                 (0, "메모 순서 변경")
+            }
+            Edit::Filed(edit, colors) => {
+                let done = self.catalog_apply_edit(edit, forward);
+                for &(id, old, new) in colors.iter().filter(|_| done) {
+                    let (from, to) = endpoints(forward, old, new);
+                    self.give_color(id, from, to);
+                }
+                return done;
             }
             Edit::ProjectColor(change) => return self.apply_project_color(change, forward),
             #[cfg(feature = "catalog-revamp")]

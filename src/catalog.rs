@@ -2069,7 +2069,9 @@ impl App {
             || self.catalog.revamp.mine_editor.is_some()
             || self.catalog.revamp.mine_delete.is_some()
             || self.catalog.revamp.sort_dialog.is_some()
+            // In the other tabs its window is not there.
             || self.catalog.revamp.rules.open()
+                && matches!(self.catalog.tab, FOLDER_TAB | PROJECT_TAB)
             || self.catalog.revamp.picker.is_some();
         #[cfg(not(feature = "catalog-revamp"))]
         false

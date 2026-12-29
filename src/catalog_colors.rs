@@ -87,10 +87,7 @@ impl App {
         if let Some(now) = change.now.map(style::rgb) {
             for &(id, was) in &change.memos {
                 let (from, to) = if forward { (was, now) } else { (now, was) };
-                let same = |n: &Note| !n.purged && n.color == from;
-                if self.data.notes.get(id).is_some_and(same) {
-                    self.data.notes[id].color = to;
-                }
+                self.give_color(id, from, to);
             }
         }
         let name = &self.data.projects[p];
@@ -103,6 +100,43 @@ impl App {
         };
         self.catalog_changed();
         true
+    }
+
+    /// The color of a memo that follows its project; one it got since stays.
+    pub(super) fn give_color(&mut self, id: usize, from: Color32, to: Color32) {
+        let same = |n: &Note| !n.purged && n.color == from;
+        if !self.data.notes.get(id).is_some_and(same) {
+            return;
+        }
+        self.data.notes[id].color = to;
+        let new = self.catalog.new_colors.get_mut(&id);
+        if let Some(new) = new.filter(|new| new.given == from) {
+            new.given = to;
+        }
+    }
+
+    /// `edit` with the colors new memos took from the project it just filed
+    /// them in, to be taken back with it.
+    pub(super) fn with_new_colors(&mut self, edit: Edit) -> Edit {
+        let filed: Vec<usize> = match &edit {
+            Edit::Project(changes) => changes.iter().map(|c| c.0).collect(),
+            #[cfg(feature = "catalog-revamp")]
+            Edit::Classify(changes) => changes.iter().map(|c| c.id).collect(),
+            _ => return edit,
+        };
+        let mut colors = Vec::new();
+        for id in filed {
+            let was = self.data.notes[id].color;
+            self.take_project_color(id);
+            let now = self.data.notes[id].color;
+            if was != now {
+                colors.push((id, was, now));
+            }
+        }
+        if colors.is_empty() {
+            return edit;
+        }
+        Edit::Filed(Box::new(edit), colors)
     }
 
     /// Remembers the color a memo was just made with.
@@ -402,6 +436,26 @@ mod tests {
     }
 
     #[test]
+    fn hints_are_seen_on_a_memo_of_any_color_and_differ_from_its_text() {
+        let mut a = app();
+        for dark in [false, true] {
+            a.dark = dark;
+            let ctx = egui::Context::default();
+            let _ = ctx.run(Default::default(), |ctx| {
+                a.theme(ctx);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    for c in PALETTE.map(|c| style::rgb(style::paper(c))) {
+                        crate::studio::paper_ink(ui, c);
+                        let hint = ui.visuals().weak_text_color();
+                        assert!(style::contrast(hint, c) >= 1.8, "{c:?} {dark}");
+                        assert!(style::contrast(hint, crate::INK) >= 1.8, "{c:?} {dark}");
+                    }
+                });
+            });
+        }
+    }
+
+    #[test]
     fn merged_projects_keep_the_color_of_the_one_that_stays() {
         let mut a = app();
         a.color_project(0, Some(RED));
@@ -484,6 +538,39 @@ mod tests {
                 colors(events);
             }
             assert_eq!(picked, Some(expected), "{name}");
+        }
+    }
+
+    /// Empty memos and full ones on the deepest colors, where hints and
+    /// tools are the hardest to see.
+    #[test]
+    #[ignore]
+    fn memo_color_pictures() {
+        for dark in [false, true] {
+            let mut a = app();
+            a.start_fresh();
+            a.dark = dark;
+            for (k, c) in [0, 11, 12, 23, 18].into_iter().enumerate() {
+                let i = a.new_sticker();
+                a.data.notes[i].color = style::rgb(style::paper(PALETTE[c]));
+                if k % 2 == 0 {
+                    a.data.notes[i].title = format!("제목 {k}");
+                    a.data.notes[i].body = "[x] 끝난 일\n본문 https://example.com\n".into();
+                }
+                let mut cam = Camera::new(egui::vec2(560., 420.));
+                for _ in 0..4 {
+                    cam.frame(vec![], |ctx| {
+                        a.theme(ctx);
+                        egui::CentralPanel::default().show(ctx, |ui| a.inline_note(ui, i));
+                        a.detached_note(ctx);
+                    });
+                }
+                let name = format!("memo_color_{k}{}", if dark { "_dark" } else { "" });
+                cam.save("", &name);
+                let windows = cam.windows();
+                let sticker = windows.iter().find(|w| !w.is_empty()).unwrap();
+                cam.save(sticker, &name.replace("color", "sticker"));
+            }
         }
     }
 
