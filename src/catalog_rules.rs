@@ -2311,7 +2311,8 @@ mod tests {
             let out = run(&mut app, &ctx, vec![]);
             let tool = button(&out, "자동분류 — 미분류 메모가 갈 프로").expect("in the toolbar");
             let select = button(&out, "여러 개 선택").unwrap();
-            assert!((tool.x - select.x - 32.).abs() < 1., "right beside it");
+            let away = tool - select;
+            assert!(away.y == 0. && (32. ..80.).contains(&away.x), "beside it");
             click(&mut app, &ctx, tool);
             let preview = app.catalog.revamp.rules.preview.as_ref().unwrap();
             assert_eq!(ids(preview), [m[0], m[2]]);

@@ -2287,9 +2287,11 @@ mod tests {
                 _ => None,
             })
             .collect();
+        // 자동분류 has its name beside it: it is looked for by that.
+        let named = |n: &Node| n.label.starts_with("자동분류 — ");
         for node in buttons
             .values()
-            .filter(|n| !TABS.contains(&n.label.as_str()) && keep(n))
+            .filter(|n| !TABS.contains(&n.label.as_str()) && !named(n) && keep(n))
         {
             let inner = node.rect.shrink(1.);
             // A frame much larger than the button and mostly opaque (a
@@ -2323,6 +2325,40 @@ mod tests {
     fn settle(app: &mut App, ctx: &egui::Context, width: f32) -> egui::FullOutput {
         run(app, ctx, width, Vec::new());
         run(app, ctx, width, Vec::new())
+    }
+
+    /// It takes no other tool's place for its name.
+    #[test]
+    fn sorting_tells_its_name_where_there_is_room() {
+        for tab in [PROJECT_TAB, FOLDER_TAB] {
+            let mut before = 0;
+            for width in (300..=1100).step_by(20) {
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                let mut app = App::sample(chrono::Local::now().date_naive());
+                app.catalog.tab = tab;
+                let out = settle(&mut app, &ctx, width as f32);
+                let all = nodes(&out, Role::Button);
+                let tools = [
+                    "새 ",
+                    "정렬",
+                    "필터",
+                    "보기 모드",
+                    "여러 개 선택",
+                    "자동분류 — ",
+                ];
+                let there = |t: &&str| all.values().any(|n| n.label.starts_with(*t));
+                let shown = tools.iter().filter(|t| there(t)).count();
+                assert!(shown >= before, "{shown} tools at {width}, {before} before");
+                before = shown;
+                // The row of the unfiled memos has a wand of its own.
+                let named = all
+                    .values()
+                    .any(|n| n.label.starts_with("자동분류 — ") && n.rect.width() > 40.);
+                assert!(!named || shown == tools.len(), "at {width}");
+                assert!(named || width < 700, "at {width}");
+            }
+        }
     }
 
     #[test]
