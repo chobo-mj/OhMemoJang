@@ -1914,12 +1914,19 @@ fn content_impl(
             .filter(|t| t.len() < 1024 * 1024)
             .filter(|_| !paste_tables_as_text());
         let html = paste.as_ref().and_then(|_| clipboard_html_source());
+        // A sheet larger than a memo's table is pasted as its text, whole.
+        let sheet = paste.clone().unwrap_or_default();
+        let part = |t: &Table| crate::table_edit::cut_off(t, &sheet);
         // Text around a table (a web page, a document) keeps its order:
         // text, then the table, then text.
-        if let Some(pieces) = html
+        let pieces = html
             .as_deref()
-            .and_then(crate::table_edit::pieces_from_html)
-        {
+            .and_then(crate::table_edit::pieces_from_html);
+        let whole = !pieces
+            .iter()
+            .flatten()
+            .any(|p| matches!(p, crate::table_edit::Piece::Table(t) if part(t)));
+        if let Some(pieces) = pieces.filter(|_| whole) {
             pending_cursor = Some(insert_pieces(
                 doc,
                 old_range.clone(),
@@ -1942,7 +1949,11 @@ fn content_impl(
                 .filter(|t| t.cells.len() > 1 || t.cells[0].len() > 1);
             let table =
                 html_table.or_else(|| paste.contains('\t').then(|| Table::from_tsv(&paste)));
-            if let Some(table) = table {
+            let large = !whole || table.as_ref().is_some_and(part);
+            if large {
+                doc.status = "표가 커서 글로 붙였어요".into();
+            }
+            if let Some(table) = table.filter(|_| !large) {
                 // Lands right where the pasted text itself would have, not
                 // appended after everything else, and moves/deletes with the
                 // surrounding text from then on, the same as a pasted image.
@@ -2898,10 +2909,21 @@ fn text_format(f: &Format, font: &FontId, bold_font: &FontId, color: Color32) ->
     format
 }
 /// A web address in the text.
-fn link_format(format: &mut TextFormat) {
-    let link = Color32::from_rgb(61, 105, 166);
+/// `ink` is the color of the text around it.
+fn link_format(format: &mut TextFormat, ink: Color32) {
+    let link = link_color(ink);
     format.color = link;
     format.underline = Stroke::new(1.0_f32, link);
+}
+/// Blue that can be read wherever `ink` can: on dark paper, and on the deep
+/// ones a project's color can give.
+fn link_color(ink: Color32) -> Color32 {
+    let light = u32::from(ink.r()) + u32::from(ink.g()) + u32::from(ink.b()) > 3 * 128;
+    if light {
+        Color32::from_rgb(138, 180, 248)
+    } else {
+        Color32::from_rgb(27, 72, 140)
+    }
 }
 /// The space in the text that keeps the place of a picture or a table.
 fn block_format(format: &mut TextFormat, size: Vec2, ratio: f32) {
@@ -2948,7 +2970,7 @@ fn layout(
             let rest = &text[end..];
             token_is_link = rest.starts_with("https://") || rest.starts_with("http://");
         } else if token_is_link {
-            link_format(&mut format);
+            link_format(&mut format, color);
         }
         job.sections.push(egui::text::LayoutSection {
             leading_space: 0.,
@@ -2998,7 +3020,7 @@ fn layout_reference(
             && (text[token_start..].starts_with("https://")
                 || text[token_start..].starts_with("http://"))
         {
-            style.color = Color32::from_rgb(61, 105, 166);
+            style.color = link_color(color);
             style.underline = Stroke::new(1.0_f32, style.color);
         }
         job.append(&ch.to_string(), 0., style);
@@ -5070,6 +5092,9 @@ fn insert_pieces(
     for piece in pieces {
         match piece {
             Piece::Text(t) => {
+                // Symbol fonts have letters of their own where pictures and
+                // tables have their places.
+                let t = strip_pictures(&t);
                 replace_chars(&mut doc.tabs[active].body, at..at, &t);
                 at += t.chars().count();
                 after_table = false;
@@ -5104,6 +5129,18 @@ fn insert_pieces(
 /// What a paste puts into a table: the clipboard's `<table>` markup when
 /// there is one, else (true: it has no looks) the text split with Excel's
 /// quoting.
+/// What to say once `src`, made of `text`, was pasted into a table: that has
+/// its limits.
+fn pasted_note(src: &Table, text: &str, area: crate::table_edit::Rng) -> String {
+    use crate::table_edit as te;
+    let fits = area.2 + 1 == area.0 + te::rows(src) && area.3 + 1 == area.1 + te::cols(src);
+    if fits && !te::cut_off(src, text) {
+        "표에 붙여넣었어요".into()
+    } else {
+        let (rows, cols) = (te::MAX_ROWS, te::MAX_COLS);
+        format!("표는 {rows}줄 {cols}칸까지예요 · 넘는 칸은 붙이지 않았어요")
+    }
+}
 fn clipboard_table(event_text: Option<&str>) -> Option<(Table, bool)> {
     if let Some(table) = clipboard_html_table() {
         return Some((table, false));
@@ -5667,7 +5704,7 @@ fn table_widget(
                             );
                             s.anchor = (area.0, area.1);
                             s.head = te::owner_of(t, area.2, area.3);
-                            *cx.status = "표에 붙여넣었어요".into();
+                            *cx.status = pasted_note(&src, &text, area);
                         } else if text.starts_with('"') {
                             // A single Excel cell arrives quoted.
                             let g = te::parse_tsv(&text);
@@ -5830,6 +5867,8 @@ fn table_widget(
                 if let Some((src, text_only)) = clipboard_table(text.as_deref()) {
                     let one = src.cells.len() == 1 && src.cells[0].len() == 1;
                     let area = te::paste_table(t, r0, c0, &src, text_only);
+                    let text = text.as_deref().unwrap_or_default();
+                    *cx.status = pasted_note(&src, text, area);
                     if let Some(s) = sel.as_mut() {
                         s.anchor = (area.0, area.1);
                         s.head = te::owner_of(t, area.2, area.3);
@@ -7788,6 +7827,61 @@ mod inline_table_tests {
         assert!(before.ends_with("앞 문단\n"));
         doc.undo().unwrap();
         assert_eq!(doc.tabs[0].body, "메모 ");
+    }
+    /// A memo's table has a hundred rows at most.
+    #[test]
+    fn a_sheet_larger_than_a_table_is_pasted_whole_as_text() {
+        let sheet = |rows: usize| -> String {
+            let row = |r: usize| format!("{r}\t값 {r}");
+            (0..rows).map(row).collect::<Vec<_>>().join("\n")
+        };
+        for (rows, tables) in [(100, 1), (150, 0)] {
+            let (ctx, mut doc, mut body) = focused_memo("");
+            let paste = vec![egui::Event::Paste(sheet(rows))];
+            ui_frame(&ctx, &mut doc, &mut body, paste, 0.4);
+            assert_eq!(tables_in(&doc), tables, "{rows} rows");
+            if tables == 0 {
+                assert_eq!(doc.tabs[0].body, sheet(rows));
+                assert_eq!(doc.status, "표가 커서 글로 붙였어요");
+            }
+        }
+        // With its markup, as Excel gives it.
+        let (ctx, mut doc, mut body) = focused_memo("");
+        let row = |r: usize| format!("<tr><td>{r}</td><td>값 {r}</td></tr>");
+        let html = (0..150).map(row).collect::<String>();
+        CLIPBOARD_HTML.with(|h| *h.borrow_mut() = Some(format!("<table>{html}</table>")));
+        let paste = vec![egui::Event::Paste(sheet(150))];
+        ui_frame(&ctx, &mut doc, &mut body, paste, 0.4);
+        CLIPBOARD_HTML.with(|h| *h.borrow_mut() = None);
+        assert_eq!((tables_in(&doc), &doc.tabs[0].body), (0, &sheet(150)));
+        // Into a table goes what fits, and it is told.
+        let (mut t, src) = (Table::new(3, 2), Table::from_tsv(&sheet(150)));
+        let area = crate::table_edit::paste_table(&mut t, 1, 0, &src, true);
+        assert!(pasted_note(&src, &sheet(150), area).contains("100줄"));
+        let src = Table::from_tsv(&sheet(5));
+        let area = crate::table_edit::paste_table(&mut Table::new(3, 2), 1, 0, &src, true);
+        assert_eq!(pasted_note(&src, &sheet(5), area), "표에 붙여넣었어요");
+    }
+    #[test]
+    fn a_link_can_be_read_wherever_the_text_can() {
+        let light = |c: Color32| {
+            let part = |v: u8| (v as f32 / 255.).powf(2.2);
+            0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b())
+        };
+        let contrast = |a: Color32, b: Color32| {
+            let (a, b) = (light(a), light(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        let ink = Color32::from_rgb(44, 43, 40);
+        // The memos' own colors, and the deepest a project can give.
+        let deep = [[236, 106, 106], [116, 144, 226], [147, 166, 146]];
+        let deep = deep.map(|[r, g, b]| Color32::from_rgb(r, g, b));
+        for paper in crate::PALETTE.into_iter().chain(deep) {
+            let at = contrast(link_color(ink), paper);
+            assert!(at > 2.6, "{at} on {paper:?}");
+        }
+        let (light_ink, dark_paper) = (Color32::from_gray(230), Color32::from_gray(32));
+        assert!(contrast(link_color(light_ink), dark_paper) > 6.);
     }
     #[test]
     fn a_paste_after_a_lost_ime_commit_still_makes_a_table() {

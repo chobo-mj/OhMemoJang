@@ -64,7 +64,7 @@ impl Look {
         };
         let mut out = text_format(&format, &self.font, &self.bold_font, self.color);
         if style & LINK != 0 {
-            link_format(&mut out);
+            link_format(&mut out, self.color);
         }
         let block = char::from_u32((style >> 32) as u32).filter(|&c| c != '\0');
         if let Some(c) = block {

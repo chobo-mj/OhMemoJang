@@ -1083,6 +1083,15 @@ pub fn parse_tsv(text: &str) -> Vec<Vec<String>> {
     rows
 }
 
+/// Whether `table` is only a part of the sheet it was made of, whose text is
+/// `text`: a memo's table has its limits.
+pub fn cut_off(table: &Table, text: &str) -> bool {
+    let full = table.cells.len() >= MAX_ROWS || table.cells[0].len() >= MAX_COLS;
+    full && {
+        let rows = parse_tsv(text.trim_end_matches(['\r', '\n']));
+        rows.len() > MAX_ROWS || rows.iter().any(|r| r.len() > MAX_COLS)
+    }
+}
 pub fn table_from_grid(grid: Vec<Vec<String>>) -> Table {
     let grid: Vec<Vec<String>> = grid.into_iter().take(MAX_ROWS).collect();
     let n_cols = grid

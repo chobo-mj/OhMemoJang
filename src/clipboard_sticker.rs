@@ -2,7 +2,7 @@
 //! table, a picture a picture, everything else is text.
 use crate::clipboard_history::Copied;
 use crate::composer::{Document, Picture, Table};
-use crate::table_edit::{Piece, MAX_COLS, MAX_ROWS};
+use crate::table_edit::{cut_off, Piece};
 use crate::*;
 
 /// Content is given at most this much room (points).
@@ -10,21 +10,15 @@ const ROOM: Vec2 = Vec2::new(600., 520.);
 /// What a sticker has around its content: the title, the tools, margins.
 const AROUND: Vec2 = Vec2::new(36., 120.);
 
-/// The text and tables of a copy, as pasting it into a memo gives them.
-fn pieces(copy: &Copied) -> Vec<Piece> {
+/// The text and tables of a copy, as pasting it into a memo gives them, and
+/// whether a table was too large to be one.
+fn pieces(copy: &Copied) -> (Vec<Piece>, bool) {
     let text = copy.text.clone().unwrap_or_default().replace("\r\n", "\n");
-    // One that is full may have had more: rather its text than a part of it.
-    let full = |p: &Piece| match p {
-        Piece::Table(t) => t.cells.len() >= MAX_ROWS || t.cells[0].len() >= MAX_COLS,
-        Piece::Text(_) => false,
-    };
-    let more = || {
-        let rows = table_edit::parse_tsv(text.trim_end_matches('\n'));
-        rows.len() > MAX_ROWS || rows.iter().any(|r| r.len() > MAX_COLS)
-    };
+    // Rather all of its text than a part of the table.
+    let part = |p: &Piece| matches!(p, Piece::Table(t) if cut_off(t, &text));
     match with_tables(copy, &text) {
-        Some(pieces) if !(pieces.iter().any(full) && more()) => pieces,
-        _ => vec![Piece::Text(text)],
+        Some(pieces) if !pieces.iter().any(part) => (pieces, false),
+        found => (vec![Piece::Text(text)], found.is_some()),
     }
 }
 
@@ -44,8 +38,9 @@ fn with_tables(copy: &Copied, text: &str) -> Option<Vec<Piece>> {
     None
 }
 
-/// Puts a copy into an empty document. Returns the room it would like.
-fn fill(doc: &mut Document, copy: Copied, scale: f32) -> Vec2 {
+/// Puts a copy into an empty document. Returns the room it would like, and
+/// whether a table became text.
+fn fill(doc: &mut Document, copy: Copied, scale: f32) -> (Vec2, bool) {
     let (part, fit) = (doc.image_scale, doc.image_fit);
     let tab = &mut doc.tabs[0];
     if let Some((size, pixels)) = copy.picture {
@@ -54,11 +49,12 @@ fn fill(doc: &mut Document, copy: Copied, scale: f32) -> Vec2 {
         tab.insert_picture(0..0, picture);
         tab.body.push('\n');
         let k = (ROOM / natural.max(Vec2::splat(1.))).min_elem().min(1.);
-        return natural * k;
+        return (natural * k, false);
     }
     let mut room = Vec2::ZERO;
     let mut after_table = false;
-    for piece in pieces(&copy) {
+    let (pieces, large) = pieces(&copy);
+    for piece in pieces {
         match piece {
             Piece::Text(text) => {
                 // The letters that stand for pictures and tables come only
@@ -82,7 +78,7 @@ fn fill(doc: &mut Document, copy: Copied, scale: f32) -> Vec2 {
     if after_table {
         tab.body.push('\n');
     }
-    room.min(ROOM)
+    (room.min(ROOM), large)
 }
 
 /// The size of a sticker with that room for its content, whole on a monitor
@@ -109,7 +105,7 @@ impl App {
         let n = &mut self.data.notes[i];
         let screen = studio::edge::screens().into_iter().next();
         let scale = screen.as_ref().map_or(1., |s| s.scale);
-        let room = fill(&mut n.document, copy, scale);
+        let (room, large) = fill(&mut n.document, copy, scale);
         n.body = n.document.tabs[0].body.clone();
         n.has_image = n.document.has_images();
         n.title = title;
@@ -118,6 +114,9 @@ impl App {
         if let Some(w) = self.studio.windows.get_mut(&i) {
             let work = screen.map_or(Vec2::INFINITY, |s| s.work.size() / s.scale);
             w.sticker_size = w.sticker_size.max(around(room, work));
+        }
+        if large {
+            self.toast = "표가 커서 글로 넣었어요".into();
         }
         i
     }
