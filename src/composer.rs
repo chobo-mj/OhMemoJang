@@ -2414,8 +2414,13 @@ fn content_impl(
                 .push_body(doc.active, before.clone(), spans_before, now);
         }
         let tab = &mut doc.tabs[doc.active];
-        // Backspace takes out what is before the caret, back to where it is now.
-        place.start = place.start.min(doc.selection.start);
+        // Backspace takes out what is before the caret, back to where it is
+        // now. Not further than there are letters less: the caret may have
+        // moved on in the same frame.
+        let gone = before.chars().count();
+        let gone = gone.saturating_sub(tab.body.chars().count());
+        let back = place.start.saturating_sub(gone);
+        place.start = place.start.min(doc.selection.start.max(back));
         transform_spans(&before, &tab.body, &mut tab.spans, &doc.format, place);
     }
     if let Some(range) = new_strike {
@@ -8771,6 +8776,32 @@ mod inline_table_tests {
             let shown: Vec<bool> = shown.iter().map(is_bold).collect();
             let want: Vec<bool> = (0..shown.len()).map(|k| now.contains(&k)).collect();
             assert_eq!(shown, want, "{what}");
+        }
+    }
+    /// In a slow frame the caret is somewhere else by its end: all between
+    /// there and what was written lost its formats.
+    #[test]
+    fn text_the_caret_only_moves_over_keeps_its_formats() {
+        for (events, after) in [
+            (vec![egui::Event::Text("a".into())], "제목\n굵게 글a"),
+            (vec![key(Key::Backspace, Modifiers::NONE)], "제목\n굵게 "),
+        ] {
+            for to in [Key::Home, Key::ArrowUp] {
+                let (ctx, mut doc, mut body) = focused_memo("제목\n굵게 글");
+                let format = Format {
+                    bold: true,
+                    ..Default::default()
+                };
+                let spans = [0..2, 3..5].map(|range| Span {
+                    range,
+                    format: format.clone(),
+                });
+                doc.tabs[0].spans = spans.clone().into();
+                let events = [events.clone(), vec![key(to, Modifiers::NONE)]].concat();
+                ui_frame(&ctx, &mut doc, &mut body, events, 0.4);
+                assert_eq!(body, after);
+                assert_eq!(doc.tabs[0].spans, spans, "{after} {to:?}");
+            }
         }
     }
     /// The field's own history would hold the whole text for every place the
