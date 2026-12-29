@@ -618,3 +618,72 @@ fn a_memo_looks_and_behaves_as_with_the_layout_of_egui() {
         }
     }
 }
+
+/// `cargo test --offline a_long_memo_at_two_widths -- --ignored`: to look at.
+#[test]
+#[ignore]
+fn a_long_memo_at_two_widths() {
+    let mut doc = Document::default();
+    let line = "회의에서 나온 이야기를 정리하면 다음 주까지 plan B도 준비한다. ";
+    let link = "https://example.com/plan 참고, ☐ 초안 만들기 ☑ 자료 모으기\n";
+    doc.tabs[0].body = [&line.repeat(3), "\n", link, "\n"].concat().repeat(60);
+    let chars = doc.tabs[0].body.chars().count();
+    for (n, at) in (0..chars - 20).step_by(31).enumerate() {
+        let format = Format {
+            bold: n % 3 == 0,
+            italic: n % 4 == 1,
+            underline: n % 3 == 1,
+            strike: n % 5 == 2,
+            highlight: (n % 5) as u8,
+            color: (n % 7) as u8,
+        };
+        doc.tabs[0].spans.push(Span {
+            range: at..at + 9,
+            format,
+        });
+    }
+    let picture = Picture::from_rgba(0, "p".into(), vec![170; 90 * 50 * 4], [90, 50], 1., false);
+    doc.tabs[0].insert_picture(60..60, picture);
+    let mut body = doc.tabs[0].body.clone();
+    for width in [420., 260.] {
+        let mut cam = crate::picture::Camera::new(Vec2::new(width, 460.));
+        if let Block::Picture(p) = &mut doc.tabs[0].blocks[0] {
+            // It was given to the window before.
+            p.texture = None;
+        }
+        for selected in [None, None, Some(30..240), None] {
+            doc.requested_selection = selected.or(doc.requested_selection.take());
+            cam.frame(vec![], |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    content(ui, &mut body, &mut doc, "picture");
+                });
+            });
+        }
+        cam.save("", &format!("flow_{width}"));
+    }
+}
+
+/// Bytes a letter takes while its memo is shown: with this layout, and with
+/// that of egui (a section for each, and a mesh for all of them).
+#[test]
+fn a_layout_takes_less_room_than_that_of_egui() {
+    let fonts = fonts(1.5);
+    let look = look(&fonts);
+    let text = resize_bench::SENTENCE.repeat(1000);
+    let letters = text.chars().count();
+    let mut flow = Flow::default();
+    for width in [300., 900., 200., 900., 200., 400.] {
+        flow.galley(&fonts, &text, &look, width);
+    }
+    let ours = flow.bytes() / letters;
+    let egui = reference(&fonts, &text, &look, 400.);
+    let rows = egui.rows.iter().map(|r| {
+        r.glyphs.capacity() * size_of::<Glyph>()
+            + r.visuals.mesh.vertices.capacity() * size_of::<egui::epaint::Vertex>()
+            + r.visuals.mesh.indices.capacity() * size_of::<u32>()
+    });
+    let sections = egui.job.sections.capacity() * size_of::<egui::text::LayoutSection>();
+    let theirs = (rows.sum::<usize>() + sections) / letters;
+    println!("{ours} instead of {theirs} bytes a letter");
+    assert!(ours * 2 < theirs, "{ours} {theirs}");
+}

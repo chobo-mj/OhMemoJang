@@ -261,6 +261,17 @@ impl Flow {
         self.galley.clone()
     }
 
+    /// The room it takes, about.
+    #[cfg(test)]
+    pub fn bytes(&self) -> usize {
+        let rows = self.galley.rows.iter().map(|r| r.glyphs.capacity());
+        rows.sum::<usize>() * size_of::<Glyph>()
+            + self.galley.rows.capacity() * size_of::<Row>()
+            + self.lines.capacity() * size_of::<Line>()
+            + self.letters.left.capacity() * (4 + 4 + 1)
+            + self.style_at.capacity() * 4
+    }
+
     /// The number of a style, a new one if there is none yet.
     fn style(&mut self, style: u64, look: &Look) -> u32 {
         if let Some(k) = self.styles.iter().position(|&s| s == style) {
