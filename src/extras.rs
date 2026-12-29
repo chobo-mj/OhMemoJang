@@ -447,6 +447,14 @@ impl App {
             });
         });
     }
+    /// The window `owner` is closed, and what is asked in it with it: a
+    /// question nobody sees would keep others from being used.
+    pub fn drop_questions(&mut self, owner: egui::ViewportId) {
+        self.extra.picker.take_if(|p| p.owner == owner);
+        if self.extra.scope_owner == owner {
+            self.extra.completion_scope = None;
+        }
+    }
     pub fn picker_window(&mut self, ctx: &egui::Context) {
         let Some(mut p) = self.extra.picker.take() else {
             return;

@@ -453,6 +453,34 @@ fn a_vacation_comes_to_rest() {
     p.assert_rests("it was let go");
 }
 
+/// What is asked in a window goes with it: waiting on without being seen, it
+/// kept the tabs at the edges shut and the keys of the list of all memos off.
+#[test]
+fn a_question_goes_with_the_window_it_was_asked_in() {
+    let calendar = ViewportId::from_hash_of("calendar");
+    for owner in [main_viewport(), calendar] {
+        let mut p = program();
+        p.app.show_calendar();
+        p.settle(0.5);
+        let day = p.app.day;
+        p.app.data.notes[0].duration = 3;
+        p.app.data.notes[0].date = Some(day);
+        p.app.extra.scope_owner = owner;
+        p.app.extra.completion_scope = Some((0, day, true));
+        p.settle(0.5);
+        assert!(p.windows().iter().any(|w| w.1 == "기간 일정 완료"));
+        if owner == calendar {
+            p.press(calendar, "닫기");
+        } else {
+            // Down to the tray.
+            p.app.main_open = false;
+        }
+        p.settle(0.5);
+        assert!(!p.windows().iter().any(|w| w.0 == owner));
+        assert_eq!(p.app.extra.completion_scope, None, "{owner:?}");
+    }
+}
+
 /// The settings are a page of the main window, which can also be closed with
 /// them open: a schedule in the calendar's own window is moved all the same.
 #[test]

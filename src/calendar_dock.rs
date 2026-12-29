@@ -319,6 +319,9 @@ impl App {
         self.cal.focus_requested = true;
     }
     pub fn calendar_dock(&mut self, ctx: &egui::Context) {
+        if self.cal.state != DockState::Window {
+            self.drop_questions(egui::ViewportId::from_hash_of("calendar"));
+        }
         match self.cal.state {
             DockState::Window => self.calendar_window(ctx),
             DockState::Box => self.calendar_box(ctx),
