@@ -8,9 +8,11 @@ use eframe::egui::{
 use std::{hash::Hash, ops::Range, path::Path};
 
 mod cell_look;
+mod flow;
 mod links;
 mod table_bar;
 use cell_look::{Look, Looks};
+pub(crate) use flow::release as release_layouts;
 
 /// Fonts offered throughout the app (the toolbar's font picker, the
 /// settings page's font pills), each mapped from a file under
@@ -456,6 +458,32 @@ pub const PICTURE_BASE: u32 = 0xE000;
 pub fn placeholder(id: u32) -> char {
     char::from_u32(PICTURE_BASE + id.min(0x18FF)).unwrap_or('\u{E000}')
 }
+/// The places of pictures and tables in a text: the number of the character,
+/// its first byte, and the character.
+fn placeholders(text: &str) -> Vec<(usize, usize, char)> {
+    // Hardly any other letter begins with one of these bytes.
+    let marked = |bytes: &[u8]| (bytes.iter()).fold(false, |any, b| any | matches!(b, 0xEE | 0xEF));
+    let mut out = vec![];
+    let (mut chars, mut counted) = (0, 0);
+    for (n, part) in text.as_bytes().chunks(256).enumerate() {
+        if !marked(part) {
+            continue;
+        }
+        for (k, _) in (part.iter().enumerate()).filter(|(_, b)| marked(&[**b])) {
+            let at = n * 256 + k;
+            if let Some(c) = text[at..]
+                .chars()
+                .next()
+                .filter(|c| picture_id(*c).is_some())
+            {
+                chars += text[counted..at].chars().count();
+                counted = at;
+                out.push((chars, at, c));
+            }
+        }
+    }
+    out
+}
 fn picture_id(c: char) -> Option<u32> {
     let v = c as u32;
     (PICTURE_BASE..=PICTURE_BASE + 0x18FF)
@@ -552,29 +580,6 @@ impl Tab {
 fn map_removed_chars(map: &[usize], range: &Range<usize>) -> Range<usize> {
     let last = map.len() - 1;
     map[range.start.min(last)]..map[range.end.min(last)]
-}
-// One retained body layout per editor. Compare compact source inputs before
-// constructing or hashing the per-character LayoutJob.
-#[derive(Clone, PartialEq)]
-struct BodyLayoutKey {
-    text: String,
-    spans: Vec<Span>,
-    font: FontId,
-    bold_font: FontId,
-    color: Color32,
-    pictures: Vec<PictureSize>,
-    tables: Vec<TableSize>,
-    spacer: Option<egui::FontFamily>,
-    width: f32,
-    pixels_per_point: f32,
-}
-#[derive(Clone)]
-struct BodyLayoutCache {
-    key: BodyLayoutKey,
-    /// The picture of all letters the galley points into. egui starts a new
-    /// one when it is full or the fonts change; the old places are wrong then.
-    atlas: std::sync::Arc<egui::mutex::Mutex<egui::epaint::TextureAtlas>>,
-    galley: std::sync::Arc<egui::Galley>,
 }
 /// One reversible step. Body text and every table share one ordered list,
 /// so Ctrl+Z walks back through what was done, in the order it was done.
@@ -1986,9 +1991,6 @@ fn content_impl(
     });
     let font = font_id(ui, doc.font_size * doc.zoom, &doc.font_name, false);
     let bold_font = font_id(ui, doc.font_size * doc.zoom, &doc.font_name, true);
-    let spans = doc.tabs[doc.active].spans.clone();
-    let base = Format::default();
-    let color = ui.visuals().text_color();
     let pictures = picture_sizes(&doc.tabs[doc.active], doc.zoom);
     let tables = {
         let (tab_i, key_id) = (doc.active, id);
@@ -2007,54 +2009,28 @@ fn content_impl(
         })
         .max(1.)
         / 100.;
-    let cache_id = id.with("body_layout_cache");
-    let mut cached = ui.data(|d| d.get_temp::<std::sync::Arc<BodyLayoutCache>>(cache_id));
-    let mut layouter = |ui: &egui::Ui, text: &str, width: f32| {
-        if let Some(cache) = &cached {
-            let k = &cache.key;
-            if k.text == text
-                && k.spans == spans
-                && k.font == font
-                && k.bold_font == bold_font
-                && k.color == color
-                && k.pictures == pictures
-                && k.tables == tables
-                && k.spacer == spacer
-                && k.width == width
-                && k.pixels_per_point == ui.ctx().pixels_per_point()
-                && std::sync::Arc::ptr_eq(&cache.atlas, &ui.fonts(|f| f.texture_atlas()))
-            {
-                return cache.galley.clone();
-            }
-        }
-        let mut job = layout(text, &spans, &base, font.clone(), bold_font.clone(), color);
-        inline_pictures(&mut job, &pictures, width, space_ratio);
-        inline_tables(&mut job, &tables, width, space_ratio);
-        if let Some(family) = &spacer {
-            set_spacer_family(&mut job, family);
-        }
-        job.wrap.max_width = width;
-        let galley = ui.fonts(|f| f.layout_job(job));
-        let cache = std::sync::Arc::new(BodyLayoutCache {
-            key: BodyLayoutKey {
-                text: text.to_owned(),
-                spans: spans.clone(),
-                font: font.clone(),
-                bold_font: bold_font.clone(),
-                color,
-                pictures: pictures.clone(),
-                tables: tables.clone(),
-                spacer: spacer.clone(),
-                width,
-                pixels_per_point: ui.ctx().pixels_per_point(),
-            },
-            atlas: ui.fonts(|f| f.texture_atlas()),
-            galley: galley.clone(),
-        });
-        ui.data_mut(|d| d.insert_temp(cache_id, cache.clone()));
-        cached = Some(cache);
-        galley
+    let mut look = flow::Look {
+        spans: doc.tabs[doc.active].spans.clone(),
+        font: font.clone(),
+        bold_font: bold_font.clone(),
+        color: ui.visuals().text_color(),
+        pictures: pictures.clone(),
+        tables: tables.clone(),
+        spacer,
+        space_ratio,
     };
+    let flow = flow::of(ui.ctx(), id.with(("body_flow", doc.active)));
+    let (spans, typing) = (look.spans.clone(), doc.format.clone());
+    let mut layouter = |ui: &egui::Ui, text: &str, width: f32| {
+        // The formats go along with the text already in the frame in which
+        // something is typed, as they do below for the frames after it.
+        look.spans.clone_from(&spans);
+        if text != before {
+            transform_spans(&before, text, &mut look.spans, &typing);
+        }
+        ui.fonts(|f| flow.lock().galley(f, text, &look, width))
+    };
+    let mut painted = |y| flow.lock().painted(y);
     let bottom = ui.ctx().screen_rect().bottom().min(ui.clip_rect().bottom());
     let body_height = ui
         .available_height()
@@ -2065,6 +2041,7 @@ fn content_impl(
     let selection_popup = ui.data(|d| d.get_temp::<bool>(Id::new(HOST_MENU))) == Some(true);
     let body_width = ui.available_width().max(32.);
     let oversized_picture = pictures.iter().any(|p| !p.fit && p.width > body_width);
+    let mut table_gone = false;
     let mut output = egui::ScrollArea::new([oversized_picture, true])
         .id_salt(id.with(("text_scroll", doc.active)))
         .max_height(body_height)
@@ -2086,6 +2063,7 @@ fn content_impl(
                 .lock_focus(true)
                 .hint_text("여기에 메모하세요…")
                 .layouter(&mut layouter)
+                .painted_rows(&mut painted)
                 .show(ui);
             ui.visuals_mut().selection.bg_fill = soft;
             if requested_focus {
@@ -2125,14 +2103,15 @@ fn content_impl(
             }
             paint_found(ui, doc, &output, marks);
             paint_pictures(ui, doc, id, &output, &pictures);
-            if paint_tables(ui, doc, id, &output, &tables, &font, &bold_font) {
-                // The text and its formats went along already.
-                before.clone_from(&doc.tabs[doc.active].body);
-            }
+            table_gone = paint_tables(ui, doc, id, &output, &tables, &font, &bold_font);
             show_blocks(ui, doc, id);
             output
         })
         .inner;
+    if table_gone {
+        // The text and its formats went along already.
+        before.clone_from(&doc.tabs[doc.active].body);
+    }
     // TextEdit moves its caret on a secondary press. Keep the selected text
     // available to the context menu's Cut and Copy commands.
     if !previous_selection.is_empty()
@@ -2226,16 +2205,16 @@ fn content_impl(
         sticker_selection_popup(ui, doc, id, &mut output, &previous_selection);
     }
     output.state.store(ui.ctx(), text_id);
-    let marks: Vec<_> = doc.tabs[doc.active]
-        .body
-        .chars()
-        .enumerate()
-        .filter(|(_, c)| matches!(c, '☐' | '☑'))
-        .collect();
-    for (idx, ch) in marks {
+    let shown = output.text_clip_rect.intersect(ui.clip_rect());
+    let shown = shown.translate(-output.galley_pos.to_vec2()).y_range();
+    for (idx, ch) in flow::checks(&output.galley, shown) {
         let caret = output
             .galley
-            .pos_from_ccursor(CCursor::new(idx))
+            .pos_from_ccursor(CCursor {
+                index: idx,
+                // At its row's start it is not at the end of the one above.
+                prefer_next_row: true,
+            })
             .translate(output.galley_pos.to_vec2());
         let rect = egui::Rect::from_min_size(caret.min, Vec2::splat((font.size * 1.1).max(13.)));
         if output.text_clip_rect.contains_rect(rect)
@@ -2850,6 +2829,14 @@ fn font_id(ui: &egui::Ui, size: f32, name: &str, bold: bool) -> FontId {
 /// last, and `next[i]` skips the characters already decided.
 fn winning_spans(spans: &[Span], chars: usize) -> Vec<u32> {
     let mut winner = vec![u32::MAX; chars];
+    // Spans that hardly overlap are simply written over each other.
+    if spans.iter().map(|s| s.range.len()).sum::<usize>() <= 2 * chars {
+        for (k, span) in spans.iter().enumerate() {
+            let end = span.range.end.min(chars);
+            winner[span.range.start.min(end)..end].fill(k as u32);
+        }
+        return winner;
+    }
     // `next[i]`: an undecided character at or after `i` (`chars` if none).
     let mut next: Vec<u32> = (0..=chars as u32).collect();
     for (k, span) in spans.iter().enumerate().rev() {
@@ -2876,6 +2863,56 @@ fn winning_spans(spans: &[Span], chars: usize) -> Vec<u32> {
     }
     winner
 }
+/// How text of a format looks.
+fn text_format(f: &Format, font: &FontId, bold_font: &FontId, color: Color32) -> TextFormat {
+    let stroke = Stroke::new(1.0_f32, color);
+    let mut format = TextFormat {
+        font_id: if f.bold {
+            bold_font.clone()
+        } else {
+            font.clone()
+        },
+        color,
+        italics: f.italic,
+        extra_letter_spacing: if f.bold { 0.25 } else { 0. },
+        underline: if f.underline { stroke } else { Stroke::NONE },
+        strikethrough: if f.strike { stroke } else { Stroke::NONE },
+        ..Default::default()
+    };
+    if f.color > 0 {
+        if let Some(&(_, c)) = TEXT_COLORS.get(f.color as usize) {
+            format.color = c;
+            format.underline.color = c;
+            format.strikethrough.color = c;
+        }
+    }
+    if f.highlight > 0 {
+        if let Some(&(_, c)) = HIGHLIGHTS.get(f.highlight as usize) {
+            format.background = c;
+            // Readable on the highlighter, whatever the theme.
+            if f.color == 0 {
+                format.color = Color32::from_rgb(30, 30, 30);
+            }
+        }
+    }
+    format
+}
+/// A web address in the text.
+fn link_format(format: &mut TextFormat) {
+    let link = Color32::from_rgb(61, 105, 166);
+    format.color = link;
+    format.underline = Stroke::new(1.0_f32, link);
+}
+/// The space in the text that keeps the place of a picture or a table.
+fn block_format(format: &mut TextFormat, size: Vec2, ratio: f32) {
+    format.font_id = FontId::new(size.x / ratio, format.font_id.family.clone());
+    format.line_height = Some(size.y + 4.);
+    format.color = Color32::TRANSPARENT;
+    format.underline = Stroke::NONE;
+    format.strikethrough = Stroke::NONE;
+    format.italics = false;
+    format.valign = egui::Align::BOTTOM;
+}
 /// One section per character (so no kerning or letter spacing is applied
 /// between characters, and a picture or table placeholder is a section of
 /// its own), in the format of the last span covering it.
@@ -2892,8 +2929,6 @@ fn layout(
     } else {
         winning_spans(spans, text.chars().count())
     };
-    let stroke = Stroke::new(1.0_f32, color);
-    let link = Color32::from_rgb(61, 105, 166);
     let mut job = LayoutJob {
         text: text.to_owned(),
         ..Default::default()
@@ -2906,43 +2941,14 @@ fn layout(
             Some(&k) if k != u32::MAX => &spans[k as usize].format,
             _ => base,
         };
-        let mut format = TextFormat {
-            font_id: if f.bold {
-                bold_font.clone()
-            } else {
-                font.clone()
-            },
-            color,
-            italics: f.italic,
-            extra_letter_spacing: if f.bold { 0.25 } else { 0. },
-            underline: if f.underline { stroke } else { Stroke::NONE },
-            strikethrough: if f.strike { stroke } else { Stroke::NONE },
-            ..Default::default()
-        };
-        if f.color > 0 {
-            if let Some(&(_, c)) = TEXT_COLORS.get(f.color as usize) {
-                format.color = c;
-                format.underline.color = c;
-                format.strikethrough.color = c;
-            }
-        }
-        if f.highlight > 0 {
-            if let Some(&(_, c)) = HIGHLIGHTS.get(f.highlight as usize) {
-                format.background = c;
-                // Readable on the highlighter, whatever the theme.
-                if f.color == 0 {
-                    format.color = Color32::from_rgb(30, 30, 30);
-                }
-            }
-        }
+        let mut format = text_format(f, &font, &bold_font, color);
         let end = byte + ch.len_utf8();
         // Automatic link emphasis uses the URL's exact lexical extent.
         if ch.is_whitespace() {
             let rest = &text[end..];
             token_is_link = rest.starts_with("https://") || rest.starts_with("http://");
         } else if token_is_link {
-            format.color = link;
-            format.underline = Stroke::new(1.0_f32, link);
+            link_format(&mut format);
         }
         job.sections.push(egui::text::LayoutSection {
             leading_space: 0.,
@@ -3777,8 +3783,13 @@ fn paint_found(
         let r = output.galley.pos_from_ccursor(cursor);
         r.translate(output.galley_pos.to_vec2())
     };
+    let near = clip.expand(40.).translate(-output.galley_pos.to_vec2());
+    let near = flow::chars_between(&output.galley, near.y_range());
     for (k, range) in doc.found.ranges.iter().enumerate() {
         let here = k == doc.found.at;
+        if !near.contains(&range.start) && !(here && follow) {
+            continue;
+        }
         let first = place(range.start, true);
         if here && follow {
             ui.scroll_to_rect(first, Some(egui::Align::Center));
@@ -3866,7 +3877,9 @@ fn picture_sizes(tab: &Tab, zoom: f32) -> Vec<PictureSize> {
         .collect()
 }
 /// Replace each picture placeholder with an invisible full-width space whose
-/// advance and row height equal the picture, so text flows around it.
+/// advance and row height equal the picture, so text flows around it. What
+/// `flow` is compared with.
+#[cfg(test)]
 fn inline_pictures(job: &mut LayoutJob, pictures: &[PictureSize], wrap: f32, ratio: f32) {
     if pictures.is_empty() {
         return;
@@ -3879,14 +3892,7 @@ fn inline_pictures(job: &mut LayoutJob, pictures: &[PictureSize], wrap: f32, rat
         let Some(size) = pictures.iter().find(|p| p.key == c) else {
             continue;
         };
-        let s = size.at(wrap);
-        section.format.font_id = FontId::new(s.x / ratio, section.format.font_id.family.clone());
-        section.format.line_height = Some(s.y + 4.);
-        section.format.color = Color32::TRANSPARENT;
-        section.format.underline = Stroke::NONE;
-        section.format.strikethrough = Stroke::NONE;
-        section.format.italics = false;
-        section.format.valign = egui::Align::BOTTOM;
+        block_format(&mut section.format, size.at(wrap), ratio);
         changed = true;
     }
     if changed {
@@ -4060,6 +4066,7 @@ fn spacer_family(ui: &egui::Ui) -> Option<FontFamily> {
 /// Moves the invisible spaces `inline_pictures` and `inline_tables` made
 /// into the spacer font. They are told from a U+3000 the user typed by
 /// their style: transparent, with a row height of their own.
+#[cfg(test)]
 fn set_spacer_family(job: &mut LayoutJob, family: &FontFamily) {
     for section in &mut job.sections {
         if section.format.color == Color32::TRANSPARENT
@@ -4105,14 +4112,13 @@ fn paint_pictures(
     }
     let wrap = output.galley.job.wrap.max_width;
     let origin = output.galley_pos.to_vec2();
-    let body: Vec<char> = doc.tabs[doc.active].body.chars().collect();
     let painter = ui.painter().with_clip_rect(output.text_clip_rect);
     let mut clicked_any = false;
-    for (idx, c) in body.iter().enumerate() {
-        let Some(size) = pictures.iter().find(|p| p.key == *c) else {
+    for (idx, _, c) in placeholders(&doc.tabs[doc.active].body) {
+        let Some(size) = pictures.iter().find(|p| p.key == c) else {
             continue;
         };
-        let pid = picture_id(*c).unwrap_or(0);
+        let pid = picture_id(c).unwrap_or(0);
         let rect = picture_rect(&output.galley, idx, size.at(wrap)).translate(origin);
         let Some(Block::Picture(p)) = doc.tabs[doc.active]
             .blocks
@@ -4321,6 +4327,7 @@ fn table_sizes_with(tab: &Tab, zoom: f32, measured: &dyn Fn(u32) -> Option<f32>)
 /// picture size themselves differently (a table never shrinks below its
 /// natural width, it scrolls instead), not because the substitution itself
 /// differs.
+#[cfg(test)]
 fn inline_tables(job: &mut LayoutJob, tables: &[TableSize], wrap: f32, ratio: f32) {
     if tables.is_empty() {
         return;
@@ -4333,14 +4340,7 @@ fn inline_tables(job: &mut LayoutJob, tables: &[TableSize], wrap: f32, ratio: f3
         let Some(size) = tables.iter().find(|t| t.key == c) else {
             continue;
         };
-        let s = size.at(wrap);
-        section.format.font_id = FontId::new(s.x / ratio, section.format.font_id.family.clone());
-        section.format.line_height = Some(s.y + 4.);
-        section.format.color = Color32::TRANSPARENT;
-        section.format.underline = Stroke::NONE;
-        section.format.strikethrough = Stroke::NONE;
-        section.format.italics = false;
-        section.format.valign = egui::Align::BOTTOM;
+        block_format(&mut section.format, size.at(wrap), ratio);
         changed = true;
     }
     if changed {
@@ -4463,7 +4463,6 @@ fn paint_tables(
     let wrap = output.galley.job.wrap.max_width;
     let origin = output.galley_pos.to_vec2();
     let tab = doc.active;
-    let body: Vec<char> = doc.tabs[tab].body.chars().collect();
     let zoom = doc.zoom;
     let (ime, now) = (doc.ime, ui.input(|i| i.time));
     let mut selected = doc.selected_cell;
@@ -4472,11 +4471,11 @@ fn paint_tables(
     let mut status = String::new();
     let keep = std::mem::take(&mut doc.keep_cells);
     let mut delete_key = None;
-    for (idx, c) in body.iter().enumerate() {
-        let Some(size) = tables.iter().find(|t| t.key == *c) else {
+    for (idx, _, c) in placeholders(&doc.tabs[tab].body) {
+        let Some(size) = tables.iter().find(|t| t.key == c) else {
             continue;
         };
-        let tid = picture_id(*c).unwrap_or(0);
+        let tid = picture_id(c).unwrap_or(0);
         let Some(bi) = doc.tabs[tab]
             .blocks
             .iter()
@@ -4524,7 +4523,7 @@ fn paint_tables(
             ui.ctx().request_repaint();
         }
         if removed {
-            delete_key = Some(*c);
+            delete_key = Some(c);
         }
     }
     doc.selected_cell = selected;
@@ -6028,18 +6027,47 @@ fn short(s: &str, n: usize) -> String {
         s.into()
     }
 }
-fn transform_spans(before: &str, after: &str, spans: &mut Vec<Span>, typing: &Format) {
-    let a: Vec<_> = before.chars().collect();
-    let b: Vec<_> = after.chars().collect();
-    let head = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
-    let tail = a[head..]
-        .iter()
-        .rev()
-        .zip(b[head..].iter().rev())
-        .take_while(|(a, b)| a == b)
+/// How many bytes two texts share at the start and, after these, at the end;
+/// only whole characters.
+fn common_ends(a: &str, b: &str) -> (usize, usize) {
+    // Long equal stretches are compared at once.
+    const STEP: usize = 256;
+    let (x, y) = (a.as_bytes(), b.as_bytes());
+    let most = x.len().min(y.len());
+    let mut head = 0;
+    while head + STEP <= most && x[head..head + STEP] == y[head..head + STEP] {
+        head += STEP;
+    }
+    head += (x[head..].iter().zip(&y[head..]))
+        .take_while(|(x, y)| x == y)
         .count();
-    let old_end = a.len() - tail;
-    let new_end = b.len() - tail;
+    while !a.is_char_boundary(head) || !b.is_char_boundary(head) {
+        head -= 1;
+    }
+    let (x, y, most) = (&x[head..], &y[head..], most - head);
+    let end = |of: &[u8], n: usize| of.len() - n;
+    let mut tail = 0;
+    while tail + STEP <= most
+        && x[end(x, tail + STEP)..end(x, tail)] == y[end(y, tail + STEP)..end(y, tail)]
+    {
+        tail += STEP;
+    }
+    tail += (x[..end(x, tail)].iter().rev())
+        .zip(y[..end(y, tail)].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    while !a.is_char_boundary(a.len() - tail) {
+        tail -= 1;
+    }
+    (head, tail)
+}
+fn transform_spans(before: &str, after: &str, spans: &mut Vec<Span>, typing: &Format) {
+    let (from, same) = common_ends(before, after);
+    let chars = |of: &str| of.chars().count();
+    let head = chars(&before[..from]);
+    let old_end = head + chars(&before[from..before.len() - same]);
+    let new_end = head + chars(&after[from..after.len() - same]);
+    let len = new_end + chars(&after[after.len() - same..]);
     let delta = new_end as isize - old_end as isize;
     for s in spans.iter_mut() {
         s.range.start = if s.range.start >= old_end {
@@ -6053,7 +6081,7 @@ fn transform_spans(before: &str, after: &str, spans: &mut Vec<Span>, typing: &Fo
             s.range.end.min(head)
         };
     }
-    spans.retain(|s| s.range.start < s.range.end && s.range.end <= b.len());
+    spans.retain(|s| s.range.start < s.range.end && s.range.end <= len);
     if new_end > head
         && !spans
             .last()
@@ -9179,6 +9207,8 @@ mod layout_tests {
     }
 }
 
+#[cfg(test)]
+mod flow_tests;
 #[cfg(test)]
 mod resize_bench;
 

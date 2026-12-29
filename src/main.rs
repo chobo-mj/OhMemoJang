@@ -694,6 +694,7 @@ impl eframe::App for App {
         if now - self.textures_checked >= 10. {
             self.textures_checked = now;
             lists::release_textures(ctx);
+            composer::release_layouts(ctx);
             let before = now - lists::TEXTURE_KEEP;
             for n in self.data.notes.untracked_mut() {
                 let docs = n.documents_mut();

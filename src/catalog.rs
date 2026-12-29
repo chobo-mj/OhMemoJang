@@ -4175,9 +4175,17 @@ pub(crate) fn find_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
     let chars: Vec<_> = text.chars().collect();
     let width = query.chars().count();
     let query = query.to_lowercase();
+    // Asked in every frame while the find bar is open: most places are ruled
+    // out by their first letter. Only the case of a sigma depends on more.
+    let first = query.chars().next();
+    let begins = |c: char| c == 'Σ' || c.to_lowercase().next() == first;
     let mut ranges = vec![];
     let mut from = 0;
     while from + width <= chars.len() {
+        if !begins(chars[from]) {
+            from += 1;
+            continue;
+        }
         let candidate: String = chars[from..from + width].iter().collect();
         if candidate.to_lowercase() == query {
             ranges.push(from..from + width);
@@ -4933,6 +4941,10 @@ mod tests {
         assert_eq!(c.assignments[&4], b);
         assert_eq!(find_ranges("가나다🙂 가나다", "가나다"), vec![0..3, 5..8]);
         assert_eq!(find_ranges("한글 Memo와 MEMO", "memo"), vec![3..7, 9..13]);
+        // A sigma is written another way at the end of a word.
+        assert_eq!(find_ranges("ΟΣ ΣΑ", "ΣΑ"), vec![3..5]);
+        assert_eq!(find_ranges("ΟΣ Σ", "ος"), vec![0..2]);
+        assert_eq!(find_ranges("İx", "i̇X"), vec![]);
     }
     #[test]
     fn find_tracks_all_tabs_and_unicode_locations_without_locked_body_leaks() {

@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use crate::{pos2, vec2, Galley, Painter, Rect, Ui, Visuals};
+use epaint::text::{cursor::RCursor, Row};
+
+use crate::{pos2, vec2, Color32, Galley, Painter, Rect, Ui, Visuals};
 
 use super::CursorRange;
 
@@ -32,23 +34,62 @@ pub fn paint_text_selection(
 
     for ri in min.row..=max.row {
         let row = &mut galley.rows[ri];
-        let left = if ri == min.row {
-            row.x_offset(min.column)
-        } else {
-            row.rect.left()
-        };
-        let right = if ri == max.row {
-            row.x_offset(max.column)
-        } else {
-            let newline_size = if row.ends_with_newline {
-                row.height() / 2.0 // visualize that we select the newline
-            } else {
-                0.0
-            };
-            row.rect.right() + newline_size
-        };
+        let rect = selected_part(row, ri, min, max);
+        let selection_triangles = add_selection(row, rect, color);
 
-        let rect = Rect::from_min_max(pos2(left, row.min_y()), pos2(right, row.max_y()));
+        if let Some(new_vertex_indices) = &mut new_vertex_indices {
+            new_vertex_indices.push(RowVertexIndices {
+                row: ri,
+                vertex_indices: selection_triangles,
+            });
+        }
+    }
+}
+
+/// OhMemoJang: the same for a galley that holds only some rows of `whole`, from `first` on.
+pub fn paint_selection_in_rows(
+    rows: &mut Arc<Galley>,
+    first: usize,
+    whole: &Galley,
+    visuals: &Visuals,
+    cursor_range: &CursorRange,
+) {
+    let [min, max] = cursor_range.sorted_cursors();
+    let (min, max) = (min.rcursor, max.rcursor);
+    let shown = min.row.max(first)..(max.row + 1).min(first + rows.rows.len());
+    if cursor_range.is_empty() || shown.is_empty() {
+        return;
+    }
+    let rows = Arc::make_mut(rows);
+    for ri in shown {
+        let rect = selected_part(&whole.rows[ri], ri, min, max);
+        add_selection(&mut rows.rows[ri - first], rect, visuals.selection.bg_fill);
+    }
+}
+
+/// Where row number `ri` is selected.
+fn selected_part(row: &Row, ri: usize, min: RCursor, max: RCursor) -> Rect {
+    let left = if ri == min.row {
+        row.x_offset(min.column)
+    } else {
+        row.rect.left()
+    };
+    let right = if ri == max.row {
+        row.x_offset(max.column)
+    } else {
+        let newline_size = if row.ends_with_newline {
+            row.height() / 2.0 // visualize that we select the newline
+        } else {
+            0.0
+        };
+        row.rect.right() + newline_size
+    };
+    Rect::from_min_max(pos2(left, row.min_y()), pos2(right, row.max_y()))
+}
+
+/// Returns the indices of the new triangles.
+fn add_selection(row: &mut Row, rect: Rect, color: Color32) -> [u32; 6] {
+    {
         let mesh = &mut row.visuals.mesh;
 
         // Time to insert the selection rectangle into the row mesh.
@@ -80,13 +121,7 @@ pub fn paint_text_selection(
             .clone_from_slice(&selection_triangles);
 
         row.visuals.mesh_bounds = mesh.calc_bounds();
-
-        if let Some(new_vertex_indices) = &mut new_vertex_indices {
-            new_vertex_indices.push(RowVertexIndices {
-                row: ri,
-                vertex_indices: selection_triangles,
-            });
-        }
+        selection_triangles
     }
 }
 
