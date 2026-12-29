@@ -6568,10 +6568,10 @@ fn transform_spans(
         });
     }
 }
-/// No web address goes on with this letter: a space, or the place of a
-/// picture or a table.
+/// No web address goes on with this letter: a space, a letter without a width
+/// (they come along from web pages), or the place of a picture or a table.
 fn ends_address(c: char) -> bool {
-    c.is_whitespace() || picture_id(c).is_some()
+    c.is_whitespace() || matches!(c, '\u{200B}' | '\u{FEFF}') || picture_id(c).is_some()
 }
 /// The web address (as [`urls`] finds them) at character `at`, or ending
 /// right before it (a click on an address's last letter can land after it).
@@ -6594,14 +6594,8 @@ fn url_at(text: &str, at: usize) -> Option<String> {
 }
 fn urls(text: &str) -> Vec<String> {
     let mut out = vec![];
-    for t in text.split_whitespace() {
-        // The last two have no width: they come along from web pages.
-        let t = t.trim_matches(|c: char| {
-            matches!(
-                c,
-                ')' | ']' | '>' | ',' | ';' | '"' | '\'' | '\u{200B}' | '\u{FEFF}'
-            )
-        });
+    for t in text.split(ends_address) {
+        let t = t.trim_matches([')', ']', '>', ',', ';', '"', '\'']);
         if (t.starts_with("http://") || t.starts_with("https://")) && !out.iter().any(|s| s == t) {
             out.push(t.to_owned());
         }
@@ -7987,6 +7981,7 @@ pub(crate) mod tests {
         assert_eq!(url_at("a  b", 2), None, "between spaces");
         // Copied from a web page: letters without a width behind it.
         assert_eq!(url_at("https://a.com/x\u{200B}\u{FEFF}, 끝", 3), a);
+        assert_eq!(url_at("\u{FEFF}https://a.com/x 끝", 3), a, "and before it");
         // A picture or a table right behind it is no part of it.
         let text = format!("https://a.com/x{}설명", placeholder(0));
         assert_eq!(url_at(&text, 3), a);
