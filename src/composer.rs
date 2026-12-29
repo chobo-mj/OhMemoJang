@@ -1949,9 +1949,8 @@ fn content_impl(
                     if t.chars().any(|c| picture_id(c).is_some()) {
                         *t = strip_pictures(t);
                     }
-                    // An invisible letter would end every line.
-                    if t.contains("\r\n") {
-                        *t = t.replace("\r\n", "\n");
+                    if t.contains(OTHER_BREAKS) {
+                        *t = own_breaks(t);
                     }
                 }
             }
@@ -2183,6 +2182,17 @@ fn content_impl(
         // The text and its formats went along already.
         before.clone_from(&doc.tabs[doc.active].body);
     }
+    // The letters that keep the places of pictures and tables are something
+    // else in other programs.
+    ui.output_mut(|o| {
+        o.commands.retain_mut(|command| match command {
+            egui::OutputCommand::CopyText(text) => {
+                *text = strip_pictures(text);
+                !text.is_empty()
+            }
+            _ => true,
+        });
+    });
     // TextEdit moves its caret on a secondary press. Keep the selected text
     // available to the context menu's Cut and Copy commands.
     if !previous_selection.is_empty()
@@ -2818,11 +2828,20 @@ pub fn view(ui: &mut egui::Ui, legacy: &str, doc: &Document, id: impl Hash) {
     } else {
         tab.body.as_str()
     };
+    // Pictures and tables stand below the text: there is no place for them in it.
+    let places = placeholders(body);
+    let body = &strip_pictures(body);
+    let mut spans = tab.spans.clone();
+    for s in &mut spans {
+        for at in [&mut s.range.start, &mut s.range.end] {
+            *at -= places.partition_point(|(place, ..)| place < at);
+        }
+    }
     let font = font_id(ui, doc.font_size, &doc.font_name, false);
     let bold = font_id(ui, doc.font_size, &doc.font_name, true);
     let mut job = layout(
         body,
-        &tab.spans,
+        &spans,
         &Format::default(),
         font.clone(),
         bold.clone(),
@@ -6121,6 +6140,13 @@ pub fn is_picture(c: char) -> bool {
 pub fn strip_pictures(text: &str) -> String {
     text.chars().filter(|c| picture_id(*c).is_none()).collect()
 }
+/// A new line as other programs write it: Windows, and Word and PowerPoint
+/// inside a paragraph. In a memo it would be a box, or cannot be seen at all.
+const OTHER_BREAKS: [char; 6] = ['\r', '\u{B}', '\u{C}', '\u{85}', '\u{2028}', '\u{2029}'];
+/// Text from another program with the line breaks a memo has.
+pub fn own_breaks(text: &str) -> String {
+    text.replace("\r\n", "\n").replace(OTHER_BREAKS, "\n")
+}
 fn char_byte(text: &str, index: usize) -> usize {
     text.char_indices()
         .nth(index)
@@ -8125,6 +8151,73 @@ mod inline_table_tests {
         let paste = vec![egui::Event::Paste("한 줄\r\n두 줄\r\n".into())];
         ui_frame(&ctx, &mut doc, &mut body, paste, 0.4);
         assert_eq!(doc.tabs[0].body, "앞\n한 줄\n두 줄\n");
+        // PowerPoint and Word have others for a line inside a paragraph, and
+        // web pages have some of their own.
+        let (ctx, mut doc, mut body) = focused_memo("");
+        let text = "제목\u{B}부제\r\n\r\n쪽\u{C}끝\u{2028}줄\u{2029}글\u{85}끝\r";
+        let paste = vec![egui::Event::Paste(text.into())];
+        ui_frame(&ctx, &mut doc, &mut body, paste, 0.4);
+        assert_eq!(doc.tabs[0].body, "제목\n부제\n\n쪽\n끝\n줄\n글\n끝\n");
+    }
+    /// Their letters are for this program only: elsewhere, and in the font
+    /// for signs, they are something else.
+    #[test]
+    fn the_places_of_pictures_and_tables_are_neither_copied_nor_seen() {
+        let picture = Picture::from_rgba(0, "p".into(), vec![9; 16], [2, 2], 1., false);
+        let mut tab = Document::default();
+        tab.tabs[0].body = "앞뒤 굵게".into();
+        tab.tabs[0].insert_picture(1..1, picture);
+        tab.tabs[0].insert_table(3..3, Table::new(1, 1));
+        let body = tab.tabs[0].body.clone();
+        assert_eq!(body.chars().filter(|c| is_picture(*c)).count(), 2);
+        let bold = Format {
+            bold: true,
+            ..Default::default()
+        };
+        tab.tabs[0].spans = vec![Span {
+            range: 5..7,
+            format: bold,
+        }];
+        let (ctx, mut doc, mut written) = focused_memo("");
+        doc.tabs[0] = tab.tabs[0].clone();
+        written.clone_from(&body);
+        doc.select_all();
+        ui_frame(&ctx, &mut doc, &mut written, vec![], 0.4);
+        let mut copied = vec![];
+        let mut seen = vec![];
+        for (n, events) in [vec![egui::Event::Copy], vec![]].into_iter().enumerate() {
+            let input = egui::RawInput {
+                events,
+                time: Some(0.6 + n as f64),
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if n == 0 {
+                        show(ui, &mut written, &mut doc, "tbl_ui_test");
+                    } else {
+                        view(ui, &body, &tab, "comment");
+                    }
+                });
+            });
+            for command in out.platform_output.commands {
+                if let egui::OutputCommand::CopyText(text) = command {
+                    copied.push(text);
+                }
+            }
+            if n == 1 {
+                seen.extend(out.shapes.into_iter().filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.clone()),
+                    _ => None,
+                }));
+            }
+        }
+        assert_eq!(copied, ["앞뒤 굵게"]);
+        let text = seen.first().expect("the comment is drawn");
+        assert_eq!(text.text(), "앞뒤 굵게");
+        let family = |k: usize| &text.job.sections[k].format.extra_letter_spacing;
+        let bold: Vec<bool> = (0..5).map(|k| *family(k) > 0.).collect();
+        assert_eq!(bold, [false, false, false, true, true]);
     }
     /// A memo's table has a hundred rows at most.
     #[test]
