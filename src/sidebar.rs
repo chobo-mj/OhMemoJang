@@ -158,6 +158,10 @@ impl Sidebar {
     }
 }
 
+fn search_field() -> egui::Id {
+    egui::Id::new(("search_field", "global_search"))
+}
+
 /// What a width shows.
 #[derive(Clone, Copy)]
 struct Shape {
@@ -430,12 +434,28 @@ impl App {
         if settings.show(&mut ui, room, names).clicked() {
             self.settings = !self.settings;
         }
+        if names > 0. && !self.search_goes_on(ui.ctx()) {
+            self.sidebar.search_over();
+        }
+    }
+
+    /// The search box is in use, or a click in the menu that was opened for
+    /// it is not done yet: folding would pull its target from under the
+    /// pointer, and take a menu that hangs from it along.
+    fn search_goes_on(&self, ctx: &egui::Context) -> bool {
+        self.extra.search_mode
+            || !self.search.is_empty()
+            || self.extra.search_options
+            || ctx.memory(|m| m.has_focus(search_field()))
+            || ctx.input(|i| i.pointer.any_down())
+            || float::shown_in(ctx)
+            || ctx.has_child_viewports()
     }
 
     fn sidebar_search(&mut self, ui: &mut egui::Ui, shape: Shape, width: f32) {
         ui.horizontal(|ui| {
             let (rect, r) = ui.allocate_exact_size(Vec2::new(width, 30.), Sense::click());
-            let edit = egui::Id::new(("search_field", "global_search"));
+            let edit = search_field();
             let focused = ui.memory(|m| m.has_focus(edit));
             let tone = ui::t(ui);
             let hovered = shape.names < 0.5 && r.hovered();
@@ -477,8 +497,6 @@ impl App {
             );
             if std::mem::take(&mut self.focus_search) {
                 typed.request_focus();
-            } else if !focused && !self.extra.search_mode && self.search.is_empty() {
-                self.sidebar.search_over();
             }
             if typed.changed() {
                 self.search_typed();
@@ -913,6 +931,50 @@ mod tests {
             last = Some((icons, name));
         }
         assert_eq!(last.unwrap().1, 255.);
+    }
+
+    /// What the program does with a few frames of `events`.
+    fn play(app: &mut App, cam: &mut crate::picture::Camera, frames: Vec<Vec<Event>>) {
+        for events in frames {
+            cam.frame(events, |ctx| {
+                app.theme(ctx);
+                app.main_ui(ctx);
+            });
+        }
+    }
+    /// A click as a hand makes it: held for some frames.
+    fn slow_click(at: Pos2) -> Vec<Vec<Event>> {
+        let [press, release] = crate::picture::Camera::click(at);
+        vec![press, vec![], vec![], release]
+    }
+
+    #[test]
+    fn a_click_in_the_menu_opened_for_a_search_reaches_what_it_was_for() {
+        let start = || {
+            let mut app = App::sample(Local::now().date_naive());
+            app.sidebar = Sidebar::new(SIDEBAR_ICONS, SIDEBAR_START);
+            let mut cam = crate::picture::Camera::new(Vec2::new(980., 700.));
+            play(&mut app, &mut cam, vec![vec![]; 2]);
+            play(&mut app, &mut cam, slow_click(pos2(29., 126.)));
+            play(&mut app, &mut cam, vec![vec![]; 6]);
+            assert_eq!(app.sidebar.width, SIDEBAR_START, "opened for the search");
+            (app, cam)
+        };
+        // A page by its name; then the menu folds again.
+        let (mut app, mut cam) = start();
+        play(&mut app, &mut cam, slow_click(pos2(100., 295.)));
+        assert_eq!(app.page, 5);
+        play(&mut app, &mut cam, vec![vec![]; 8]);
+        assert_eq!(app.sidebar.width, SIDEBAR_ICONS);
+        // 상세 검색: the box stays as long as that window is there.
+        let (mut app, mut cam) = start();
+        play(&mut app, &mut cam, slow_click(pos2(160., 126.)));
+        assert!(app.extra.search_options);
+        play(&mut app, &mut cam, vec![vec![]; 8]);
+        assert_eq!(app.sidebar.width, SIDEBAR_START);
+        app.extra.search_options = false;
+        play(&mut app, &mut cam, vec![vec![]; 8]);
+        assert_eq!(app.sidebar.width, SIDEBAR_ICONS);
     }
 
     /// Pictures of the menu on its way from icons to names.
