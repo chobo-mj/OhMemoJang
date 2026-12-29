@@ -550,6 +550,7 @@ impl App {
                 }
                 for &(id, old, new) in changes {
                     self.place_project_note(id, endpoints(forward, old, new).1);
+                    self.take_project_color(id);
                 }
                 (changes.len(), "프로젝트 위치 변경")
             }

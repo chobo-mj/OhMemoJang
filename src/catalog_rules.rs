@@ -635,6 +635,7 @@ impl App {
             }
             if let Some(pair) = c.place {
                 self.place_project_note(c.id, pick_place(pair).1);
+                self.take_project_color(c.id);
             }
         }
         true
@@ -2809,6 +2810,24 @@ mod tests {
             assert_eq!(a.catalog_modal_open(), what == 0, "half a rule is kept");
             a.catalog.revamp.rules.preview = None;
         }
+    }
+
+    #[test]
+    fn a_new_memo_filed_from_the_list_or_by_a_rule_takes_the_projects_color() {
+        let mut a = app();
+        a.color_project(1, Some(style::PALETTE[0]));
+        let color = style::rgb(a.catalog.styles.project_colors[&1]);
+        let id = a.add_note(None);
+        let made = a.data.notes[id].color;
+        a.catalog_move_to_project(&[id], ProjectLocation::root(Some(1)));
+        assert_eq!(a.data.notes[id].color, color);
+        a.catalog_history(false);
+        assert_eq!(a.data.notes[id].color, made);
+        a.data.notes[id].title = "베타 회의".into();
+        let preview = a.revamp_suggest(PROJECT_TAB, Range::All);
+        assert!(a.revamp_apply_suggestions(&preview));
+        assert_eq!(a.data.notes[id].project, Some(1));
+        assert_eq!(a.data.notes[id].color, color);
     }
 
     /// A workspace with memos that have a place to go.
