@@ -1883,12 +1883,17 @@ fn content_impl(
             })
         });
     }
-    doc.ime_opens = (writing || selecting) && keys_in_order(ui, id, writing);
+    let taker = if writing {
+        Some(Taker::Field)
+    } else if selecting {
+        Some(Taker::Cells)
+    } else {
+        ui.memory(|m| m.has_focus(probe)).then_some(Taker::Text)
+    };
+    doc.ime_opens = taker.is_some_and(|to| keys_in_order(ui, id, to));
     if here {
         doc.keys_in_cells = cell_editing || table_focus;
     }
-    let waiting = id.with("held_history");
-    let held = ui.data_mut(|d| d.remove_temp::<bool>(waiting));
     if !cell_editing && (table_focus || ui.memory(|m| m.has_focus(probe))) {
         // True: forward again.
         let pressed = ui.input_mut(|i| {
@@ -1896,12 +1901,7 @@ fn content_impl(
                 || i.consume_key(Modifiers::CTRL, Key::Y);
             (redo || i.consume_key(Modifiers::CTRL, Key::Z)).then_some(redo)
         });
-        if let (true, None, Some(redo)) = (doc.ime, held, pressed) {
-            // The syllable being composed comes along with the key that ends
-            // it. It is written first, and is a part of the step.
-            ui.data_mut(|d| d.insert_temp(waiting, redo));
-            ui.ctx().request_repaint();
-        } else if let Some(redo) = held.or(pressed) {
+        if let Some(redo) = pressed {
             doc.status = if redo {
                 doc.redo()
                     .unwrap_or_else(|| "다시 실행할 내용이 없어요".into())
@@ -1952,15 +1952,12 @@ fn content_impl(
             .iter()
             .any(|e| matches!(e, egui::Event::Ime(egui::ImeEvent::Preedit(_))))
     });
-    if focused {
-        hold_paste_during_ime(ui, id.with("held_paste"));
-        if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))) {
-            // A paste means no composition is open (the IME commits before
-            // Ctrl+V), so a composing flag left by a lost commit ends here.
-            // Left on, it kept every later paste in this memo from turning
-            // a copied table into a table.
-            doc.ime = false;
-        }
+    if focused && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))) {
+        // A paste means no composition is open (the IME commits before
+        // Ctrl+V), so a composing flag left by a lost commit ends here.
+        // Left on, it kept every later paste in this memo from turning
+        // a copied table into a table.
+        doc.ime = false;
     }
     let editing = focused || hover;
     doc.editing = editing;
@@ -5343,19 +5340,53 @@ const CELL_KEYS: egui::EventFilter = egui::EventFilter {
 fn give_keys(ctx: &egui::Context, id: Id) {
     ctx.memory_mut(|m| m.request_focus_with(id, CELL_KEYS));
 }
+/// What takes the keys: the text, the selected cells, or the field of one.
+#[derive(Clone, Copy, PartialEq)]
+enum Taker {
+    Text,
+    Cells,
+    Field,
+}
 /// Keys that wait for the next frame, and the pass they were put aside in.
 type HeldKeys = (u64, Vec<egui::Event>);
-/// The keys a table's cells get in this frame. After a frame that took long
+/// The keys that are taken in this frame. The IME hands over a syllable
+/// together with the key that ends it, and after a frame that took long
 /// several come at once: letters and the key that ends writing, a move and
 /// what is typed next. Taken together, letters were lost or went into
-/// another cell. So they are taken in their order, letters or one other key
-/// a frame, and the rest waits.
+/// another cell, and a date took the place of the syllable before it. So
+/// they are taken in their order, letters or one other key a frame, and the
+/// rest waits.
 ///
 /// True when the letter of an IME comes to a selected cell, which opens it.
 /// Its field takes nothing of the IME in its first frame: that waits too.
-fn keys_in_order(ui: &egui::Ui, id: Id, writing: bool) -> bool {
+fn keys_in_order(ui: &egui::Ui, id: Id, to: Taker) -> bool {
+    use crate::keys::{is, Action};
     use egui::{Event, ImeEvent};
+    let writing = to == Taker::Field;
+    let enter = |e: &Event| {
+        matches!(
+            e,
+            Event::Key {
+                key: Key::Enter,
+                ..
+            }
+        )
+    };
     let other = |e: &Event| match e {
+        // The editor acts on these itself, before the text takes its letters
+        // (on Enter after that: a list goes on).
+        Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } if to == Taker::Text => {
+            use Action::{Bold, Date, DateTime, Italic, Underline};
+            let own = [Bold, Italic, Underline, Date, DateTime];
+            matches!(key, Key::Enter | Key::Tab | Key::Paste)
+                || modifiers.ctrl && matches!(key, Key::Z | Key::Y)
+                || own.into_iter().any(|a| is(e, a))
+        }
         Event::Key {
             key,
             pressed: true,
@@ -5367,14 +5398,17 @@ fn keys_in_order(ui: &egui::Ui, id: Id, writing: bool) -> bool {
             Key::F2 | Key::Delete | Key::Backspace => !writing,
             _ => modifiers.ctrl || modifiers.command || modifiers.alt,
         },
-        Event::Copy | Event::Cut | Event::Paste(_) => !writing,
+        Event::Copy | Event::Cut => to == Taker::Cells,
+        Event::Paste(_) => !writing,
         _ => false,
     };
     // Also what moves the caret and deletes is for the field.
     let letter = |e: &Event| match e {
         Event::Text(text) => !text.chars().all(char::is_control),
         Event::Ime(_) => true,
-        Event::Key { pressed: true, .. } | Event::Paste(_) | Event::Cut => writing && !other(e),
+        Event::Key { pressed: true, .. } | Event::Paste(_) | Event::Cut => {
+            to != Taker::Cells && !other(e)
+        }
         _ => false,
     };
     let (opens, held) = ui.input_mut(|i| {
@@ -5382,17 +5416,15 @@ fn keys_in_order(ui: &egui::Ui, id: Id, writing: bool) -> bool {
         let Some(first) = events.iter().position(|e| letter(e) || other(e)) else {
             return (false, vec![]);
         };
-        // What follows the other key may be for another cell: all of it. And
-        // the field puts the letters of an IME before those beside them.
-        let ime = |e: &Event| matches!(e, Event::Ime(_));
-        let kind = ime(&events[first]);
-        let next = |e: &Event| other(e) || letter(e) && ime(e) != kind;
-        let mut cut = match events.iter().skip(first).position(next) {
+        // What follows the other key may be for another cell: all of it.
+        let mut cut = match events.iter().skip(first).position(other) {
             Some(0) => first + 1,
+            // It ends a line of the text that is written in this frame.
+            Some(k) if to == Taker::Text && enter(&events[first + k]) => first + k + 1,
             Some(k) => first + k,
             None => events.len(),
         };
-        let opens = !writing
+        let opens = to == Taker::Cells
             && events[first..cut].iter().any(|e| match e {
                 Event::Ime(ImeEvent::Preedit(text)) => !text.is_empty(),
                 Event::Ime(ImeEvent::Commit(_)) => true,
@@ -5431,45 +5463,6 @@ fn take_held_keys(ui: &egui::Ui, id: Id) {
             keys.append(&mut i.events);
             i.events = keys;
         });
-    }
-}
-/// Ctrl+V right after Korean typing can arrive in the same frame as the
-/// IME's commit. The paste then waits a frame (three at most), so the commit
-/// lands first and a copied table still becomes a table.
-fn hold_paste_during_ime(ui: &mut egui::Ui, key: Id) {
-    let pass = ui.ctx().cumulative_pass_nr();
-    let mut tries = 0;
-    if let Some((text, n, at)) = ui.data_mut(|d| d.remove_temp::<(String, u8, u64)>(key)) {
-        // A paste left waiting while the memo lost focus is dropped.
-        if pass.saturating_sub(at) <= 5 {
-            ui.input_mut(|i| i.events.push(egui::Event::Paste(text)));
-            tries = n;
-        }
-    }
-    let ime = ui.input(|i| {
-        i.events.iter().any(|e| {
-            matches!(
-                e,
-                egui::Event::Ime(egui::ImeEvent::Preedit(_) | egui::ImeEvent::Commit(_))
-            )
-        })
-    });
-    if !ime || tries >= 3 {
-        return;
-    }
-    let taken = ui.input_mut(|i| {
-        let at = i
-            .events
-            .iter()
-            .position(|e| matches!(e, egui::Event::Paste(_)))?;
-        match i.events.remove(at) {
-            egui::Event::Paste(t) => Some(t),
-            _ => None,
-        }
-    });
-    if let Some(text) = taken {
-        ui.data_mut(|d| d.insert_temp(key, (text, tries + 1, pass)));
-        ui.ctx().request_repaint();
     }
 }
 /// Puts pasted text and tables in place of `range`, in order, and returns
@@ -8933,6 +8926,53 @@ mod inline_table_tests {
             }
             assert_eq!(body, "회의 자료\na둘", "{cut}");
         }
+    }
+    /// The IME hands over the last syllable together with the key that ends
+    /// it. What the key does is not for that syllable: a date took its
+    /// place, a picture was lost, and it became bold.
+    #[test]
+    fn a_shortcut_right_behind_a_syllable_leaves_it_alone() {
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        let picture = Picture::from_rgba(0, "p".into(), vec![9; 16], [2, 2], 1., false);
+        tests::CLIPBOARD_PICTURE.with(|p| *p.borrow_mut() = Some(picture));
+        let date = chrono::Local::now().format("%y-%m-%d").to_string();
+        for (event, after, steps) in [
+            (key(Key::Semicolon, ctrl), date.as_str(), 1),
+            (key(Key::Tab, Modifiers::NONE), "  ", 1),
+            (key(Key::Paste, ctrl), "\u{E000}", 1),
+            (egui::Event::Paste("붙임".into()), "붙임", 1),
+            (key(Key::B, ctrl), "", 1),
+        ] {
+            // The next word comes in the same frame, or later.
+            for together in [false, true] {
+                let (ctx, mut doc, mut body) = focused_memo("앞 ");
+                let mut time = 0.4;
+                let mut run = |events: Vec<egui::Event>| {
+                    time += 0.1;
+                    ui_frame(&ctx, &mut doc, &mut body, events, time);
+                };
+                let word = composed(&["나"]);
+                let (open, end) = word.split_at(3);
+                run(open.to_vec());
+                let last = [end.to_vec(), vec![event.clone()]].concat();
+                if together {
+                    run([last, composed(&["뒤"])].concat());
+                } else {
+                    run(last);
+                    run(vec![]);
+                    run(composed(&["뒤"]));
+                }
+                (0..3).for_each(|_| run(vec![]));
+                let what = format!("{event:?} {together}");
+                assert_eq!(body, format!("앞 나{after}뒤"), "{what}");
+                assert_eq!(doc.undo_steps(), steps, "{what}");
+                let mut bold = doc.tabs[0].spans.iter().filter(|s| s.format.bold);
+                let bold = bold.next().map(|s| s.range.clone());
+                let is_bold = matches!(event, egui::Event::Key { key: Key::B, .. });
+                assert_eq!(bold, is_bold.then_some(3..4), "{what}");
+            }
+        }
+        tests::CLIPBOARD_PICTURE.with(|p| *p.borrow_mut() = None);
     }
     /// The IME hands over the syllable it still composed together with the
     /// key that ends it.

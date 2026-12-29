@@ -346,6 +346,11 @@ fn hit(e: &egui::Event, s: &egui::KeyboardShortcut) -> bool {
             && modifiers.matches_exact(s.modifiers))
 }
 
+/// Whether an event is a press of the shortcut for `a`.
+pub fn is(e: &egui::Event, a: Action) -> bool {
+    hit(e, &with_table(|t| t[a as usize].1))
+}
+
 /// The shortcut for `a` was pressed this frame: taken out of the input so
 /// nothing else acts on it.
 pub fn consume(i: &mut egui::InputState, a: Action) -> bool {
