@@ -393,6 +393,7 @@ impl App {
             }
         }
         if let Some((first, at)) = rename {
+            self.finish_word();
             self.write_word(viewport, first, at);
         }
         if let Some(first) = delete {
@@ -563,8 +564,17 @@ impl App {
             fresh,
         });
     }
-    /// The word stays as it is now written.
+    /// The word stays as it is now written, in its place or in its window.
     fn finish_word(&mut self) {
+        if let Some(asked) = self.extra.vacations.asked.take() {
+            let mut list = self.extra.vacations.list.clone();
+            let own = list.iter_mut().find(|v| v.first == asked.first);
+            if let Some(v) = own.filter(|v| v.name != asked.name) {
+                v.name = asked.name;
+                v.name = v.word().to_owned();
+                self.vacations_now(joined(list), None);
+            }
+        }
         let Some(edit) = self.extra.vacations.edit.take() else {
             return;
         };
@@ -614,17 +624,11 @@ impl App {
                 };
             },
         );
-        match answer {
-            Some(true) => {
-                let mut list = self.extra.vacations.list.clone();
-                if let Some(v) = list.iter_mut().find(|v| v.first == asked.first) {
-                    v.name = asked.name;
-                    v.name = v.word().to_owned();
-                    self.vacations_now(joined(list), None);
-                }
-            }
-            None if open => self.extra.vacations.asked = Some(asked),
-            _ => {}
+        if open && answer != Some(false) {
+            self.extra.vacations.asked = Some(asked);
+        }
+        if answer == Some(true) {
+            self.finish_word();
         }
     }
     fn word_editor(&mut self, ui: &mut egui::Ui, grid: Grid, strips: &[Strip]) {
