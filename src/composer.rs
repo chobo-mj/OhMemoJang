@@ -200,11 +200,12 @@ fn cell_colors(cell: &Cell, theme_text: Color32) -> (Option<Color32>, Color32) {
     let text = match (cell.text_color, fill) {
         (Some(c), _) => {
             let own = Color32::from_rgb(c[0], c[1], c[2]);
-            // Black on a dark memo and white on a light one cannot be read.
+            // The dark grays of a web page on a dark page of the program, and
+            // the light ones of a dark web page on a memo, cannot be read.
             let lost = if luma(theme_text) > 140 {
-                luma(own) < 40
+                luma(own) < 72
             } else {
-                luma(own) > 240
+                luma(own) > 200
             };
             if lost && fill.is_none() {
                 theme_text

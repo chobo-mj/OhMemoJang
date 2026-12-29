@@ -1067,8 +1067,15 @@ pub(super) mod tests {
             let white = Some([255, 255, 255]);
             assert_eq!(of(Some([0, 0, 0]), white, theme), Color32::WHITE);
         }
-        assert_eq!(of(None, Some([0, 0, 0]), light), light);
-        assert_eq!(of(None, Some([255, 255, 255]), dark), dark);
+        // What pages write in, and the darkest of the bar's own colors.
+        for ink in [[0, 0, 0], [51, 51, 51], [23, 43, 77], [30, 50, 110]] {
+            assert_eq!(of(None, Some(ink), light), light);
+            assert_ne!(of(None, Some(ink), dark), dark);
+        }
+        for ink in [[255, 255, 255], [232, 234, 237], [201, 209, 217]] {
+            assert_eq!(of(None, Some(ink), dark), dark);
+            assert_ne!(of(None, Some(ink), light), light);
+        }
     }
 
     /// Stickers and editors with a table being worked in.
