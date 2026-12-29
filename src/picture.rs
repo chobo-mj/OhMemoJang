@@ -22,6 +22,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 struct Film {
     textures: Textures,
     pictures: HashMap<String, egui::ColorImage>,
+    texts: HashMap<String, Vec<(String, Rect)>>,
     sizes: HashMap<ViewportId, Vec2>,
     /// Sizes a test gave windows, and what it does in them next, by title.
     given: HashMap<String, Vec2>,
@@ -42,6 +43,8 @@ impl Film {
             width: w as i32,
             height: h as i32,
         };
+        let texts = crate::date_line::tests::texts(&out);
+        self.texts.insert(name.to_owned(), texts);
         let base = ctx.style().visuals.panel_fill.to_opaque();
         let (all, textures) = (out.shapes, &self.textures);
         Shown::default().draw(ctx, textures, &mut canvas, all, ppp, base, true);
@@ -147,6 +150,13 @@ impl Camera {
             vec![Event::PointerMoved(at), press(true)],
             vec![press(false)],
         ]
+    }
+
+    /// The middle of a text in the last picture of a window (by its title).
+    pub fn find(&self, window: &str, text: &str) -> Option<Pos2> {
+        let film = self.film.borrow();
+        let found = film.texts.get(window)?.iter().find(|t| t.0 == text);
+        found.map(|t| t.1.center())
     }
 
     /// The titles of the windows there are pictures of.

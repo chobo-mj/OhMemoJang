@@ -519,10 +519,10 @@ impl App {
         }
     }
     /// Right-click anywhere in the calendar window: month, 1-week or
-    /// 2-week view (the same setting as Settings › Calendar), plus
-    /// "캘린더 분리하기" to pin the calendar to the desktop (the same action
-    /// as the toolbar's stand icon). Returns whether that entry was clicked,
-    /// so the caller can pin the window the same way the toolbar does.
+    /// 2-week view (the same setting as Settings › Calendar), "바탕화면에
+    /// 고정" to pin the calendar to the desktop (the same action as the
+    /// toolbar's stand icon), and the rest of its settings. Returns whether it
+    /// is to be pinned, which the caller does the same way the toolbar does.
     fn calendar_view_menu(&mut self, ctx: &egui::Context) -> bool {
         let id = egui::Id::new("calendar_view_menu");
         let (secondary, pointer) =
@@ -535,7 +535,7 @@ impl App {
             }
             return false;
         }
-        let mut separate = false;
+        let (mut separate, mut settings) = (false, false);
         crate::float::menu(ctx, id, |ui| {
             ui.label(RichText::new("보기 단위").size(12.).color(ui::t(ui).muted));
             for (k, label) in ["한 달", "1주", "2주"].into_iter().enumerate() {
@@ -556,7 +556,12 @@ impl App {
             {
                 separate = true;
             }
+            let entry = egui::Button::new("캘린더 설정").frame(false);
+            settings = ui.add(entry).clicked();
         });
+        if settings {
+            self.settings_here(ctx, crate::settings::CALENDAR);
+        }
         separate
     }
     /// The bar of the calendar window: what it looks like at the left, what
@@ -1051,6 +1056,51 @@ mod standing_tests {
         hand(&mut app, vec![]);
         hand(&mut app, vec![button(to, false)]);
         assert_eq!(list(&app), [(day, later, "제주도".to_owned())]);
+    }
+
+    /// The options of the calendar, 내 기념일 among them, open over its own
+    /// window: nobody has to leave it for the main one.
+    #[test]
+    fn the_settings_of_the_calendar_open_over_its_window() {
+        use crate::picture::Camera;
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let mut app = App::sample(day);
+        app.cal.read_place(&crate::storage::SettingsRec {
+            cal_state: 1,
+            cal_px: Some([0., 0., 480., 420.]),
+            ..Default::default()
+        });
+        let mut cam = Camera::new(Vec2::splat(20.));
+        let mut run = |cam: &mut Camera, window: &str, events| {
+            cam.send(window, events);
+            cam.frame(vec![], |ctx| {
+                app.theme(ctx);
+                app.calendar_dock(ctx);
+            });
+            app.desktop.settings_dialog
+        };
+        let (calendar, menu) = ("OhMemoJang · 캘린더", "메모 메뉴");
+        for _ in 0..2 {
+            run(&mut cam, calendar, vec![]);
+        }
+        let blank = cam.find(calendar, "15").unwrap() + Vec2::new(30., 30.);
+        for mut events in Camera::click(blank) {
+            for e in &mut events {
+                if let egui::Event::PointerButton { button, .. } = e {
+                    *button = egui::PointerButton::Secondary;
+                }
+            }
+            run(&mut cam, calendar, events);
+        }
+        for _ in 0..4 {
+            run(&mut cam, calendar, vec![]);
+        }
+        let entry = cam.find(menu, "캘린더 설정").expect("in the menu");
+        let mut opened = None;
+        for events in Camera::click(entry) {
+            opened = run(&mut cam, menu, events);
+        }
+        assert_eq!(opened, Some(crate::settings::CALENDAR));
     }
 
     /// The pointer on a vacation of the calendar on the desktop, and the
