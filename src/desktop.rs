@@ -1389,25 +1389,37 @@ mod tests {
     fn a_long_title_leaves_everything_in_a_dialog_in_sight() {
         let mut a = App::sample(Local::now().date_naive());
         a.data.notes[0].title = "다음 주까지 정리해서 보내야 하는 자료와 담당자 목록 ".repeat(2);
-        let ctx = egui::Context::default();
-        for (button, open) in [
-            ("적용", App::open_schedule as fn(&mut App, usize)),
-            ("설정", App::open_reminder),
-            ("잠그기", App::ask_lock),
-        ] {
-            open(&mut a, 0);
-            let draw = |ctx: &egui::Context| a.desktop_dialogs(ctx);
-            let windows = crate::ui::tests::windows_with_texts(&ctx, draw);
-            let [(size, texts)] = &windows[..] else {
-                panic!("one dialog");
-            };
-            assert!(texts.iter().any(|t| t.0 == button), "{button}: {texts:?}");
-            for (text, at) in texts {
-                assert!(at.right() <= size.x, "{text:?} at {at:?} of {size:?}");
+        let drop: fn(&mut App, usize) = |a, i| a.pending_date_drop = Some((i, a.day));
+        // Also with the smallest and the largest letters of the program.
+        for letters in [8., 10., 13., 16.] {
+            a.desktop.font_size = letters;
+            let ctx = egui::Context::default();
+            ctx.set_fonts(crate::program_fonts());
+            for (button, open) in [
+                ("적용", App::open_schedule as fn(&mut App, usize)),
+                ("설정", App::open_reminder),
+                ("잠그기", App::ask_lock),
+                ("취소", drop),
+            ] {
+                open(&mut a, 0);
+                let draw = |ctx: &egui::Context| {
+                    a.look().set_for_program(ctx);
+                    a.desktop_dialogs(ctx);
+                };
+                let windows = crate::ui::tests::windows_with_texts(&ctx, draw);
+                let [(size, texts)] = &windows[..] else {
+                    panic!("one dialog");
+                };
+                assert!(texts.iter().any(|t| t.0 == button), "{button}: {texts:?}");
+                for (text, at) in texts {
+                    let inside = at.right() <= size.x - 12. && at.bottom() <= size.y - 8.;
+                    assert!(inside, "{text:?} at {at:?} of {size:?}, {letters}");
+                }
+                a.desktop.schedule = None;
+                a.desktop.reminder_target = None;
+                a.desktop.lock_target = None;
+                a.pending_date_drop = None;
             }
-            a.desktop.schedule = None;
-            a.desktop.reminder_target = None;
-            a.desktop.lock_target = None;
         }
     }
 

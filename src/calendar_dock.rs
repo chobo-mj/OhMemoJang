@@ -1084,7 +1084,7 @@ mod standing_tests {
             let ctx = egui::Context::default();
             ctx.set_fonts(crate::program_fonts());
             let windows = crate::ui::tests::windows_with_texts(&ctx, |ctx| {
-                app.theme(ctx);
+                app.look().set_for_program(ctx);
                 app.desktop_dialogs(ctx);
             });
             let [(size, texts)] = &windows[..] else {

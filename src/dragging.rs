@@ -168,7 +168,8 @@ impl App {
             true,
             &mut open,
             |ui| {
-                ui.label(format!("{} · {}", date, self.data.notes[note].title));
+                let title = crate::shorten(&self.data.notes[note].title, 40);
+                ui.label(format!("{date} · {title}"));
                 ui.add_space(14.);
                 ui.horizontal(|ui| {
                     if ui.button("당일 일정").clicked() {

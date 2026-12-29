@@ -1141,8 +1141,16 @@ pub fn raise(ctx: &egui::Context, id: impl Hash) {
     let vid = ViewportId::from_hash_of(("dialog", id));
     ctx.data_mut(|d| d.insert_temp(raise_key(vid), true));
 }
+/// How much more room than usual a window of a fixed size gives to the
+/// letters of the program: they can be chosen as large as 16 points.
+fn room_for_letters(ctx: &egui::Context) -> f32 {
+    let look = ctx.data(|d| d.get_temp::<Look>(Id::new("program_look")));
+    let letters = look.map_or(1., |look| look.font_size / 10.);
+    1. + 0.2 * (letters - 1.).max(0.)
+}
 /// Show `add` in a separate native window, so it is never limited to the
 /// bounds of the window that opened it. Closing the window clears `open`.
+/// `size` is that for letters of the usual size.
 pub fn dialog<R>(
     ctx: &egui::Context,
     id: impl Hash,
@@ -1158,7 +1166,7 @@ pub fn dialog<R>(
     let vid = ViewportId::from_hash_of(("dialog", id));
     let key = Id::new(("dialog_shown", vid));
     // The size asked for is that of the content.
-    let wanted = Vec2::from(size) + Vec2::new(0., DIALOG_BAR);
+    let wanted = Vec2::from(size) * room_for_letters(ctx) + Vec2::new(0., DIALOG_BAR);
     // It belongs to the window it was asked for in and opens over it. One
     // that was not there in the last frame was closed since, by its own
     // buttons say, and opens anew.
