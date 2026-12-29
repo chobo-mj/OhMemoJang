@@ -233,7 +233,8 @@ impl<T: Clone + PartialEq> Proposal<T> {
         }
     }
 
-    /// The target to apply: the only one, or the one chosen in a conflict.
+    /// The target to apply: the only one, or the one chosen in a conflict
+    /// (past its end: the memo is left as it is on this axis).
     pub(super) fn chosen(&self) -> Option<&T> {
         match self {
             Self::None => None,
@@ -391,9 +392,14 @@ impl App {
     /// or decided in `old` stays so.
     fn revamp_suggest_again(&self, old: &Preview, range: Range) -> Preview {
         fn decide<T: Clone + PartialEq>(new: &mut Proposal<T>, old: &Proposal<T>) {
-            if let (Proposal::Conflict(list, choice), Some(to)) = (new, old.chosen()) {
-                *choice = list.iter().position(|(t, _)| t == to);
-            }
+            let (Proposal::Conflict(list, choice), Proposal::Conflict(_, Some(_))) = (new, old)
+            else {
+                return;
+            };
+            *choice = match old.chosen() {
+                Some(to) => list.iter().position(|(t, _)| t == to),
+                None => Some(list.len()),
+            };
         }
         let mut new = if old.triggered && old.rules == self.catalog.m5.rules_revision() {
             let ids: Vec<usize> = old.rows.iter().map(|r| r.id).collect();
@@ -1427,8 +1433,10 @@ impl App {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.add_space(14.);
                             let ready = || preview.rows.iter().filter(|r| r.ready());
-                            let mut all = ready().all(|r| r.selected);
-                            if ui.checkbox(&mut all, "모두").changed() {
+                            let any = ready().next().is_some();
+                            let mut all = any && ready().all(|r| r.selected);
+                            let tick = egui::Checkbox::new(&mut all, "모두");
+                            if ui.add_enabled(any, tick).changed() {
                                 for row in &mut preview.rows {
                                     row.selected = all && row.ready();
                                 }
@@ -1723,6 +1731,7 @@ impl App {
     }
 }
 
+const LEAVE: &str = "그대로 두기";
 /// Height of a suggestion.
 const SUGGESTION: f32 = 54.;
 
@@ -1757,7 +1766,11 @@ fn proposal<T: Clone + PartialEq>(
         }
         Proposal::Conflict(list, choice) => {
             let chosen = choice.and_then(|k| list.get(k));
-            let text = chosen.map_or_else(|| "어디로 보낼까요?".to_string(), |(to, _)| name(to));
+            let text = match (chosen, *choice) {
+                (Some((to, _)), _) => name(to),
+                (None, Some(_)) => LEAVE.into(),
+                (None, None) => "어디로 보낼까요?".into(),
+            };
             egui::ComboBox::from_id_salt(kind)
                 .width(ui.available_width() - 6.)
                 .truncate()
@@ -1766,7 +1779,7 @@ fn proposal<T: Clone + PartialEq>(
                     for (k, (to, _)) in list.iter().enumerate() {
                         ui.selectable_value(choice, Some(k), name(to));
                     }
-                    ui.selectable_value(choice, None, "그대로 두기");
+                    ui.selectable_value(choice, Some(list.len()), LEAVE);
                 });
         }
     }
@@ -2123,6 +2136,31 @@ mod tests {
         row.selected = true;
         assert!(app.revamp_apply_suggestions(&preview));
         assert_eq!(app.catalog.assignments.get(&m[0]), Some(&4));
+    }
+
+    #[test]
+    fn a_memo_goes_to_its_folder_while_its_project_is_left_open() {
+        let mut a = app();
+        let m = memos(&mut a, &["D 알파 베타"])[0];
+        a.revamp_open_suggestions();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        run(&mut a, &ctx, vec![]);
+        let row = &a.catalog.revamp.rules.preview.as_ref().unwrap().rows[0];
+        assert!(row.project.conflict() && !row.ready());
+        // The choice as it is made with the mouse.
+        let choose = |a: &mut App, name: &str| {
+            let out = run(a, &ctx, vec![]);
+            let texts = super::super::appearance::tests::texts(&out);
+            let at = texts.iter().rev().find(|(t, _)| t == name);
+            click(a, &ctx, at.unwrap_or_else(|| panic!("{name}")).1.center());
+        };
+        choose(&mut a, "어디로 보낼까요?");
+        choose(&mut a, "그대로 두기");
+        let out = run(&mut a, &ctx, vec![]);
+        click(&mut a, &ctx, button(&out, "1개 옮기기").unwrap());
+        assert_eq!(a.catalog.assignments.get(&m), Some(&4));
+        assert_eq!(a.data.notes[m].project, None);
     }
 
     #[test]
