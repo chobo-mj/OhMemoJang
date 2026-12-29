@@ -8890,6 +8890,50 @@ mod inline_table_tests {
             assert_eq!(&run(&mut doc, vec![vec![ctrl(Key::Y)]]), again);
         }
     }
+    /// What Windows tells while a word is composed, and at its end.
+    fn composed(syllables: &[&str]) -> Vec<egui::Event> {
+        use egui::{
+            Event::Ime,
+            ImeEvent::{Commit, Disabled, Enabled, Preedit},
+        };
+        let one = |s: &&str| {
+            let (open, whole) = (Preedit("ㅇ".into()), Preedit(s.to_string()));
+            let end = Commit(s.to_string());
+            [Enabled, open, whole, Disabled, end, Disabled].map(Ime)
+        };
+        syllables.iter().flat_map(one).collect()
+    }
+    /// On a slow computer several keys come in one frame. Letters behind a
+    /// space went before it or were lost, and an arrow right behind a
+    /// syllable did nothing.
+    #[test]
+    fn what_is_typed_in_one_frame_is_written_in_its_order() {
+        let write = |text: &str| vec![egui::Event::Text(text.into())];
+        let press = |k| vec![key(k, Modifiers::NONE)];
+        let all = [
+            composed(&["회", "의"]),
+            write(" "),
+            composed(&["자", "료"]),
+            press(Key::Enter),
+            composed(&["첫"]),
+            press(Key::ArrowLeft),
+            write("a"),
+            press(Key::End),
+            press(Key::Backspace),
+            composed(&["둘"]),
+        ]
+        .concat();
+        // Wherever the frame ends: also in the middle of a syllable.
+        for cut in 0..=all.len() {
+            let (ctx, mut doc, mut body) = focused_memo("");
+            let (first, then) = all.split_at(cut);
+            for (n, events) in [first, then, &[], &[]].into_iter().enumerate() {
+                let time = 0.4 + n as f64 * 0.1;
+                ui_frame(&ctx, &mut doc, &mut body, events.to_vec(), time);
+            }
+            assert_eq!(body, "회의 자료\na둘", "{cut}");
+        }
+    }
     /// The IME hands over the syllable it still composed together with the
     /// key that ends it.
     #[test]
