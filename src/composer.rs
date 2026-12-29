@@ -782,6 +782,8 @@ pub struct Document {
     cell_to_show: Option<Rect>,
     /// The first letter of an IME came to the selected cell, in this frame.
     ime_opens: bool,
+    /// What the IME composes was begun on the selected cell.
+    ime_begun: bool,
     /// The window the memo was used in last. It can be open in two (the list
     /// and its sticker): what is selected in it belongs to one of them.
     used_in: Option<egui::ViewportId>,
@@ -827,6 +829,7 @@ impl Default for Document {
             keys_in_cells: false,
             cell_to_show: None,
             ime_opens: false,
+            ime_begun: false,
             used_in: None,
             undo: UndoStack::default(),
             undo_cursor: None,
@@ -1858,6 +1861,28 @@ fn content_impl(
         ui.memory(|m| m.has_focus(field))
     });
     let selecting = table_focus && !cell_editing;
+    // A click left a field in the middle of a syllable. It stays as it was
+    // written there, but Windows goes on with it: until the input method is
+    // off for a frame, and then it may hand the syllable over once more.
+    let left_open = selecting && std::mem::take(&mut doc.ime);
+    doc.ime_begun &= selecting;
+    if selecting {
+        let begun = &mut doc.ime_begun;
+        ui.input_mut(|i| {
+            i.events.retain(|e| match e {
+                egui::Event::Ime(egui::ImeEvent::Enabled) => {
+                    *begun = true;
+                    true
+                }
+                egui::Event::Ime(egui::ImeEvent::Preedit(text)) => {
+                    *begun |= !text.is_empty();
+                    true
+                }
+                egui::Event::Ime(_) => *begun,
+                _ => true,
+            })
+        });
+    }
     doc.ime_opens = (writing || selecting) && keys_in_order(ui, id, writing);
     if here {
         doc.keys_in_cells = cell_editing || table_focus;
@@ -2290,6 +2315,10 @@ fn content_impl(
     if table_gone {
         // The text and its formats went along already.
         before.clone_from(&doc.tabs[doc.active].body);
+    }
+    if left_open {
+        ui.output_mut(|o| o.ime = None);
+        ui.ctx().request_repaint();
     }
     // The letters that keep the places of pictures and tables are something
     // else in other programs.

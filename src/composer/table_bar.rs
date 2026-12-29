@@ -894,6 +894,52 @@ pub(super) mod tests {
         assert_eq!((d.head(), d.doc.undo_steps()), (Some(((1, 0), false)), 1));
     }
 
+    /// Windows goes on composing when the mouse leaves a field in the middle
+    /// of a syllable. That emptied the clicked cell, or wrote it there.
+    #[test]
+    fn a_syllable_left_with_the_mouse_is_nothing_for_the_clicked_cell() {
+        use egui::{Event::Ime, ImeEvent::*};
+        let ends = |with: &str| vec![Ime(Disabled), Ime(Commit(with.into())), Ime(Disabled)];
+        // Handed over once more, ended with nothing, or left to the next key.
+        for late in [ends("동"), ends(""), vec![]] {
+            for from_text in [false, true] {
+                let mut t = Table::new(2, 2);
+                t.cells[0][1].text = "있던 글".into();
+                let mut d = Desk::new("앞\n\n\n", t, "", Vec2::new(420., 420.));
+                let text = egui::pos2(100., 15.);
+                d.click(if from_text { text } else { d.cell(0, 0) });
+                for e in [Enabled, Preedit("도".into()), Preedit("동".into())] {
+                    d.frame(vec![Ime(e)]);
+                }
+                let next = d.cell(0, 1);
+                d.frame(vec![egui::Event::PointerMoved(next)]);
+                d.button(next, true);
+                d.button(next, false);
+                assert!(!d.ime_wanted(), "what makes Windows end the syllable");
+                d.frame(late.clone());
+                assert!(d.ime_wanted(), "for what is typed next");
+                let down = egui::Event::Key {
+                    key: Key::ArrowDown,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                };
+                let ended = if late.is_empty() { ends("동") } else { vec![] };
+                d.frame([ended, vec![down]].concat());
+                d.frame(vec![]);
+                assert_eq!(d.head(), Some(((1, 1), false)));
+                d.frame(vec![Ime(Enabled), Ime(Preedit("가".into()))]);
+                d.frame(ends("가"));
+                d.key(Key::Enter, Modifiers::NONE);
+                let left = if from_text { "" } else { "동" };
+                assert_eq!(texts(&d), [[left, "있던 글"], ["", "가"]]);
+                let first = d.body.lines().next();
+                assert_eq!(first, Some(if from_text { "앞동" } else { "앞" }));
+            }
+        }
+    }
+
     /// After a frame that took long, all that was typed comes at once.
     #[test]
     fn keys_do_the_same_however_they_are_spread_over_frames() {
