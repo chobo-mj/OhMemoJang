@@ -69,6 +69,12 @@ fn fill(doc: &mut Document, copy: Copied, scale: f32) -> Vec2 {
     room.min(ROOM)
 }
 
+/// The size of a sticker with that room for its content, whole on a monitor
+/// that leaves windows `work` points: with its tools and its corner.
+fn around(room: Vec2, work: Vec2) -> Vec2 {
+    (room + AROUND).min(work - Vec2::splat(28.))
+}
+
 impl App {
     /// The items chosen with "스티커로 띄우기" have been read.
     pub(crate) fn stickers_from_copies(&mut self) {
@@ -85,14 +91,17 @@ impl App {
             _ => String::new(),
         };
         let n = &mut self.data.notes[i];
-        let room = fill(&mut n.document, copy, studio::edge::main_scale());
+        let screen = studio::edge::screens().into_iter().next();
+        let scale = screen.as_ref().map_or(1., |s| s.scale);
+        let room = fill(&mut n.document, copy, scale);
         n.body = n.document.tabs[0].body.clone();
         n.has_image = n.document.has_images();
         n.title = title;
         let end = n.body.chars().count();
         n.document.requested_selection = Some(end..end);
         if let Some(w) = self.studio.windows.get_mut(&i) {
-            w.sticker_size = w.sticker_size.max(room + AROUND);
+            let work = screen.map_or(Vec2::INFINITY, |s| s.work.size() / s.scale);
+            w.sticker_size = w.sticker_size.max(around(room, work));
         }
         i
     }
@@ -180,11 +189,19 @@ mod tests {
         assert!(n.has_image && n.document.has_images());
         assert_eq!(n.title, "이미지 1600×400");
         let size = a.studio.windows[&i].sticker_size;
-        assert!(size.x > 600. && size.x < 700., "{size}");
+        assert!(size.x > 500. && size.x < 700., "{size}");
         assert!(size.y <= ROOM.y + AROUND.y, "{size}");
         // One that could not be read leaves its text.
         let i = a.sticker_from_copy(copied("image", "이미지", "https://a.b/c.png"));
         assert_eq!(a.data.notes[i].body, "https://a.b/c.png");
+    }
+
+    #[test]
+    fn its_sticker_is_whole_on_a_small_screen() {
+        // 1366 x 768 with letters at 125%.
+        let size = around(ROOM, Vec2::new(1092., 566.));
+        assert_eq!(size, Vec2::new(ROOM.x + AROUND.x, 538.));
+        assert_eq!(around(ROOM, Vec2::INFINITY), ROOM + AROUND);
     }
 
     /// Pictures of stickers made from a text, a table and a picture.
