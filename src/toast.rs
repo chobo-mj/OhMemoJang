@@ -463,6 +463,8 @@ mod tests {
     }
     #[test]
     fn presses_come_back_as_answers() {
+        let alone = crate::wake::ALONE.write();
+        let _alone = alone.unwrap_or_else(|e| e.into_inner());
         let _ = take_answers();
         answer("open:3");
         answer("snooze:4");

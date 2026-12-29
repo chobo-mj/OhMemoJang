@@ -615,6 +615,10 @@ mod rec {
             use std::os::windows::process::CommandExt;
             use std::process::{Command, Stdio};
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            if cfg!(test) {
+                // It would be the tests once more, not the program.
+                return None;
+            }
             let mut child = Command::new(std::env::current_exe().ok()?)
                 .arg(ARG)
                 .arg(std::process::id().to_string())

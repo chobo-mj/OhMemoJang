@@ -51,6 +51,10 @@ impl App {
         dialog: rfd::FileDialog,
         then: impl FnOnce(&mut App, PathBuf) + Send + 'static,
     ) {
+        if cfg!(test) {
+            // No window opens on the screen of whoever runs the tests.
+            return;
+        }
         if self.jobs.asking {
             self.toast = "열려 있는 파일 창을 먼저 닫아 주세요".into();
             return;

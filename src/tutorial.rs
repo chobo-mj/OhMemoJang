@@ -1133,6 +1133,10 @@ mod dim {
     }
 
     pub fn show(screen: [i32; 4], holes: &[[i32; 4]], rings: &[[i32; 4]]) {
+        if cfg!(test) {
+            // The screen belongs to whoever runs the tests.
+            return;
+        }
         // SAFETY: plain Win32 calls on a window of this (the UI) thread.
         unsafe {
             let mut h = WINDOW.load(Ordering::Relaxed) as HWND;

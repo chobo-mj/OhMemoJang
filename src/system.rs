@@ -364,6 +364,9 @@ pub fn log_crashes() {
 
 /// The Windows notification sound.
 pub fn alert_sound() {
+    if cfg!(test) {
+        return;
+    }
     #[cfg(windows)]
     // SAFETY: no pointers involved.
     unsafe {

@@ -35,6 +35,8 @@ mod perf_bench;
 #[cfg(test)]
 mod picture;
 mod prefs;
+#[cfg(test)]
+mod program_tests;
 mod project_dock;
 mod quit;
 mod refinements;
