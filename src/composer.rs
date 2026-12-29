@@ -1909,6 +1909,10 @@ fn content_impl(
                     if t.chars().any(|c| picture_id(c).is_some()) {
                         *t = strip_pictures(t);
                     }
+                    // An invisible letter would end every line.
+                    if t.contains("\r\n") {
+                        *t = t.replace("\r\n", "\n");
+                    }
                 }
             }
         });
@@ -7973,6 +7977,14 @@ mod inline_table_tests {
         assert!(before.ends_with("앞 문단\n"));
         doc.undo().unwrap();
         assert_eq!(doc.tabs[0].body, "메모 ");
+    }
+    /// The menu of a right click hands over the text as Windows keeps it.
+    #[test]
+    fn pasted_lines_end_like_written_ones() {
+        let (ctx, mut doc, mut body) = focused_memo("앞\n");
+        let paste = vec![egui::Event::Paste("한 줄\r\n두 줄\r\n".into())];
+        ui_frame(&ctx, &mut doc, &mut body, paste, 0.4);
+        assert_eq!(doc.tabs[0].body, "앞\n한 줄\n두 줄\n");
     }
     /// A memo's table has a hundred rows at most.
     #[test]
