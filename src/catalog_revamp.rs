@@ -1820,11 +1820,13 @@ impl App {
     }
 
     /// The memo being written in within the preview, or that was a moment
-    /// ago: on the way from the title to the text no field has the keyboard.
+    /// ago: on the way from the title to the text no field has the keyboard,
+    /// nor while a menu of its tools is open.
     pub(super) fn revamp_written_in(&mut self, ctx: &egui::Context) -> Option<usize> {
         let (id, field, at) = self.catalog.revamp.wrote.as_mut()?;
         let now = ctx.input(|i| i.time);
-        if ctx.memory(|m| m.focused()) == Some(*field) {
+        let menu = crate::float::open_now(ctx) || ctx.memory(|m| m.any_popup_open());
+        if menu || ctx.memory(|m| m.focused()) == Some(*field) {
             *at = now;
         }
         (now - *at < 1. && self.catalog.selected == Some(*id)).then_some(*id)

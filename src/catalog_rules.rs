@@ -2575,6 +2575,38 @@ mod tests {
         assert_eq!(a.catalog.assignments.get(&5), Some(&3));
     }
 
+    #[test]
+    fn a_memo_is_not_filed_while_a_menu_of_it_is_open() {
+        let mut a = app();
+        a.revamp_activity_loaded();
+        rule(&mut a, "회의", vec![title("회의")], to_folder(3));
+        a.catalog.m5.rules[0].mode = RunMode::Auto;
+        a.catalog.selected = Some(5);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        run(&mut a, &ctx, vec![]);
+        let out = run(&mut a, &ctx, vec![]);
+        click(&mut a, &ctx, in_preview(&out, "메모 5"));
+        typed(&mut a, &ctx, "회의");
+        let out = run(&mut a, &ctx, vec![]);
+        click(&mut a, &ctx, button(&out, "프로젝트 선택").unwrap());
+        assert!(crate::float::open_now(&ctx));
+        saved(&mut a, 5);
+        for k in 0..8 {
+            at_time(&mut a, &ctx, 60. + k as f64);
+        }
+        assert!(!a.catalog.assignments.contains_key(&5), "still at work");
+        assert!(crate::float::open_now(&ctx));
+        // A click beside the menu closes it.
+        let list = egui::pos2(600., 790.);
+        click(&mut a, &ctx, list);
+        assert!(!crate::float::open_now(&ctx));
+        for k in 0..3 {
+            at_time(&mut a, &ctx, 70. + k as f64);
+        }
+        assert_eq!(a.catalog.assignments.get(&5), Some(&3));
+    }
+
     /// The main window may stay open for days with the caret in a memo.
     #[test]
     fn a_memo_that_waits_for_the_rules_does_not_keep_the_program_awake() {
