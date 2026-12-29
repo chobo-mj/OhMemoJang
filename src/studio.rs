@@ -2351,8 +2351,11 @@ impl App {
             w.open_find(&self.data.notes[i].document, replace);
         }
         // Leave Escape available for egui menu buttons, which close their own
-        // menu state after this header handles the sticker shortcuts.
-        if ctx.input(|v| v.key_pressed(egui::Key::Escape) && v.modifiers.is_none()) {
+        // menu state after this header handles the sticker shortcuts. The
+        // cells of a table take it to end writing, and to be left.
+        if ctx.input(|v| v.key_pressed(egui::Key::Escape) && v.modifiers.is_none())
+            && !self.data.notes[i].document.keys_in_cells
+        {
             // The find bar goes first; the memo stays.
             if let Some(bar) = &mut w.find {
                 bar.close = true;

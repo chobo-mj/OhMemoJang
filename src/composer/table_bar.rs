@@ -86,12 +86,25 @@ fn place(view: Rect, table: Rect, cells: Rect, head: Rect, size: Vec2) -> egui::
     egui::pos2(x, bottom)
 }
 
-/// The mouse is on the bar as it was last drawn: a press there leaves the
-/// keyboard with the cells.
-pub(super) fn under_mouse(ctx: &egui::Context, id: Id) -> bool {
+/// The mouse is on the bar as it was last drawn.
+fn under_mouse(ctx: &egui::Context, id: Id) -> bool {
     let rect = ctx.data(|d| d.get_temp::<Rect>(id.with("bar")));
     let mouse = ctx.input(|i| i.pointer.interact_pos());
     rect.zip(mouse).is_some_and(|(r, p)| r.contains(p))
+}
+/// A press on the bar leaves the keyboard with the cells. Not the mouse that
+/// only rests there: something else may have the keyboard by now.
+pub(super) fn pressed(ctx: &egui::Context, id: Id) -> bool {
+    ctx.input(|i| i.pointer.any_pressed()) && under_mouse(ctx, id)
+}
+/// The wheel scrolls the memo also when the bar comes under the mouse.
+pub(super) fn pass_wheel(ui: &egui::Ui, id: Id) {
+    if under_mouse(ui.ctx(), id) {
+        let by = ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta));
+        if by != Vec2::ZERO {
+            ui.scroll_with_delta_animation(by, egui::style::ScrollAnimation::none());
+        }
+    }
 }
 
 fn popups(id: Id) -> [Id; 3] {
@@ -354,6 +367,8 @@ pub(super) mod tests {
         pub ctx: egui::Context,
         pub doc: Document,
         pub body: String,
+        /// The text of a field above the memo, if there is one.
+        pub field: Option<String>,
         size: Vec2,
         time: f64,
         out: Option<egui::PlatformOutput>,
@@ -368,6 +383,7 @@ pub(super) mod tests {
                 ctx: egui::Context::default(),
                 body: doc.tabs[0].body.clone(),
                 doc,
+                field: None,
                 size,
                 time: 0.,
                 out: None,
@@ -394,8 +410,13 @@ pub(super) mod tests {
                 ..Default::default()
             };
             BUTTONS.with(|b| b.borrow_mut().clear());
-            let (doc, body) = (&mut self.doc, &mut self.body);
+            let (doc, body, field) = (&mut self.doc, &mut self.body, &mut self.field);
             let out = self.ctx.run(input, |ctx| {
+                if let Some(text) = field {
+                    egui::TopBottomPanel::top("above").show(ctx, |ui| {
+                        ui.add(egui::TextEdit::singleline(text).id(Id::new("find")));
+                    });
+                }
                 egui::CentralPanel::default().show(ctx, |ui| {
                     show_with(ui, body, doc, "desk", 0.);
                 });
@@ -425,6 +446,18 @@ pub(super) mod tests {
                 modifiers,
             }]);
             self.frame(vec![]);
+        }
+        /// Turns the wheel over `at` until the memo rests.
+        pub fn wheel(&mut self, at: egui::Pos2, by: f32) {
+            self.frame(vec![egui::Event::PointerMoved(at)]);
+            self.frame(vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0., by),
+                modifiers: Modifiers::NONE,
+            }]);
+            for _ in 0..20 {
+                self.frame(vec![]);
+            }
         }
         pub fn text(&mut self, text: &str) {
             self.frame(vec![egui::Event::Text(text.into())]);
@@ -665,6 +698,321 @@ pub(super) mod tests {
         d.doc.add_tab();
         d.frame(vec![]);
         assert_eq!(bars(), 0);
+    }
+
+    /// One cell of a new memo selected.
+    fn desk(rows: usize, cols: usize, after: &str) -> Desk {
+        let table = Table::new(rows, cols);
+        let mut d = Desk::new("앞\n\n\n", table, after, Vec2::new(420., 420.));
+        d.click(d.cell(0, 0));
+        d
+    }
+    fn texts(d: &Desk) -> Vec<Vec<&str>> {
+        let rows = d.table().unwrap().cells.iter();
+        rows.map(|r| r.iter().map(|c| c.text.as_str()).collect())
+            .collect()
+    }
+    const CTRL: Modifiers = Modifiers {
+        ctrl: true,
+        command: true,
+        ..Modifiers::NONE
+    };
+
+    #[test]
+    fn escape_leaves_the_keyboard_with_the_cells_and_then_with_the_text() {
+        let mut d = desk(3, 2, "\n뒤");
+        d.key(Key::B, CTRL);
+        d.key(Key::F2, Modifiers::NONE);
+        d.text("가");
+        d.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(d.head(), Some(((0, 0), false)));
+        // Not only for a moment.
+        for _ in 0..10 {
+            d.frame(vec![]);
+        }
+        assert!(d.tool("더보기").is_some());
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(d.head(), Some(((1, 0), false)));
+        d.text("나");
+        d.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(texts(&d), [["", ""], ["나", ""], ["", ""]]);
+        // Out of the table: on behind it, where Ctrl+Z goes on too.
+        d.key(Key::Escape, Modifiers::NONE);
+        d.text("글");
+        assert_eq!(strip_pictures(&d.body), "앞\n\n\n글\n뒤");
+        for _ in 0..3 {
+            d.key(Key::Z, CTRL);
+        }
+        assert_eq!(d.doc.undo_steps(), 0);
+        assert_eq!(d.table().unwrap().cells[0][0], Cell::plain());
+    }
+
+    #[test]
+    fn a_table_pasted_into_a_cell_being_written_is_undone_by_a_key() {
+        let mut d = desk(2, 2, "");
+        d.key(Key::F2, Modifiers::NONE);
+        d.text("가");
+        d.frame(vec![egui::Event::Paste("a\tb\r\nc\td\r\n".into())]);
+        d.frame(vec![]);
+        assert_eq!(texts(&d), [["a", "b"], ["c", "d"]]);
+        d.key(Key::Z, CTRL);
+        assert_eq!(texts(&d), [["", ""], ["", ""]]);
+    }
+
+    #[test]
+    fn steps_of_a_table_are_undone_from_another_tab_too() {
+        let mut d = desk(2, 2, "");
+        d.key(Key::B, CTRL);
+        d.key(Key::I, CTRL);
+        d.doc.add_tab();
+        d.doc.requested_tab = Some(1);
+        d.doc.requested_selection = Some(0..0);
+        d.frame(vec![]);
+        for left in [1, 0] {
+            d.key(Key::Z, CTRL);
+            assert_eq!((d.doc.active, d.doc.undo_steps()), (0, left));
+        }
+        d.key(Key::Y, CTRL);
+        d.key(Key::Y, CTRL);
+        let format = &d.table().unwrap().cells[0][0].format;
+        assert!(format.bold && format.italic);
+    }
+
+    #[test]
+    fn a_sticker_stays_open_for_the_escapes_of_its_table() {
+        use crate::picture::Camera;
+        let mut a = crate::App::sample(chrono::Local::now().date_naive());
+        let mut n = crate::Note::new("표", None, 0);
+        n.document.tabs[0].insert_table(0..0, Table::new(2, 2));
+        n.body = n.document.tabs[0].body.clone();
+        a.data.notes.push(n);
+        let id = a.data.notes.len() - 1;
+        a.studio.open(id, None);
+        a.studio.windows.get_mut(&id).unwrap().mode = crate::studio::Mode::Sticker;
+        let mut cam = Camera::new(Vec2::splat(20.));
+        cam.size_of("표", Vec2::new(300., 240.));
+        let mut run = |frames: Vec<Vec<egui::Event>>| {
+            for events in frames {
+                cam.send("표", events);
+                cam.frame(vec![], |ctx| {
+                    a.theme(ctx);
+                    a.detached_note(ctx);
+                });
+            }
+            let selected = a.data.notes[id].document.tsel.is_some();
+            (a.studio.windows[&id].open, selected)
+        };
+        run(vec![vec![]; 4]);
+        let grid = LAST_TABLE_RECT.with(|r| r.get()).unwrap();
+        run(Camera::click(grid.min + Vec2::new(20., 16.)).into());
+        run(vec![vec![egui::Event::Text("가".into())], vec![], vec![]]);
+        let escape = || {
+            let key = |pressed| egui::Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            vec![vec![key(true)], vec![key(false)]]
+        };
+        // Written no longer, selected no longer; then two are for the memo.
+        for want in [(true, true), (true, false), (true, false), (false, false)] {
+            assert_eq!(run(escape()), want);
+        }
+    }
+
+    #[test]
+    fn a_korean_word_can_be_typed_on_a_selected_cell() {
+        use egui::{Event::Ime, ImeEvent::*};
+        let mut d = desk(2, 2, "");
+        assert!(d.ime_wanted(), "or Windows sends Latin letters");
+        for (events, seen) in [
+            (vec![Ime(Enabled), Ime(Preedit("ㄱ".into()))], ""),
+            (vec![Ime(Preedit("가".into()))], "가"),
+            (vec![Ime(Preedit("간".into()))], "간"),
+            (
+                vec![
+                    Ime(Disabled),
+                    Ime(Commit("가".into())),
+                    Ime(Disabled),
+                    Ime(Enabled),
+                    Ime(Preedit("나".into())),
+                ],
+                "가나",
+            ),
+            (
+                vec![Ime(Disabled), Ime(Commit("나".into())), Ime(Disabled)],
+                "가나",
+            ),
+        ] {
+            d.frame(events);
+            assert_eq!(d.table().unwrap().cells[0][0].text, seen);
+            assert!(d.ime_wanted());
+        }
+        d.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(texts(&d), [["가나", ""], ["", ""]]);
+        assert_eq!((d.head(), d.doc.undo_steps()), (Some(((1, 0), false)), 1));
+    }
+
+    /// After a frame that took long, all that was typed comes at once.
+    #[test]
+    fn keys_do_the_same_however_they_are_spread_over_frames() {
+        use egui::{Event::Ime, ImeEvent::*};
+        let tap = |key: Key, modifiers: Modifiers, text: &str| {
+            let of = |pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            };
+            let mut events = vec![of(true), of(false)];
+            if !text.is_empty() {
+                events.insert(1, egui::Event::Text(text.into()));
+            }
+            events
+        };
+        let enter = tap(Key::Enter, Modifiers::NONE, "");
+        let syllable = vec![
+            Ime(Enabled),
+            Ime(Preedit("ㄱ".into())),
+            Ime(Preedit("가".into())),
+            Ime(Disabled),
+            Ime(Commit("가".into())),
+            Ime(Disabled),
+        ];
+        let kinds = [
+            tap(Key::A, Modifiers::NONE, "a"),
+            tap(Key::Num7, Modifiers::NONE, "7"),
+            syllable,
+            enter.clone(),
+            tap(Key::Tab, Modifiers::NONE, ""),
+            tap(Key::ArrowDown, Modifiers::NONE, ""),
+            tap(Key::ArrowUp, Modifiers::NONE, ""),
+            tap(Key::Delete, Modifiers::NONE, ""),
+            tap(Key::B, CTRL, ""),
+            [enter.clone(), tap(Key::Z, CTRL, "")].concat(),
+        ];
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut rnd = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 20) as usize % n
+        };
+        // The keys, and each how many frames apart (none: all in one).
+        let mut run = |keys: &[egui::Event], split: usize| {
+            let mut d = desk(4, 3, "");
+            let mut together = vec![];
+            for e in keys {
+                together.push(e.clone());
+                if split > 0 && rnd(split) == 0 {
+                    d.frame(std::mem::take(&mut together));
+                    if split == 1 {
+                        d.frame(vec![]);
+                    }
+                }
+            }
+            d.frame(together);
+            for _ in 0..keys.len() {
+                d.frame(vec![]);
+            }
+            (d.table().unwrap().cells.clone(), d.head())
+        };
+        // "12", down, "45", down, "7".
+        let line = |t: &str| tap(Key::A, Modifiers::NONE, t);
+        let known = [line("12"), enter.clone(), line("45"), enter, line("7")].concat();
+        let (cells, head) = run(&known, 0);
+        assert_eq!(head, Some(((2, 0), true)));
+        assert_eq!(
+            [0, 1, 2].map(|r| cells[r][0].text.as_str()),
+            ["12", "45", "7"]
+        );
+        let mut pick = {
+            let mut n = 7;
+            move || {
+                n = (n * 31 + 11) % 1009;
+                kinds[n % kinds.len()].clone()
+            }
+        };
+        for _ in 0..12 {
+            let keys: Vec<_> = (0..12).flat_map(|_| pick()).collect();
+            let want = run(&keys, 1);
+            for split in [0, 3] {
+                assert_eq!(run(&keys, split), want, "{keys:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_table_larger_than_the_window_follows_the_keyboard() {
+        let mut d = desk(30, 8, "\n뒤");
+        let seen = |d: &Desk, row: usize| {
+            let top = d.grid().top() + row as f32 * 33.;
+            top >= 8. && top + 32. <= 380.
+        };
+        for _ in 0..24 {
+            d.key(Key::ArrowDown, Modifiers::NONE);
+        }
+        for _ in 0..12 {
+            d.frame(vec![]);
+        }
+        assert_eq!(d.head(), Some(((24, 0), false)));
+        assert!(seen(&d, 24), "{:?}", d.grid());
+        // The last column as well: there a click finds it.
+        for _ in 0..7 {
+            d.key(Key::Tab, Modifiers::NONE);
+        }
+        for _ in 0..12 {
+            d.frame(vec![]);
+        }
+        let row = d.grid().top() + 23. * 33. + 16.;
+        d.click(egui::pos2(380., row));
+        assert_eq!(d.head(), Some(((23, 7), false)));
+        // Scrolled away with the wheel it stays so until something is typed.
+        d.key(Key::ArrowDown, Modifiers::NONE);
+        d.wheel(egui::pos2(200., 200.), 2000.);
+        assert!(!seen(&d, 24));
+        d.text("가");
+        for _ in 0..12 {
+            d.frame(vec![]);
+        }
+        assert!(seen(&d, 24), "{:?}", d.grid());
+        assert_eq!(texts(&d)[24][7], "가");
+    }
+
+    #[test]
+    fn the_wheel_goes_on_when_the_bar_comes_under_the_mouse() {
+        let lines = "\n글".repeat(60);
+        let mut d = desk(2, 2, &lines);
+        let bar = d.tool("표 복사").unwrap();
+        let top = d.grid().top();
+        d.wheel(bar, -40.);
+        assert!((d.grid().top() - (top - 40.)).abs() < 1., "{:?}", d.grid());
+        // Not over other text once its table is out of view.
+        assert!(d.tool("더보기").is_some());
+        d.wheel(egui::pos2(300., 300.), -300.);
+        assert!(d.tool("더보기").is_none());
+        d.wheel(egui::pos2(300., 300.), 400.);
+        assert!(d.tool("더보기").is_some(), "and back with it");
+        assert_eq!(d.head(), Some(((0, 0), false)));
+    }
+
+    #[test]
+    fn the_mouse_that_rests_on_the_bar_does_not_take_the_keyboard() {
+        let mut d = desk(2, 2, "");
+        d.text("가");
+        d.press("표 복사");
+        // The bar for finding opens: what is typed now is for it.
+        let find = Id::new("find");
+        d.ctx.memory_mut(|m| m.request_focus(find));
+        d.field = Some(String::new());
+        for text in ["찾", "기"] {
+            d.text(text);
+        }
+        assert_eq!(d.field.as_deref(), Some("찾기"));
+        assert_eq!(texts(&d), [["가", ""], ["", ""]]);
     }
 
     #[test]

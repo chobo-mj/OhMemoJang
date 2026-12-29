@@ -902,6 +902,13 @@ impl Memory {
         self.focus_mut().focused_widget = Some(FocusWidget::new(id));
     }
 
+    /// OhMemoJang: [`Self::request_focus`] with the keys the widget keeps for itself. The filter
+    /// can be set by [`Self::set_focus_lock_filter`] only one frame later: an arrow, tab or
+    /// escape that comes before that moves the focus away again.
+    pub fn request_focus_with(&mut self, id: Id, filter: EventFilter) {
+        self.focus_mut().focused_widget = Some(FocusWidget { id, filter });
+    }
+
     /// Surrender keyboard focus for a specific widget.
     /// See also [`crate::Response::surrender_focus`].
     #[inline(always)]
