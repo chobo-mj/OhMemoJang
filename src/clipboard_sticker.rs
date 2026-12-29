@@ -25,7 +25,7 @@ fn pieces(copy: &Copied) -> Vec<Piece> {
             return vec![Piece::Table(table)];
         }
     }
-    vec![Piece::Text(composer::strip_pictures(&text))]
+    vec![Piece::Text(text)]
 }
 
 /// Puts a copy into an empty document. Returns the room it would like.
@@ -45,7 +45,9 @@ fn fill(doc: &mut Document, copy: Copied, scale: f32) -> Vec2 {
     for piece in pieces(&copy) {
         match piece {
             Piece::Text(text) => {
-                tab.body.push_str(&text);
+                // The letters that stand for pictures and tables come only
+                // from those put in here.
+                tab.body.push_str(&composer::strip_pictures(&text));
                 after_table = false;
             }
             Piece::Table(table) => {
@@ -156,6 +158,16 @@ mod tests {
         let text = composer::strip_pictures(&n.body);
         assert!(text.contains('앞') && text.contains('뒤'), "{text:?}");
         assert!(n.title.is_empty(), "an empty first row names nothing");
+
+        // Symbol fonts use the letters that stand for blocks in a memo.
+        let stray = composer::placeholder(0);
+        copy = copied("table", "", "");
+        copy.html = Some(format!(
+            "<p>{stray} 앞</p><table><tr><td>이름</td><td>값</td></tr></table>"
+        ));
+        let i = a.sticker_from_copy(copy);
+        let marks = a.data.notes[i].body.matches(stray).count();
+        assert_eq!(marks, 1, "the table shows once, in its own place");
     }
 
     #[test]

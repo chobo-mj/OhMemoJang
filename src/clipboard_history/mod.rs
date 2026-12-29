@@ -1008,6 +1008,12 @@ mod page_tests {
         });
         assert_eq!(asked, Some(2));
         assert!(h.detail.is_none(), "the row itself was not chosen");
+        // The second click of a double click is no second sticker.
+        for pressed in [true, false] {
+            t += 0.05;
+            frame(&mut h, &ctx, t, vec![press(pressed)]);
+        }
+        assert!(!cmds.try_iter().any(|c| matches!(c, Cmd::Take(_))));
         let copied = Copied {
             kind: "text".into(),
             summary: "s2".into(),
