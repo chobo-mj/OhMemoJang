@@ -2098,6 +2098,8 @@ fn content_impl(
                 .hint_text("여기에 메모하세요…")
                 .layouter(&mut layouter)
                 .painted_rows(&mut painted)
+                // `Document::undo` is the history of the text.
+                .own_undo(false)
                 .show(ui);
             ui.visuals_mut().selection.bg_fill = soft;
             if requested_focus {
@@ -8104,6 +8106,23 @@ mod inline_table_tests {
                 assert!(contrast(link, *paper) > 4.5, "{link:?} on {name}");
             }
         }
+    }
+    /// The field's own history would hold the whole text for every place the
+    /// caret rested at, also after the memo was closed.
+    #[test]
+    fn reading_a_memo_keeps_no_copies_of_it() {
+        let (ctx, mut doc, mut body) = focused_memo("한 줄\n두 줄");
+        for k in 0..6 {
+            doc.requested_selection = Some(k..k);
+            for wait in [0.1, 1.5] {
+                let time = 1. + 2. * k as f64 + wait;
+                ui_frame(&ctx, &mut doc, &mut body, vec![], time);
+            }
+        }
+        let text = ctx.memory(|m| m.focused()).expect("the text is focused");
+        let state = egui::TextEdit::load_state(&ctx, text).unwrap();
+        let elsewhere = (CCursorRange::one(CCursor::new(9)), String::new());
+        assert!(!state.undoer().has_undo(&elsewhere), "{:?}", state.undoer());
     }
     /// The IME hands over the syllable it still composed together with the
     /// key that ends it.
