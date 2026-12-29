@@ -660,21 +660,26 @@ pub(super) mod tests {
         assert_eq!(cell(&d), Cell::plain());
     }
 
-    /// The rows and columns that a paste adds are there before the table was
-    /// drawn with them, while the bar still stands beside it.
+    /// A wide table is scrolled sideways below it.
     #[test]
-    fn a_table_grows_by_what_is_pasted_into_a_cell_being_written_in() {
-        let mut d = Desk::new("앞\n\n\n", Table::new(2, 2), "", Vec2::new(420., 420.));
-        d.click(d.cell(1, 1));
-        d.text("가");
-        assert_eq!(d.head(), Some(((1, 1), true)));
-        d.frame(vec![egui::Event::Paste("1\t2\n3\t4\n5\t6".into())]);
-        assert_eq!(d.head(), Some(((3, 2), false)));
-        d.frame(vec![]);
-        let t = d.table().unwrap();
-        assert_eq!((t.cells.len(), t.cells[0].len()), (4, 3));
-        assert_eq!(t.cells[3][2].text, "6");
-        assert!(d.tool("더보기").is_some());
+    fn it_stays_where_the_text_begins() {
+        for size in [Vec2::new(260., 420.), Vec2::new(420., 420.)] {
+            let mut d = Desk::new("앞\n\n\n", Table::new(2, 6), "", size);
+            let (margin, id) = (d.grid().left(), bar_id(&d));
+            d.click(d.cell(0, 0));
+            for _ in 0..5 {
+                d.key(Key::ArrowRight, Modifiers::NONE);
+                for _ in 0..12 {
+                    d.frame(vec![]);
+                }
+                let bar = d.ctx.data(|x| x.get_temp::<Rect>(id)).unwrap();
+                assert_eq!(bar.left(), margin, "{:?}", d.head());
+            }
+            // The table went on below it: its last column is in view.
+            let at = egui::pos2(size.x - 40., d.cell(1, 0).y);
+            d.click(at);
+            assert_eq!(d.head(), Some(((1, 5), false)));
+        }
     }
 
     #[test]

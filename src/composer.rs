@@ -5564,6 +5564,7 @@ fn table_widget(
     let keep = sel.is_some() && (cx.keep || table_bar::pressed(ui.ctx(), gid));
     let view = ui.clip_rect();
     let mut origin = ui.cursor().min;
+    let margin = origin.x;
     egui::ScrollArea::horizontal()
         .id_salt(id.with(("table_scroll", tab, bi)))
         .drag_to_scroll(false)
@@ -6207,7 +6208,8 @@ fn table_widget(
             let rng = s.range(t);
             let bar = table_bar::Bar {
                 id: gid,
-                table,
+                // Where the text begins, also when it is scrolled sideways.
+                table: table.with_min_x(table.left().max(margin)),
                 cells: place(rng),
                 head: place(te::span_rect(t, s.head.0, s.head.1)),
                 view,
