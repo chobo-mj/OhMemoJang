@@ -2917,7 +2917,9 @@ fn text_format(f: &Format, font: &FontId, bold_font: &FontId, color: Color32) ->
 /// A web address in the text.
 /// `ink` is the color of the text around it.
 fn link_format(format: &mut TextFormat, ink: Color32) {
-    let link = link_color(ink);
+    // Highlighters are bright, whatever the theme.
+    let marked = format.background != Color32::TRANSPARENT;
+    let link = link_color(if marked { Color32::BLACK } else { ink });
     format.color = link;
     format.underline = Stroke::new(1.0_f32, link);
 }
@@ -2972,7 +2974,7 @@ fn layout(
         let mut format = text_format(f, &font, &bold_font, color);
         let end = byte + ch.len_utf8();
         // Automatic link emphasis uses the URL's exact lexical extent.
-        if ch.is_whitespace() {
+        if ends_address(ch) {
             let rest = &text[end..];
             token_is_link = rest.starts_with("https://") || rest.starts_with("http://");
         } else if token_is_link {
@@ -3019,10 +3021,10 @@ fn layout_reference(
             ..Default::default()
         };
         // Automatic link emphasis uses the URL's exact lexical extent.
-        if ch.is_whitespace() {
+        if ends_address(ch) {
             token_start = byte + ch.len_utf8();
         }
-        if !ch.is_whitespace()
+        if !ends_address(ch)
             && (text[token_start..].starts_with("https://")
                 || text[token_start..].starts_with("http://"))
         {
@@ -6144,11 +6146,16 @@ fn transform_spans(before: &str, after: &str, spans: &mut Vec<Span>, typing: &Fo
         });
     }
 }
+/// No web address goes on with this letter: a space, or the place of a
+/// picture or a table.
+fn ends_address(c: char) -> bool {
+    c.is_whitespace() || picture_id(c).is_some()
+}
 /// The web address (as [`urls`] finds them) at character `at`, or ending
 /// right before it (a click on an address's last letter can land after it).
 fn url_at(text: &str, at: usize) -> Option<String> {
     let chars: Vec<char> = text.chars().collect();
-    let inside = |i: usize| chars.get(i).is_some_and(|c| !c.is_whitespace());
+    let inside = |i: usize| chars.get(i).is_some_and(|c| !ends_address(*c));
     let at = if inside(at) {
         at
     } else if at > 0 && inside(at - 1) {
@@ -7432,6 +7439,19 @@ mod tests {
         );
         assert_eq!(url_at("", 0), None);
         assert_eq!(url_at("a  b", 2), None, "between spaces");
+        // A picture or a table right behind it is no part of it.
+        let text = format!("https://a.com/x{}설명", placeholder(0));
+        assert_eq!(url_at(&text, 3), a);
+        assert_eq!(url_at(&text, 15), a, "right after it");
+        assert_eq!(url_at(&text, 17), None, "behind the picture");
+        let text = format!("설명{}https://a.com/x", placeholder(0));
+        assert_eq!(url_at(&text, 5), a, "right behind a picture");
+        let font = FontId::proportional(14.);
+        let ink = Color32::BLACK;
+        let job = layout(&text, &[], &Format::default(), font.clone(), font, ink);
+        let blue = job.sections.iter().map(|s| s.format.color != ink);
+        let as_shown: Vec<bool> = (0..text.chars().count()).map(|k| k > 2).collect();
+        assert_eq!(blue.collect::<Vec<_>>(), as_shown);
     }
     #[test]
     fn select_all_from_the_menu_stays_on_the_tab_shown() {
@@ -8008,6 +8028,19 @@ mod inline_table_tests {
         }
         let (light_ink, dark_paper) = (Color32::from_gray(230), Color32::from_gray(32));
         assert!(contrast(link_color(light_ink), dark_paper) > 6.);
+        // Highlighters are bright on every paper.
+        for ink in [ink, light_ink] {
+            for (k, (name, paper)) in HIGHLIGHTS.iter().enumerate().skip(1) {
+                let format = Format {
+                    highlight: k as u8,
+                    ..Default::default()
+                };
+                let font = FontId::proportional(14.);
+                let link = layout("https://a.b", &[], &format, font.clone(), font, ink);
+                let link = link.sections[0].format.color;
+                assert!(contrast(link, *paper) > 4.5, "{link:?} on {name}");
+            }
+        }
     }
     #[test]
     fn a_paste_after_a_lost_ime_commit_still_makes_a_table() {
