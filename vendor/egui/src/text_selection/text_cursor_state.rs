@@ -342,6 +342,12 @@ pub fn cursor_rect(galley: &Galley, cursor: &Cursor, row_height: f32) -> Rect {
     // Handle completely empty galleys
     cursor_pos.max.y = cursor_pos.max.y.at_least(cursor_pos.min.y + row_height);
 
+    // OhMemoJang: a picture or a table can make its row many times as high. The letters stand at
+    // the bottom of it, and so does the cursor.
+    if cursor_pos.height() > 3. * row_height {
+        cursor_pos.min.y = cursor_pos.max.y - 1.2 * row_height;
+    }
+
     cursor_pos = cursor_pos.expand(1.5); // slightly above/below row
 
     cursor_pos
