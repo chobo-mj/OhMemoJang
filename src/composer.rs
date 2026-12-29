@@ -611,6 +611,24 @@ enum UndoKind {
     },
 }
 impl UndoKind {
+    /// The memory it takes, about.
+    fn bytes(&self) -> usize {
+        let of_text = |text: &str, spans: &[Span]| text.len() + size_of_val(spans);
+        let of_table = |t: &Table| {
+            let cells = t.cells.iter().flatten();
+            cells.map(|c| size_of::<Cell>() + c.text.len()).sum()
+        };
+        match self {
+            Self::Body { text, spans, .. } | Self::TableInserted { text, spans, .. } => {
+                of_text(text, spans)
+            }
+            Self::Style { spans, .. } => size_of_val(&spans[..]),
+            Self::Table { table, .. } => of_table(table),
+            Self::TableDeleted {
+                table, text, spans, ..
+            } => of_table(table) + of_text(text, spans),
+        }
+    }
     fn tab(&self) -> usize {
         match self {
             Self::Body { tab, .. }
@@ -642,11 +660,11 @@ impl Clone for UndoStack {
 }
 impl UndoStack {
     const MAX: usize = 200;
+    /// What all steps may take together. One of a long memo holds its whole
+    /// text, and they stay when its window is closed.
+    const MAX_BYTES: usize = 32 << 20;
     fn push(&mut self, label: &'static str, kind: UndoKind, now: f64) {
         self.redo.clear();
-        if self.entries.len() >= Self::MAX {
-            self.entries.remove(0);
-        }
         self.next += 1;
         self.entries.push(UndoEntry {
             seq: self.next,
@@ -654,6 +672,14 @@ impl UndoStack {
             kind,
             at: now,
         });
+        let mut bytes = 0;
+        let fits = |e: &&UndoEntry| {
+            bytes += e.kind.bytes();
+            bytes <= Self::MAX_BYTES
+        };
+        let last = self.entries.iter().rev().take(Self::MAX);
+        let kept = last.take_while(fits).count().max(1);
+        self.entries.drain(..self.entries.len() - kept);
     }
     /// Typing in the same tab within a second of the last change is one step.
     fn push_body(&mut self, tab: usize, text: String, spans: Vec<Span>, now: f64) {
@@ -6720,6 +6746,25 @@ mod tests {
         frame(&mut doc, None, false);
         // The next one is for the text: its lines move.
         assert_eq!(frame(&mut doc, Some(Key::Tab), false), "  가나 다\n  라");
+    }
+    #[test]
+    fn the_steps_of_a_very_long_memo_do_not_fill_the_memory() {
+        let steps = |text: &str, count: usize| {
+            let mut undo = UndoStack::default();
+            for k in 0..count {
+                undo.push_body(0, text.to_owned(), vec![], 2. * k as f64);
+            }
+            undo.len()
+        };
+        // Those of all other memos are kept, as many as ever.
+        assert_eq!(steps("가나다", 230), 200);
+        assert_eq!(steps(&"가".repeat(50_000), 230), 200);
+        // A step holds the whole text.
+        let long = "가".repeat(400_000);
+        let kept = steps(&long, 100);
+        assert!(kept >= 20 && kept * long.len() <= 32 << 20, "{kept}");
+        // The last one is always there.
+        assert_eq!(steps(&"가".repeat(20_000_000), 3), 1);
     }
     #[test]
     fn replacing_everywhere_in_a_long_memo_is_done_at_once() {
