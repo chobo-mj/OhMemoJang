@@ -1828,6 +1828,12 @@ fn content_impl(
     if doc.used_in != Some(window) && (used || doc.used_in.is_none()) {
         doc.leave_cells(now);
         doc.used_in = Some(window);
+        // The first key may be a shortcut: it is for what is selected here.
+        let state = egui::TextEdit::load_state(ui.ctx(), id.with(("text", doc.active)));
+        if let Some(r) = state.and_then(|s| s.cursor.char_range()) {
+            let [a, b] = r.sorted();
+            doc.selection = a.index..b.index;
+        }
     }
     let here = doc.used_in == Some(window);
     if requested.is_some() || requested_tab.is_some() {
@@ -9340,6 +9346,14 @@ mod inline_table_tests {
             let cell = |t: &Table| t.cells[0][0].text == text;
             assert!(matches!(&doc.tabs[0].blocks[0], Block::Table(t) if cell(t)));
         }
+        // Each has a selection of its own, also for the first key in it.
+        for _ in 0..3 {
+            run("sticker", click(line)[1..].to_vec());
+        }
+        run("", click(line));
+        let doc = run("sticker", vec![vec![key(Key::B, ctrl)], vec![]]);
+        let bold = doc.tabs[0].spans.first().map(|s| s.range.clone());
+        assert_eq!(bold, Some(0..4));
     }
 
     #[test]
