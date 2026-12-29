@@ -193,6 +193,11 @@ fn empty_galley() -> Galley {
 impl Flow {
     /// The text laid out: what `epaint` makes of it, but without meshes.
     pub fn galley(&mut self, fonts: &Fonts, text: &str, look: &Look, width: f32) -> Arc<Galley> {
+        #[cfg(test)]
+        if flow_tests::BY_EGUI.get() {
+            self.galley = flow_tests::reference(fonts, text, look, width);
+            return self.galley.clone();
+        }
         let atlas = fonts.texture_atlas();
         let pixels_per_point = fonts.pixels_per_point();
         let letters_kept = self.look.as_ref().is_some_and(|l| l.same_letters(look))
@@ -686,6 +691,10 @@ impl Flow {
     /// The rows between two heights, ready to be painted in the place of the
     /// whole text, and the number of the first of them.
     pub fn painted(&mut self, y: Rangef) -> (Arc<Galley>, usize) {
+        #[cfg(test)]
+        if flow_tests::BY_EGUI.get() {
+            return (self.galley.clone(), 0);
+        }
         let whole = &self.galley;
         // Letters can reach out of their row.
         let from = (whole.rows.partition_point(|r| r.max_y() < y.min)).saturating_sub(2);
