@@ -2186,10 +2186,13 @@ fn content_impl(
     // else in other programs.
     ui.output_mut(|o| {
         o.commands.retain_mut(|command| match command {
-            egui::OutputCommand::CopyText(text) => {
-                *text = strip_pictures(text);
-                !text.is_empty()
-            }
+            egui::OutputCommand::CopyText(text) => match text_to_copy(text) {
+                Some(own) => {
+                    *text = own;
+                    true
+                }
+                None => false,
+            },
             _ => true,
         });
     });
@@ -2828,20 +2831,13 @@ pub fn view(ui: &mut egui::Ui, legacy: &str, doc: &Document, id: impl Hash) {
     } else {
         tab.body.as_str()
     };
-    // Pictures and tables stand below the text: there is no place for them in it.
-    let places = placeholders(body);
-    let body = &strip_pictures(body);
-    let mut spans = tab.spans.clone();
-    for s in &mut spans {
-        for at in [&mut s.range.start, &mut s.range.end] {
-            *at -= places.partition_point(|(place, ..)| place < at);
-        }
-    }
+    // Pictures and tables stand below the text.
+    let body = &places_as_spaces(body);
     let font = font_id(ui, doc.font_size, &doc.font_name, false);
     let bold = font_id(ui, doc.font_size, &doc.font_name, true);
     let mut job = layout(
         body,
-        &spans,
+        &tab.spans,
         &Format::default(),
         font.clone(),
         bold.clone(),
@@ -6140,6 +6136,17 @@ pub fn is_picture(c: char) -> bool {
 pub fn strip_pictures(text: &str) -> String {
     text.chars().filter(|c| picture_id(*c).is_none()).collect()
 }
+/// The text with a space where a picture or a table is: that keeps the words
+/// around it apart.
+fn places_as_spaces(text: &str) -> String {
+    let own = |c| if picture_id(c).is_some() { ' ' } else { c };
+    text.chars().map(own).collect()
+}
+/// What is copied of a selected text; `None`: only pictures and tables.
+fn text_to_copy(text: &str) -> Option<String> {
+    let out = places_as_spaces(text);
+    (out == text || !out.trim().is_empty()).then_some(out)
+}
 /// A new line as other programs write it: Windows, and Word and PowerPoint
 /// inside a paragraph. In a memo it would be a box, or cannot be seen at all.
 const OTHER_BREAKS: [char; 6] = ['\r', '\u{B}', '\u{C}', '\u{85}', '\u{2028}', '\u{2029}'];
@@ -8165,9 +8172,9 @@ mod inline_table_tests {
     fn the_places_of_pictures_and_tables_are_neither_copied_nor_seen() {
         let picture = Picture::from_rgba(0, "p".into(), vec![9; 16], [2, 2], 1., false);
         let mut tab = Document::default();
-        tab.tabs[0].body = "앞뒤 굵게".into();
-        tab.tabs[0].insert_picture(1..1, picture);
-        tab.tabs[0].insert_table(3..3, Table::new(1, 1));
+        tab.tabs[0].body = "http://a.b뒤 굵게".into();
+        tab.tabs[0].insert_picture(10..10, picture);
+        tab.tabs[0].insert_table(12..12, Table::new(1, 1));
         let body = tab.tabs[0].body.clone();
         assert_eq!(body.chars().filter(|c| is_picture(*c)).count(), 2);
         let bold = Format {
@@ -8175,7 +8182,7 @@ mod inline_table_tests {
             ..Default::default()
         };
         tab.tabs[0].spans = vec![Span {
-            range: 5..7,
+            range: 14..16,
             format: bold,
         }];
         let (ctx, mut doc, mut written) = focused_memo("");
@@ -8212,12 +8219,18 @@ mod inline_table_tests {
                 }));
             }
         }
-        assert_eq!(copied, ["앞뒤 굵게"]);
+        // The address is still one of its own.
+        assert_eq!(copied, ["http://a.b 뒤  굵게"]);
         let text = seen.first().expect("the comment is drawn");
-        assert_eq!(text.text(), "앞뒤 굵게");
-        let family = |k: usize| &text.job.sections[k].format.extra_letter_spacing;
-        let bold: Vec<bool> = (0..5).map(|k| *family(k) > 0.).collect();
-        assert_eq!(bold, [false, false, false, true, true]);
+        assert_eq!(text.text(), "http://a.b 뒤  굵게");
+        let sections = text.job.sections.iter();
+        let bold: Vec<bool> = sections
+            .map(|s| s.format.extra_letter_spacing > 0.)
+            .collect();
+        assert_eq!(bold.iter().position(|b| *b), Some(14));
+        // A picture alone is no text: what was copied before stays.
+        assert!(text_to_copy("\u{E000}\n").is_none());
+        assert_eq!(text_to_copy(" ").as_deref(), Some(" "));
     }
     /// A memo's table has a hundred rows at most.
     #[test]
