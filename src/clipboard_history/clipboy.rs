@@ -597,7 +597,7 @@ impl Clipboy {
             acts.push(Act::Paste(m.id));
         } else if copy_r.clicked() {
             acts.push(Act::Copy(m.id));
-        } else if sticker_r.clicked() {
+        } else if sticker_r.clicked() && !sticker_r.double_clicked() {
             acts.push(Act::Sticker(m.id));
         } else if pin_r.clicked() {
             acts.push(Act::Pin(m.id, !m.pinned));

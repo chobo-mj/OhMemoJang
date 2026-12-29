@@ -762,6 +762,171 @@ fn one_that_is_out_is_drawn_and_one_in_its_tab_is_not() {
     assert!(desk.dock(0).is_none() && desk.dock(1).is_some());
 }
 
+#[test]
+fn a_pinned_memo_of_a_tab_is_one_of_the_stickers_on_the_desktop() {
+    let mut desk = Desk::new(&[Mode::Sticker, Mode::Sticker, Mode::Sticker], true);
+    desk.w(2).leave_edge(false);
+    desk.app.data.notes[0].topmost = true;
+    desk.away(2.);
+    // Win+D keeps it in sight like any other, and new windows do not cover
+    // it; the one in its tab is not there.
+    assert_eq!(desk.app.memo_windows(), [1000, 1002]);
+    let seen: Vec<_> = (0..3).map(|id| desk.w(id).on_desktop()).collect();
+    assert_eq!(seen, [true, false, true]);
+}
+
+#[test]
+fn a_folded_and_pinned_memo_is_found_where_it_was_after_a_restart() {
+    let mut desk = Desk::new(&[Mode::Sticker], true);
+    desk.app.desktop.edge.hide_folded = true;
+    desk.hover(0, 1);
+    desk.drag_to(0, pos2(600., 300.));
+    desk.app.data.notes[0].topmost = true;
+    desk.w(0).fold();
+    desk.frame(0.05, (600., 700.), None, ELSEWHERE, false);
+    // The folded one is dragged elsewhere.
+    desk.w(0).last_pos = Some(pos2(900., 50.));
+    desk.frame(0.05, (600., 700.), None, ELSEWHERE, false);
+    let mut w = Window::from_session(&desk.w(0).session(0));
+    let cfg = desk.app.desktop.edge;
+    w.follow_member(cfg, &Runtime::default(), 0, true, false);
+    assert_eq!(w.mode, Mode::Title);
+    assert_eq!(w.place, Some(pos2(900., 50.)));
+    // As a sticker it still opens where that was.
+    assert_eq!(w.dock.unwrap().at, Some([600, 300]));
+}
+
+/// Nothing asks for frames once all is quiet, in tabs and out of them.
+#[test]
+fn an_idle_program_asks_for_no_frames() {
+    let modes = [
+        Mode::Sticker,
+        Mode::Sticker,
+        Mode::Title,
+        Mode::Editor,
+        Mode::Sticker,
+    ];
+    let mut desk = Desk::new(&modes, true);
+    desk.w(4).leave_edge(false);
+    desk.app.desktop.edge.hide_folded = true;
+    desk.app.data.notes[1].topmost = true;
+    desk.app.studio.edge.screens = vec![screen()];
+    desk.app.open_sticker(0, None);
+    desk.draw();
+    for front in [ELSEWHERE, hwnd(4), hwnd(1), None] {
+        for _ in 0..100 {
+            desk.frame(0.05, (600., 700.), None, front, false);
+        }
+        assert!(desk.shown(0) && desk.shown(1) && !desk.shown(2));
+        let mut state = std::mem::take(&mut desk.state);
+        let sample = Pointer {
+            pos: pos2(600., 700.),
+            down: false,
+            hit: None,
+            front,
+        };
+        let ctx = desk.ctx.clone();
+        // egui itself asks for a second pass of a new context only.
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            desk.app.edge_input(ctx, &mut state, desk.now, sample);
+        });
+        desk.state = state;
+        let wait = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert!(wait > Duration::from_secs(1000), "{front:?}: {wait:?}");
+    }
+}
+
+/// Whatever is done in whatever order: left alone, every memo ends up hidden
+/// in its tab or seen on the desktop, as its state says, nothing asks for
+/// frames any more, and switched off everything is seen again.
+#[test]
+fn no_order_of_actions_loses_a_memo() {
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut roll = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 33) as usize % n
+    };
+    let modes = [Mode::Sticker, Mode::Title, Mode::Swatch, Mode::Editor];
+    for round in 0..40 {
+        let start: Vec<Mode> = (0..4).map(|_| modes[roll(4)]).collect();
+        let mut desk = Desk::new(&start, roll(2) == 0);
+        desk.app.studio.edge.screens = vec![screen()];
+        desk.app.desktop.edge.hide_folded = roll(2) == 0;
+        let mut done = vec![];
+        for _ in 0..25 {
+            let (what, id) = (roll(12), roll(4));
+            done.push((what, id));
+            let to = pos2(roll(1000) as f32, roll(700) as f32);
+            let shown = desk.shown(id);
+            match what {
+                0 if desk.dock(id).is_some() && desk.dock(id).unwrap().side == Side::Top => {
+                    let ids = group(&desk.app.studio.windows, &screen().key(Side::Top), None);
+                    let k = ids.iter().position(|&i| i == id).unwrap();
+                    let cfg = desk.app.desktop.edge;
+                    let layout = Layout::new(&screen(), Side::Top, cfg, ids.len(), 1.).unwrap();
+                    let p = layout.slot(k).center();
+                    desk.frame(0.05, (p.x, 0.), None, ELSEWHERE, false);
+                    desk.rest(0.4, (p.x, p.y), Some(TABS));
+                    if !desk.w(id).stay.out {
+                        assert!(desk.shown(id), "{round}: {done:?}");
+                        assert_eq!(desk.w(id).mode, Mode::Sticker, "{round}: {done:?}");
+                    }
+                }
+                1 if shown && desk.w(id).mode != Mode::Editor => desk.drag_to(id, to),
+                2 if shown => desk.w(id).fold(),
+                3 if shown => desk.w(id).sticker(),
+                4 if shown => desk.w(id).edit(),
+                5 => {
+                    let n = &mut desk.app.data.notes[id];
+                    n.topmost = !n.topmost;
+                }
+                6 => desk.app.open_sticker(id, None),
+                7 => desk.app.open_editor_on(id, None),
+                8 if shown => desk.frame(0.05, (650., 350.), hwnd(id), hwnd(id), false),
+                9 => {
+                    let r = serde_json::to_vec(&desk.w(id).session(id)).unwrap();
+                    *desk.w(id) = Window::from_session(&serde_json::from_slice(&r).unwrap());
+                    if desk.state.revealed(id) {
+                        desk.state.reveal = Reveal::default();
+                    }
+                }
+                10 => {
+                    let cfg = &mut desk.app.desktop.edge;
+                    cfg.hide_folded = !cfg.hide_folded;
+                }
+                _ => {}
+            }
+            desk.draw();
+            desk.rest(roll(30) as f64 * 0.05, (600., 750.), None);
+        }
+        // Everything has been looked at once, then nobody is there.
+        for id in 0..4 {
+            if desk.shown(id) {
+                desk.frame(0.05, (650., 350.), hwnd(id), hwnd(id), false);
+            }
+        }
+        desk.away(6.);
+        let folds = desk.app.desktop.edge.hide_folded;
+        for id in 0..4 {
+            let pinned = desk.app.data.notes[id].topmost;
+            let w = &desk.app.studio.windows[&id];
+            let hidden = !pinned && (w.dock.is_some() || (folds && w.is_folded()));
+            let state = format!("{round}, memo {id}, {:?}: {done:?}", w.mode);
+            assert!(w.open && w.edge_preview.is_none(), "{state}");
+            assert_eq!(!desk.shown(id), hidden, "{state}");
+            assert!(!hidden || desk.dock(id).is_some(), "{state}");
+        }
+        desk.app.desktop.edge.enabled = false;
+        desk.app.update_edges(&egui::Context::default());
+        for id in 0..4 {
+            assert!(desk.shown(id) && desk.dock(id).is_none());
+            assert!(desk.w(id).place.or(desk.w(id).last_pos).is_some());
+        }
+    }
+}
+
 /// `cargo test --offline edge_pictures -- --ignored --nocapture`
 #[test]
 #[ignore]

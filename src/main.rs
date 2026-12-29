@@ -1029,7 +1029,10 @@ impl App {
             .frame(egui::Frame::NONE.fill(self.app_tone().bg))
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
-                chrome::drag_area(ui, rect, true);
+                // The edge of the menu is taken hold of from here, too.
+                let mut free = rect;
+                free.min.x += sidebar::BESIDE_EDGE;
+                chrome::drag_area(ui, free, true);
                 let (close, left) = chrome::main_buttons(ui, rect.right_top());
                 self.main_close |= close;
                 if self.saving.problem.is_some() {

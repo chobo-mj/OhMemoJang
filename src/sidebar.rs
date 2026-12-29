@@ -11,10 +11,19 @@ use egui::{pos2, Align2, CursorIcon, Event, FontId, PointerButton, Pos2, Rect, R
 
 /// The way between two of its widths takes this long (seconds).
 const SLIDE: f64 = 0.18;
+/// How far from its edge it is taken hold of; and where the window can be
+/// moved again (egui also gives a press to what is 5 points away).
+const GRIP: f32 = 6.;
+pub const BESIDE_EDGE: f32 = GRIP + 6.;
 /// The side of an icon's place: all the room there is without names.
 const ICON: f32 = SIDEBAR_ICONS - SIDEBAR_PADDING;
 /// The least room everything is laid out for that comes with the names.
 const NAMES: f32 = SIDEBAR_START - SIDEBAR_PADDING;
+/// The height of an entry, the least it is squeezed to, and the space
+/// below the pages.
+const ROW: f32 = 33.;
+const ROW_MIN: f32 = 18.;
+const BELOW_PAGES: f32 = 18.;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sidebar {
@@ -154,8 +163,12 @@ impl Sidebar {
         }
     }
     fn at_edge(&self, left: f32, p: Pos2) -> bool {
-        !self.hidden() && (p.x - left - self.width).abs() <= 6.
+        !self.hidden() && (p.x - left - self.width).abs() <= GRIP
     }
+}
+
+fn search_field() -> egui::Id {
+    egui::Id::new(("search_field", "global_search"))
 }
 
 /// What a width shows.
@@ -191,6 +204,7 @@ pub struct Entry<'a> {
     pub badge: Option<String>,
     /// The one command among the pages.
     pub strong: bool,
+    pub height: f32,
 }
 impl<'a> Entry<'a> {
     pub fn new(icon: Icon, name: &'a str, selected: bool) -> Self {
@@ -200,6 +214,7 @@ impl<'a> Entry<'a> {
             selected,
             badge: None,
             strong: false,
+            height: ROW,
         }
     }
     /// `names` tells how visible the name is (0 to 1).
@@ -207,7 +222,8 @@ impl<'a> Entry<'a> {
         let tone = ui::t(ui);
         let paper = ui::paper(ui);
         let (selected, strong) = (self.selected, self.strong);
-        let (rect, r) = ui.allocate_exact_size(Vec2::new(width, 33.), Sense::click());
+        let size = Vec2::new(width, self.height);
+        let (rect, r) = ui.allocate_exact_size(size, Sense::click());
         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, self.name));
         if selected || r.hovered() || strong {
             let fill = match () {
@@ -221,7 +237,7 @@ impl<'a> Entry<'a> {
         }
         if selected && !paper {
             let long = if ui::variant(ui) == 2 { 22. } else { 16. };
-            let min = rect.left_top() + Vec2::new(0., 7.);
+            let min = rect.left_top() + Vec2::new(0., 7. - (ROW - self.height) / 2.);
             let marker = Rect::from_min_size(min, Vec2::new(3., long));
             ui.painter().rect_filled(marker, 2., ui::accent(ui));
         }
@@ -321,7 +337,7 @@ impl App {
             .show(ctx, |ui| {
                 let panel = ui.max_rect();
                 // The window can be moved here as well.
-                let room = Vec2::new((panel.width() - 8.).max(0.), chrome::BAR);
+                let room = Vec2::new((panel.width() - BESIDE_EDGE).max(0.), chrome::BAR);
                 chrome::drag_area(ui, Rect::from_min_size(panel.min, room), true);
                 let inside = Rect::from_min_size(
                     panel.min + Vec2::new(SIDEBAR_PADDING / 2., 14.),
@@ -368,6 +384,21 @@ impl App {
                 .count()
         });
         self.lists = cache;
+        // The footer stands at the bottom of the visible panel, whatever is
+        // above it.
+        let clip = ui.clip_rect();
+        let floor = clip.bottom() - 48. - 36. * shape.icons;
+        // In a low window (a laptop with large letters) the pages move
+        // together, so that nothing lies on the footer.
+        let gap = ui.spacing().item_spacing.y;
+        let hidden = &self.prefs.hidden_pages;
+        let pages = PAGES.iter().filter(|(p, ..)| !hidden.contains(p)).count() as f32;
+        // The entry of the projects, or their heading and two of them.
+        let projects = ROW + 60. * names;
+        let free = floor - ui.cursor().top() - projects - pages * (ROW + gap);
+        let below = BELOW_PAGES.min(free).max(4.);
+        let pitch = (ROW + gap + (free - below).min(0.) / pages.max(1.)).max(ROW_MIN);
+        ui.spacing_mut().item_spacing.y = (pitch - ROW).max(0.);
         for (page, name, icon) in PAGES {
             if self.prefs.hidden_pages.contains(&page) {
                 continue;
@@ -375,6 +406,7 @@ impl App {
             let selected = page_shown(page, self.page) && !self.settings;
             let mut entry = Entry::new(icon, name, selected);
             entry.badge = (page == 2 && today_count > 0).then(|| today_count.to_string());
+            entry.height = pitch.min(ROW);
             let r = entry.show(ui, room, names);
             if page == 6 {
                 tutorial::mark(ui.ctx(), tutorial::Spot::NavUtilities, r.rect);
@@ -386,7 +418,8 @@ impl App {
                 self.open_page(page);
             }
         }
-        ui.add_space(18.);
+        ui.spacing_mut().item_spacing.y = gap;
+        ui.add_space(below);
         // The projects by name, or one entry that lists them.
         let place = ui.available_rect_before_wrap();
         if names > 0. {
@@ -401,9 +434,6 @@ impl App {
             ui.multiply_opacity(shape.icons);
             self.project_menu(&mut ui);
         }
-        // A fixed footer against the visible panel, even when the projects
-        // take all there is.
-        let clip = ui.clip_rect();
         let footer = |up: f32| {
             Rect::from_min_size(
                 pos2(place.left(), clip.bottom() - 48. - up),
@@ -430,12 +460,28 @@ impl App {
         if settings.show(&mut ui, room, names).clicked() {
             self.settings = !self.settings;
         }
+        if names > 0. && !self.search_goes_on(ui.ctx()) {
+            self.sidebar.search_over();
+        }
+    }
+
+    /// The search box is in use, or a click in the menu that was opened for
+    /// it is not done yet: folding would pull its target from under the
+    /// pointer, and take a menu that hangs from it along.
+    fn search_goes_on(&self, ctx: &egui::Context) -> bool {
+        self.extra.search_mode
+            || !self.search.is_empty()
+            || self.extra.search_options
+            || ctx.memory(|m| m.has_focus(search_field()))
+            || ctx.input(|i| i.pointer.any_down())
+            || float::shown_in(ctx)
+            || ctx.has_child_viewports()
     }
 
     fn sidebar_search(&mut self, ui: &mut egui::Ui, shape: Shape, width: f32) {
         ui.horizontal(|ui| {
             let (rect, r) = ui.allocate_exact_size(Vec2::new(width, 30.), Sense::click());
-            let edit = egui::Id::new(("search_field", "global_search"));
+            let edit = search_field();
             let focused = ui.memory(|m| m.has_focus(edit));
             let tone = ui::t(ui);
             let hovered = shape.names < 0.5 && r.hovered();
@@ -477,8 +523,6 @@ impl App {
             );
             if std::mem::take(&mut self.focus_search) {
                 typed.request_focus();
-            } else if !focused && !self.extra.search_mode && self.search.is_empty() {
-                self.sidebar.search_over();
             }
             if typed.changed() {
                 self.search_typed();
@@ -913,6 +957,145 @@ mod tests {
             last = Some((icons, name));
         }
         assert_eq!(last.unwrap().1, 255.);
+    }
+
+    /// A laptop whose letters are enlarged leaves the window less height
+    /// than its usual least one: no entry lies on another.
+    #[test]
+    fn nothing_lies_on_the_footer_in_a_low_window() {
+        for height in [640., 566., 520., 480.] {
+            for width in [SIDEBAR_ICONS, SIDEBAR_START, SIDEBAR_MAX] {
+                if width == SIDEBAR_MAX && height < 566. {
+                    continue;
+                }
+                let mut app = App::sample(Local::now().date_naive());
+                app.sidebar = Sidebar::new(width, SIDEBAR_START);
+                let ctx = egui::Context::default();
+                let mut icons: Vec<Rect> = vec![];
+                for _ in 0..2 {
+                    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(980., height));
+                    let input = egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    };
+                    let _ = ctx.run(input, |ctx| {
+                        app.theme(ctx);
+                        app.sidebar_panel(ctx);
+                    });
+                    // Every clickable place in the icons' column.
+                    icons = ctx.viewport(|v| {
+                        let all = v.prev_pass.widgets.layers().flat_map(|(_, w)| w.iter());
+                        all.filter(|w| w.sense.senses_click() && w.interact_rect.left() < 14.)
+                            .map(|w| w.interact_rect)
+                            .filter(|r| r.is_positive() && r.top() > 100. && r.height() < 40.)
+                            .collect()
+                    });
+                }
+                icons.sort_by(|a, b| a.top().total_cmp(&b.top()));
+                assert!(icons.len() >= 10, "{} at {width} x {height}", icons.len());
+                for pair in icons.windows(2) {
+                    let (a, b) = (pair[0], pair[1]);
+                    assert!(
+                        a.bottom() <= b.top() + 0.5,
+                        "{a:?} and {b:?} at {width} x {height}"
+                    );
+                }
+                assert!(icons.last().unwrap().bottom() <= height);
+                if width > SIDEBAR_ICONS {
+                    // Two projects besides the pages, search and settings.
+                    assert!(icons.len() >= 12, "{} at {width} x {height}", icons.len());
+                }
+            }
+        }
+    }
+
+    /// The menu's edge reaches a little into the bar that moves the window.
+    #[test]
+    fn dragging_the_edge_beside_the_window_bar_does_not_move_the_window() {
+        for side in [-4., 4.] {
+            drag_the_edge_beside_the_window_bar(side);
+        }
+    }
+    fn drag_the_edge_beside_the_window_bar(side: f32) {
+        let mut app = App::sample(Local::now().date_naive());
+        let ctx = egui::Context::default();
+        let mut commands = vec![];
+        let mut pointer = |app: &mut App, x: f32, down: Option<bool>| {
+            let pos = pos2(x, 20.);
+            let mut events = vec![Event::PointerMoved(pos)];
+            events.extend(down.map(|pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }));
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200., 800.))),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                app.theme(ctx);
+                app.main_ui(ctx);
+            });
+            commands.extend(out.viewport_output.into_values().flat_map(|v| v.commands));
+        };
+        for _ in 0..2 {
+            pointer(&mut app, 600., None);
+        }
+        let edge = SIDEBAR_START + side;
+        pointer(&mut app, edge, Some(true));
+        for x in [20., 40., 60.] {
+            pointer(&mut app, edge + x, None);
+        }
+        pointer(&mut app, edge + 60., Some(false));
+        assert!(app.sidebar.rest > SIDEBAR_START + 40.);
+        let moves = |c: &egui::ViewportCommand| matches!(c, egui::ViewportCommand::StartDrag);
+        assert!(!commands.iter().any(moves), "the window moves as well");
+    }
+
+    /// What the program does with a few frames of `events`.
+    fn play(app: &mut App, cam: &mut crate::picture::Camera, frames: Vec<Vec<Event>>) {
+        for events in frames {
+            cam.frame(events, |ctx| {
+                app.theme(ctx);
+                app.main_ui(ctx);
+            });
+        }
+    }
+    /// A click as a hand makes it: held for some frames.
+    fn slow_click(at: Pos2) -> Vec<Vec<Event>> {
+        let [press, release] = crate::picture::Camera::click(at);
+        vec![press, vec![], vec![], release]
+    }
+
+    #[test]
+    fn a_click_in_the_menu_opened_for_a_search_reaches_what_it_was_for() {
+        let start = || {
+            let mut app = App::sample(Local::now().date_naive());
+            app.sidebar = Sidebar::new(SIDEBAR_ICONS, SIDEBAR_START);
+            let mut cam = crate::picture::Camera::new(Vec2::new(980., 700.));
+            play(&mut app, &mut cam, vec![vec![]; 2]);
+            play(&mut app, &mut cam, slow_click(pos2(29., 126.)));
+            play(&mut app, &mut cam, vec![vec![]; 6]);
+            assert_eq!(app.sidebar.width, SIDEBAR_START, "opened for the search");
+            (app, cam)
+        };
+        // A page by its name; then the menu folds again.
+        let (mut app, mut cam) = start();
+        play(&mut app, &mut cam, slow_click(pos2(100., 295.)));
+        assert_eq!(app.page, 5);
+        play(&mut app, &mut cam, vec![vec![]; 8]);
+        assert_eq!(app.sidebar.width, SIDEBAR_ICONS);
+        // 상세 검색: the box stays as long as that window is there.
+        let (mut app, mut cam) = start();
+        play(&mut app, &mut cam, slow_click(pos2(160., 126.)));
+        assert!(app.extra.search_options);
+        play(&mut app, &mut cam, vec![vec![]; 8]);
+        assert_eq!(app.sidebar.width, SIDEBAR_START);
+        app.extra.search_options = false;
+        play(&mut app, &mut cam, vec![vec![]; 8]);
+        assert_eq!(app.sidebar.width, SIDEBAR_ICONS);
     }
 
     /// Pictures of the menu on its way from icons to names.

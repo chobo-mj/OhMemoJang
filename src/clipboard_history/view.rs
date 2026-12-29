@@ -825,7 +825,8 @@ fn row(
             hit_button = true;
         }
         crate::icons::paint_icon(&painter, r.shrink(4.5), Icon::StickyPlus, c.ink);
-        if b.clicked() {
+        // A double click makes one sticker, too.
+        if b.clicked() && !b.double_clicked() {
             acts.push(Act::Sticker(m.id));
         }
     }

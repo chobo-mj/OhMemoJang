@@ -70,12 +70,13 @@ impl Window {
     }
 
     /// Shows one that is hidden: where it was dragged to, else where it was
-    /// before it was hidden.
-    fn put_out(&mut self, screens: &[Screen]) {
+    /// before it was hidden. One that comes back folded (`folded`) has only
+    /// the latter: the other is the place it opens at.
+    fn put_out(&mut self, screens: &[Screen], folded: bool) {
         let Some(d) = &self.dock else { return };
         // The monitors are not known yet when the program starts.
         let seen = screens.is_empty() || self.own_place(screens, 1.).is_some();
-        let own = d.at.filter(|_| seen).or(d.restore);
+        let own = d.at.filter(|_| seen && !folded).or(d.restore);
         self.place = own
             .map(|[x, y]| egui::pos2(x as f32, y as f32))
             .or(self.last_pos);
@@ -107,7 +108,7 @@ impl Window {
                 if state.last_layout.is_some() {
                     self.sticker();
                 }
-                self.put_out(&state.screens);
+                self.put_out(&state.screens, self.is_folded());
                 self.focus = false;
             }
             // As it is now is how the user wants it.
@@ -179,7 +180,7 @@ impl App {
             return;
         };
         if !w.stay.out && !self.studio.edge.revealed(i) {
-            w.put_out(&self.studio.edge.screens);
+            w.put_out(&self.studio.edge.screens, false);
         }
         w.edge_preview.get_or_insert((w.mode, w.sticker_preferred));
         w.stay = Stay {
