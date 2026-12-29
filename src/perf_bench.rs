@@ -849,3 +849,109 @@ fn wiki_with_open_memos() {
     a.extra.wiki_blank = false;
     frames("wiki, two memos open", &mut a, 60, |a, ui| a.wiki(ui));
 }
+
+/// The whole program with many memos (`N=5000`): a frame of each page and
+/// window with the pointer moving, and what goes through all memos at once.
+#[test]
+#[ignore]
+fn whole_program_costs() {
+    use crate::program_tests::Program;
+    use chrono::Duration;
+    let count = std::env::var("N").ok().and_then(|n| n.parse().ok());
+    let count: usize = count.unwrap_or(5000);
+    println!("--- {count} memos");
+    let now = Local::now().naive_local();
+    let mut a = busy_app(count);
+    a.day = now.date();
+    a.month = now.date().with_day(1).unwrap();
+    a.data.links = (6..count).step_by(3).map(|k| (k, k + 1)).collect();
+    for (k, n) in a.data.notes.iter_mut().enumerate().skip(6) {
+        n.date = Some(now.date() + Duration::days(k as i64 % 60 - 30));
+        n.done = k % 2 == 0;
+        n.completed = n.done.then(|| now - Duration::minutes(97 * k as i64));
+        n.parents.extend((k % 5 == 0).then_some(k / 2));
+        n.journal_comments = vec![format!("{}\n댓글", now.format("%Y-%m-%d %H:%M:%S"))];
+        n.reminder = (k % 9 == 0).then(|| now + Duration::hours(k as i64));
+    }
+    for k in 0..100 {
+        let first = now.date() + Duration::days(k * 5 - 250);
+        a.extra.vacations.list.push(crate::vacation::Vacation {
+            first,
+            last: first + Duration::days(2),
+            ..Default::default()
+        });
+    }
+    a.own_days_changed();
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.;
+    let main = main_viewport();
+    let mut p = Program::new(a);
+    let t = Instant::now();
+    p.app.autosave(0., true);
+    println!("the first save: {:.0} ms", ms(t));
+    let frames = |what: &str, p: &mut Program, window| {
+        p.settle(3.);
+        let mut all = vec![];
+        for k in 0..40 {
+            let at = egui::pos2(700. + 3. * k as f32, 300.);
+            p.send(window, vec![egui::Event::PointerMoved(at)]);
+            let t = Instant::now();
+            p.frame();
+            all.push(ms(t));
+        }
+        all.sort_by(f64::total_cmp);
+        println!("{what}: {:.1} ms a frame, at most {:.1}", all[20], all[39]);
+    };
+    for page in [0, 5, 2, 3, 4, 1, 6, 7] {
+        p.app.open_page(page);
+        frames(&format!("page {page}"), &mut p, main);
+    }
+    p.app.open_page(6);
+    p.settle(1.);
+    p.app.extra.journal_export = Some(crate::journal_export::Export::new(now.date()));
+    frames("the export of the journal", &mut p, main);
+    p.app.extra.journal_export = None;
+    let from = now.date() - Duration::days(400);
+    let t = Instant::now();
+    let (text, done) = p.app.journal_markdown(from, now.date(), true);
+    println!(
+        "journal of {done}: {:.0} ms, {} KB",
+        ms(t),
+        text.len() / 1024
+    );
+    p.app.main_open = false;
+    p.app.show_calendar();
+    p.settle(1.);
+    let calendar = p.windows()[0].0;
+    frames("the calendar window", &mut p, calendar);
+    p.app.cal.state = crate::calendar_dock::DockState::Hidden;
+    p.app.put_in_project_dock(0, true);
+    p.app.put_in_project_dock(1, true);
+    p.app.open_project_dock();
+    p.settle(1.);
+    let dock = p.windows()[0].0;
+    frames("the project notebook", &mut p, dock);
+    p.app.project_dock.prefs.open = false;
+    for i in 6..12 {
+        p.app.open_sticker(i, None);
+    }
+    p.settle(1.);
+    let memo = crate::studio::viewport(6);
+    frames("six stickers, the pointer on one", &mut p, memo);
+    for (what, color) in [("a color", [200, 220, 255]), ("another", [255, 220, 200])] {
+        let t = Instant::now();
+        p.app.color_project(0, Some(color));
+        let set = ms(t);
+        let t = Instant::now();
+        p.app.autosave(1000., true);
+        println!(
+            "{what} for a project: {set:.1} ms, saved in {:.0} ms",
+            ms(t)
+        );
+    }
+    let t = Instant::now();
+    let saved = p.app.snapshot(std::path::Path::new("."));
+    println!("everything as one record: {:.0} ms", ms(t));
+    let t = Instant::now();
+    p.app.restore(&saved);
+    println!("and back: {:.0} ms", ms(t));
+}

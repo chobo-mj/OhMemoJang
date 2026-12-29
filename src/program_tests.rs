@@ -353,12 +353,21 @@ impl Program {
         each.map(|(t, w, what)| format!("{t:.2} {w:?}: {what}"))
             .collect()
     }
+    /// Who asked for the last frames.
+    fn causes(&self) -> Vec<String> {
+        let mut all: Vec<_> = (self.ctx.repaint_causes().iter())
+            .map(|c| format!("{c}"))
+            .collect();
+        all.dedup();
+        all
+    }
     /// What happened ends: no more frames than the look around, and nothing
     /// is asked of a window.
     pub fn assert_rests(&mut self, what: &str) {
         let n = self.frames_at_rest();
         // Tests beside this one can make it look for something to save.
-        assert!(n < 80, "{what}: {n} frames in ten minutes");
+        let who = self.causes();
+        assert!(n < 80, "{what}: {n} frames in ten minutes for {who:?}");
         let asked = self.asked();
         assert!(asked.is_empty(), "{what}: {asked:?}");
         let trouble = &self.windows.borrow().trouble;
@@ -949,7 +958,10 @@ fn use_at_random(seed: u64, steps: u64) {
     let mut diary = Diary::default();
     let mut p = Program::new(full_app(&mut dice));
     // Some of it is as older versions wrote it: brought up to date first.
-    let old = p.app.snapshot(&p.folder.clone());
+    let mut old = p.app.snapshot(&p.folder.clone());
+    if seed % 3 == 2 {
+        old = damaged(&old, &mut dice);
+    }
     p.app.restore(&old);
     p.app.page = dice.of(&[0, 1, 2, 3, 4, 5, 6]);
     p.settle(1.);
@@ -1013,7 +1025,11 @@ fn use_at_random(seed: u64, steps: u64) {
         if step % 100 == 99 {
             p.give_keys(None);
             let n = p.frames_at_rest();
-            assert!(n < 80, "{n} frames in ten minutes after {step} steps");
+            let who = p.causes();
+            assert!(
+                n < 80,
+                "{n} frames in ten minutes, after {step} steps, for {who:?}"
+            );
             let asked = p.asked();
             if !asked.is_empty() {
                 println!(
@@ -1035,6 +1051,88 @@ fn use_at_random(seed: u64, steps: u64) {
             assert!(differs.is_empty(), "{step}: {}", differs.join("\n"));
         }
     }
+}
+
+/// The workspace with odd things in it, as far as it can still be opened.
+fn damaged(saved: &storage::Saved, dice: &mut Dice) -> storage::Saved {
+    use serde_json::{json, Value};
+    /// Every value in it, by its place.
+    fn places(v: &Value, at: &str, all: &mut Vec<String>) {
+        all.push(at.into());
+        match v {
+            Value::Object(o) => {
+                for (k, v) in o {
+                    places(
+                        v,
+                        &format!("{at}/{}", k.replace('~', "~0").replace('/', "~1")),
+                        all,
+                    );
+                }
+            }
+            Value::Array(a) => {
+                for (k, v) in a.iter().enumerate() {
+                    places(v, &format!("{at}/{k}"), all);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut record = serde_json::to_value(saved).unwrap();
+    let mut changed = 0;
+    for _ in 0..400 {
+        // Each part as often as any other, however many memos there are.
+        let parts: Vec<String> = record.as_object().unwrap().keys().cloned().collect();
+        let part = dice.of(&parts);
+        let mut all = vec![];
+        places(&record[&part], &format!("/{part}"), &mut all);
+        let at = dice.of(&all);
+        let value = record.pointer_mut(&at).unwrap();
+        let old = value.clone();
+        *value = match &old {
+            Value::Bool(b) => json!(!b),
+            Value::Number(_) => {
+                let odd = [0, 1, 2, 3, 7, 28, 59, 99, 255, 65535, 1_000_000, u32::MAX];
+                match dice.roll(16) {
+                    0 => json!(-1),
+                    1 => json!(0.5),
+                    2 => json!(1e30),
+                    3 => json!(i64::MAX),
+                    _ => json!(dice.of(&odd)),
+                }
+            }
+            Value::String(s) => {
+                let dates = ["0001-01-01", "1900-02-28", "2050-01-31", "9999-12-31"];
+                match (s.len(), s.as_bytes().get(4)) {
+                    (10, Some(b'-')) => json!(dice.of(&dates)),
+                    (19.., Some(b'-')) => json!(format!("{}T23:59:59", dice.of(&dates))),
+                    _ => json!(dice.of(&["", " ", "\n", "\u{e000}", "가", "9", "-", "auto"])),
+                }
+            }
+            Value::Array(a) => {
+                let mut a = a.clone();
+                match (a.is_empty(), dice.roll(4)) {
+                    (true, _) => {}
+                    (_, 0) => a.clear(),
+                    (_, 1) => a.push(a[0].clone()),
+                    (_, 2) => a.reverse(),
+                    _ => drop(a.remove(dice.roll(a.len()))),
+                }
+                json!(a)
+            }
+            Value::Null => json!(dice.roll(5)),
+            Value::Object(_) => Value::Null,
+        };
+        if serde_json::from_value::<storage::Saved>(record.clone()).is_ok() {
+            changed += 1;
+        } else {
+            *record.pointer_mut(&at).unwrap() = old;
+        }
+    }
+    println!("{changed} odd things in it");
+    let mut odd: storage::Saved = serde_json::from_value(record).unwrap();
+    // The tour plays for as long as it is there.
+    odd.tutorial = 0;
+    odd
 }
 
 /// Where two records differ, and how.

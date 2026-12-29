@@ -2127,8 +2127,8 @@ impl App {
         // is an access (M5-4); not the one the preview moved to by itself.
         let selected = self.catalog.selected;
         if self.catalog.nav.views[tab].last_memo != selected {
+            // Only remembered: nothing in the list depends on it.
             self.catalog.nav.views[tab].last_memo = selected;
-            self.catalog.nav.revision = self.catalog.nav.revision.wrapping_add(1);
             self.saving.request();
         }
         if selected != self.catalog.revamp.seen_selected {
@@ -2900,6 +2900,28 @@ mod tests {
         let _ = ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| app.catalog_ui(ui));
         });
+    }
+
+    /// Another memo is picked: the list stays as it was worked out.
+    #[test]
+    fn picking_a_memo_does_not_work_the_list_out_anew() {
+        for tab in [FOLDER_TAB, PROJECT_TAB] {
+            let mut app = app(9);
+            app.catalog.tab = tab;
+            app.catalog.project_expanded.insert(ProjectBranch::Unfiled);
+            app.catalog.selected = Some(1);
+            let ctx = egui::Context::default();
+            for _ in 0..3 {
+                view_frame(&mut app, &ctx, vec![]);
+            }
+            let before = app.bench_counters();
+            for id in [2, 5, 1] {
+                app.catalog.selected = Some(id);
+                view_frame(&mut app, &ctx, vec![]);
+                assert_eq!(app.catalog.nav.views[tab].last_memo, Some(id));
+            }
+            assert_eq!(app.bench_counters(), before, "{tab}");
+        }
     }
 
     #[test]
