@@ -895,6 +895,30 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_new_tab_leaves_what_was_written_in_a_cell_as_a_step() {
+        let mut d = desk(2, 2, "");
+        d.text("가");
+        // The only icon beside the one tab.
+        let plus = d.ctx.viewport(|v| {
+            let mut all = v.prev_pass.widgets.layers().flat_map(|(_, w)| w.iter());
+            let icon = all.find(|w| w.sense.senses_click() && w.rect.width() == 22.);
+            icon.expect("a button for a new tab").rect.center()
+        });
+        // Pressed and let go while a frame took long.
+        let button = |pressed| egui::Event::PointerButton {
+            pos: plus,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        d.frame(vec![egui::Event::PointerMoved(plus)]);
+        d.frame(vec![button(true), button(false)]);
+        assert_eq!((d.doc.tabs.len(), d.doc.undo_steps()), (2, 1));
+        d.doc.undo();
+        assert_eq!(texts(&d)[0][0], "");
+    }
+
+    #[test]
     fn ctrl_z_while_writing_brings_no_text_of_an_earlier_time() {
         let mut d = desk(2, 2, "");
         let write = |d: &mut Desk, text: &str| {

@@ -4010,6 +4010,7 @@ fn tabs(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
         )
         .clicked()
         {
+            doc.leave_cells(ui.input(|i| i.time));
             doc.add_tab();
             // To the end.
             doc.tab_scroll = visible.len();
