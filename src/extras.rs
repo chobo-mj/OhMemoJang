@@ -398,25 +398,26 @@ impl App {
         });
         ui.add_space(4.);
         ui.horizontal(|ui| {
+            let mut project = self.data.notes[i].project;
             egui::ComboBox::from_id_salt(("memo_project", i))
                 .width(170.)
                 .selected_text(format!(
                     "# {}",
-                    self.data.notes[i]
-                        .project
+                    project
                         .and_then(|p| self.data.projects.get(p).map(String::as_str))
                         .unwrap_or("프로젝트 없음")
                 ))
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.data.notes[i].project, None, "프로젝트 없음");
+                    ui.selectable_value(&mut project, None, "프로젝트 없음");
                     for (p, name) in self.data.projects.iter().enumerate() {
                         if !self.extra.hidden_projects.contains(&p)
                             && !self.extra.deleted_projects.contains(&p)
                         {
-                            ui.selectable_value(&mut self.data.notes[i].project, Some(p), name);
+                            ui.selectable_value(&mut project, Some(p), name);
                         }
                     }
                 });
+            self.assign_project(i, project);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(t) = self.editor_completion() {
                     if ui
@@ -1279,6 +1280,44 @@ mod tests {
         assert_eq!(a.data.notes[0].project, Some(1));
         assert_eq!(a.data.notes[1].project, Some(1));
         assert!(a.data.notes[1].deleted);
+    }
+
+    /// "+ 새 일정" opens the editor window: a project chosen in its head takes
+    /// the new memo in as one chosen in a sticker's menu does.
+    #[test]
+    fn a_project_chosen_in_the_editor_gives_a_new_memo_its_color() {
+        let mut a = app();
+        a.color_project(0, Some([0xE5, 0x73, 0x73]));
+        let project = format!("# {}", a.data.projects[0]);
+        let name = a.data.projects[0].clone();
+        let i = a.new_schedule(NaiveDate::from_ymd_opt(2026, 11, 9).unwrap());
+        let ctx = egui::Context::default();
+        let frame = |a: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(700., 500.),
+                )),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| a.date_controls(ui, i));
+            });
+            crate::date_line::tests::texts(&out)
+        };
+        for choice in ["# 프로젝트 없음", &name] {
+            frame(&mut a, vec![]);
+            let shown = frame(&mut a, vec![]);
+            let found = shown.iter().find(|t| t.0 == choice);
+            let at = found.unwrap_or_else(|| panic!("no {choice}")).1.center();
+            for events in crate::picture::Camera::click(at) {
+                frame(&mut a, events);
+            }
+        }
+        assert_eq!(a.data.notes[i].project, Some(0));
+        assert_eq!(a.data.notes[i].color, Color32::from_rgb(0xE5, 0x73, 0x73));
+        assert!(frame(&mut a, vec![]).iter().any(|t| t.0 == project));
     }
 
     #[test]
