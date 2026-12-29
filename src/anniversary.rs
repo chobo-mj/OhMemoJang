@@ -135,19 +135,31 @@ impl MyDay {
         date.and_hms_opt(at / 60, at % 60, 0).unwrap_or_default()
     }
 
-    /// The reminder to show now: the day it is about, and its time. One that
-    /// was missed still comes while that day is not over.
-    pub fn due(&self, now: NaiveDateTime) -> Option<(NaiveDate, NaiveDateTime)> {
+    /// The day to remind of now, if any; it is marked as told. "5분 뒤" and a
+    /// reminder that come at the same time are one.
+    pub fn ring(&mut self, now: NaiveDateTime) -> Option<NaiveDate> {
         if self.off {
             return None;
         }
         let today = now.date();
-        if let Some((at, day)) = self.again.filter(|a| a.0 <= now) {
-            // A little past midnight it is still worth telling.
-            if day + Duration::days(1) >= today {
-                return Some((day, at));
-            }
+        // A little past midnight it is still worth telling.
+        let again = self.again.take_if(|a| a.0 <= now).map(|a| a.1);
+        let again = again.filter(|d| *d >= today || d.succ_opt() == Some(today));
+        let due = self.due(now);
+        if let Some((_, at)) = due {
+            self.told = Some(at);
         }
+        let days = again.into_iter().chain(due.map(|d| d.0));
+        days.min_by_key(|d| (*d < today, *d))
+    }
+
+    /// The reminder that has come: the day it is about, and its time. One
+    /// that was missed still comes while that day is not over.
+    fn due(&self, now: NaiveDateTime) -> Option<(NaiveDate, NaiveDateTime)> {
+        if self.off {
+            return None;
+        }
+        let today = now.date();
         // The clock was ahead then: that says nothing.
         let told = self.told.filter(|t| *t <= now + Duration::days(1));
         let mut due: Option<(NaiveDate, NaiveDateTime)> = None;
@@ -214,7 +226,7 @@ pub fn loaded(saved: &[MyDay]) -> Vec<MyDay> {
     all
 }
 
-fn free_id(all: &[MyDay]) -> u32 {
+pub fn free_id(all: &[MyDay]) -> u32 {
     let last = all.iter().map(|d| d.id).max().unwrap_or(0);
     last.max(FIRST_OWN - 1) + 1
 }
@@ -361,6 +373,10 @@ impl App {
                     let mut on = !day.off;
                     changed = ui::switch(ui, &mut on).changed();
                     day.off = !on;
+                    if changed && on {
+                        // Switched on, it has nothing to make up for.
+                        day.told = Some(Local::now().naive_local());
+                    }
                 } else {
                     // As wide as the switches above it.
                     let size = Vec2::new(32., 22.);
@@ -620,6 +636,78 @@ mod tests {
     }
 
     #[test]
+    fn five_minutes_later_and_the_next_reminder_ring_once_each() {
+        // "5분 뒤" was pressed and the PC switched off; it is on again for
+        // the next month's day.
+        let mut day = own("2026-01-31", MONTHLY);
+        day.lead = vec![0];
+        day.told = Some(t("2026-10-31 09:00"));
+        day.again = Some((t("2026-10-31 09:05"), d("2026-10-31")));
+        assert_eq!(day.ring(t("2026-11-30 09:00")), Some(d("2026-11-30")));
+        assert_eq!(day.ring(t("2026-11-30 09:01")), None, "once");
+        // Asked to come again just when the next one is due: one reminder.
+        let mut day = own("2026-12-31", 0);
+        day.lead = vec![0, 1];
+        day.told = Some(t("2026-12-30 09:00"));
+        day.again = Some((t("2026-12-31 08:59"), d("2026-12-31")));
+        assert_eq!(day.ring(t("2026-12-31 09:00")), Some(d("2026-12-31")));
+        assert_eq!(day.ring(t("2026-12-31 09:01")), None);
+        // Past midnight it still comes, a day later no more.
+        for (now, want) in [
+            ("2027-01-01 00:03", Some(d("2026-12-31"))),
+            ("2027-01-02 09:00", None),
+        ] {
+            day.again = Some((t("2027-01-01 00:03"), d("2026-12-31")));
+            assert_eq!(day.ring(t(now)), want);
+            assert_eq!((day.ring(t(now)), day.again), (None, None));
+        }
+    }
+
+    /// A clock that runs, with the PC off now and then: every reminder comes
+    /// once, or not at all if the PC was off until the day was over.
+    #[test]
+    fn reminders_come_once_whatever_the_pc_does() {
+        crate::holidays::set_own(&[], &[], &[]);
+        let mut dice = 88172645463325252_u64;
+        let mut roll = |n: u64| {
+            dice ^= dice << 13;
+            dice ^= dice >> 7;
+            dice ^= dice << 17;
+            (dice >> 16) % n
+        };
+        for id in [PAYDAY, TAI, BLUE] {
+            let mut day = ready_made().into_iter().find(|r| r.id == id).unwrap();
+            day.lead = vec![0, 1, 7];
+            day.told = Some(t("2026-01-01 00:00"));
+            let mut now = t("2026-01-01 00:00");
+            let mut on_since = now;
+            let mut rang: std::collections::BTreeMap<NaiveDate, usize> = Default::default();
+            while now.year() == 2026 {
+                if let Some(about) = day.ring(now) {
+                    assert!(about >= now.date(), "{now} {about}");
+                    assert!(day.on(about));
+                    *rang.entry(about).or_default() += 1;
+                    assert_eq!(day.ring(now), None);
+                }
+                // Always on at the time itself: it does not come late.
+                let today = now.date();
+                if now.time() >= day.moment(today).time() && day.on(today) {
+                    assert!(rang.contains_key(&today), "{now} {on_since}");
+                }
+                let off = roll(20) == 0;
+                now += Duration::minutes(if off { roll(4 * 1440) } else { roll(90) } as i64);
+                if off {
+                    on_since = now;
+                    // It was saved and read again.
+                    let saved = serde_json::to_string(&day).unwrap();
+                    day = serde_json::from_str(&saved).unwrap();
+                }
+            }
+            assert!(rang.values().all(|n| *n <= 3), "{rang:?}");
+        }
+    }
+
+    #[test]
     fn dates_are_read_as_people_write_them() {
         let today = d("2026-12-27");
         let read = |s| read_date(s, false, today).map(|x| x.to_string());
@@ -730,7 +818,7 @@ mod tests {
         assert_eq!(ids.len(), 8);
         for day in &all {
             let _ = (
-                day.due(t("2026-12-31 12:00")),
+                day.clone().ring(t("2026-12-31 12:00")),
                 day.next(t("2026-12-31 12:00")),
             );
             assert!(!day.when().is_empty());

@@ -310,7 +310,11 @@ impl App {
                 } else {
                     self.toggle_vacation(day);
                 }
-                self.day = day;
+                // Two weeks begin with that of the chosen day: choosing one
+                // here would move the next day off from under the pointer.
+                if place == plus || self.prefs.cal_weeks != 2 {
+                    self.day = day;
+                }
             }
         }
     }
@@ -532,7 +536,7 @@ mod pictures {
         for _ in 0..3 {
             frame(&mut a, vec![], "");
         }
-        let (from, over) = (egui::pos2(1150., 286.), egui::pos2(700., 420.));
+        let (from, over) = (egui::pos2(1150., 266.), egui::pos2(700., 420.));
         let [press, release] = Camera::click(from);
         frame(&mut a, vec![to(from)], "");
         frame(&mut a, press, "");
@@ -541,7 +545,7 @@ mod pictures {
         frame(&mut a, vec![], "vacation_carried");
         a.extra.vacations.rest();
         frame(&mut a, release, "");
-        let word = egui::pos2(1120., 286.);
+        let word = egui::pos2(1120., 266.);
         for events in [vec![to(word)]].into_iter().chain(Camera::click(word)) {
             frame(&mut a, events, "");
         }

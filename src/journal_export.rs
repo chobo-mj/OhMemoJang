@@ -275,16 +275,17 @@ impl App {
         let stamp = |t: NaiveDateTime| t.format("%Y-%m-%d %H:%M").to_string();
         out.push(("작성", stamp(n.created)));
         out.extend(n.content_modified_at.map(|t| ("마지막 수정", stamp(t))));
-        if let Some(at) = n.reminder {
-            let mut text = stamp(at);
-            if n.alarm_repeat > 0 {
-                let every = alarm::REPEATS.get(n.alarm_repeat as usize);
-                text += &format!(" · {} 반복", every.unwrap_or(&""));
+        let main = n.reminder.map(|at| {
+            let every = alarm::REPEATS.get(n.alarm_repeat as usize);
+            match every.filter(|_| n.alarm_repeat > 0) {
+                Some(every) => format!("{} · {every} 반복", stamp(at)),
+                None => stamp(at),
             }
-            for more in &n.alarm_more {
-                text += &format!(", {}", stamp(*more));
-            }
-            out.push(("알람", text));
+        });
+        let more = n.alarm_more.iter().map(|at| stamp(*at));
+        let alarms: Vec<String> = main.into_iter().chain(more).collect();
+        if !alarms.is_empty() {
+            out.push(("알람", alarms.join(", ")));
         }
         out.extend(self.wiki_text(i).map(|t| ("위키", t)));
         if n.starred {
@@ -331,6 +332,21 @@ impl App {
         }
     }
 
+    /// Comments no record has: written before the memo became a schedule of
+    /// several days, or one of a single day, or on a day not completed now.
+    fn other_comments(&self, out: &mut String, i: usize) {
+        let n = &self.data.notes[i];
+        if n.per_day() {
+            self.comments_to(out, i, "댓글 (메모 전체)", &n.journal_comments);
+        }
+        for (d, comments) in &n.occurrence_comments {
+            if !n.per_day() || !n.occurrence_completed.contains_key(d) {
+                let name = format!("댓글 (일정 날짜 {})", day(*d));
+                self.comments_to(out, i, &name, comments);
+            }
+        }
+    }
+
     /// The journal of these days, and how many things were completed.
     pub fn journal_markdown(
         &self,
@@ -367,7 +383,7 @@ impl App {
         }
         let mut month = None;
         // Where a memo completed day by day was written out.
-        let mut told = std::collections::HashMap::new();
+        let mut told = std::collections::HashMap::<usize, NaiveDateTime>::new();
         for (i, on, t) in &done {
             let n = &self.data.notes[*i];
             let this = (t.year(), t.month());
@@ -381,11 +397,12 @@ impl App {
             if let Some(d) = on {
                 let _ = writeln!(out, "- 이 기록의 일정 날짜: {}", day(*d));
             }
-            let before = told.insert(*i, *t);
+            let before = told.get(i).copied();
             if let Some(before) = before {
                 let before = before.format("%Y-%m-%d %H:%M");
                 let _ = writeln!(out, "- 나머지 정보와 본문: {before}에 완료한 기록과 같아요");
             } else {
+                told.insert(*i, *t);
                 for (name, text) in self.known_of(*i) {
                     let _ = writeln!(out, "- {name}: {text}");
                 }
@@ -411,6 +428,9 @@ impl App {
             };
             if let Some(comments) = comments {
                 self.comments_to(&mut out, *i, "댓글", comments);
+            }
+            if before.is_none() {
+                self.other_comments(&mut out, *i);
             }
         }
         (out, done.len())
@@ -657,6 +677,51 @@ mod tests {
         assert!(at("### 주간 보고") < at("### 검색") && at("### 검색") < at("### 출장"));
         assert_eq!(text.matches("> 양식").count(), 1);
         assert!(text.contains("- 나머지 정보와 본문: 2026-01-05 09:05에 완료한 기록과 같아요"));
+    }
+
+    /// Comments stay with a memo whose schedule becomes another one; so they
+    /// do in the document. Each is there once.
+    #[test]
+    fn no_comment_is_left_out() {
+        let mut a = worked();
+        let whole = |a: &App| {
+            a.journal_markdown(d("2026-01-01"), d("2026-12-31"), false)
+                .0
+        };
+        // Completed on a day, then made longer.
+        a.data.notes[0].set_days(d("2026-03-02"), d("2026-03-04"));
+        // The second day of the journey is not done after all; the days of a
+        // weekly memo were commented on, one of them last year.
+        a.data.notes[1]
+            .occurrence_completed
+            .remove(&d("2026-04-02"));
+        let weekly = &mut a.data.notes[2].occurrence_comments;
+        weekly.insert(d("2025-12-29"), vec!["2025-12-29 10:00:00\n작년 것".into()]);
+        weekly.insert(d("2026-01-12"), vec!["2026-01-12 10:00:00\n올해 것".into()]);
+        let text = whole(&a);
+        for (comment, times) in [
+            ("칭찬받음", 1),
+            ("둘째 날 후기", 1),
+            ("올해 것", 1),
+            ("작년 것", 0),
+        ] {
+            assert_eq!(text.matches(comment).count(), times, "{comment}\n{text}");
+        }
+        assert!(text.contains("#### 댓글 (일정 날짜 2026-04-02 (목))"));
+        // A schedule of several days made one of a single day again.
+        a.data.notes[1].set_days(d("2026-04-01"), d("2026-04-01"));
+        assert_eq!(whole(&a).matches("둘째 날 후기").count(), 1);
+        // All records of a memo point to the one that has its text.
+        let third = d("2026-01-19");
+        let n = &mut a.data.notes[2];
+        n.occurrence_completed
+            .insert(third, third.and_hms_opt(9, 5, 0).unwrap());
+        assert_eq!(
+            whole(&a)
+                .matches("2026-01-05 09:05에 완료한 기록과")
+                .count(),
+            2
+        );
     }
 
     #[test]

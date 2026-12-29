@@ -344,14 +344,9 @@ impl App {
         }
         let mut waits = false;
         for d in &mut self.extra.my_days {
-            let Some((day, at)) = d.due(now) else {
+            let Some(day) = d.ring(now) else {
                 continue;
             };
-            if d.again.is_some_and(|a| a.0 <= now) {
-                d.again = None;
-            } else {
-                d.told = Some(at);
-            }
             // Written down before anything else can happen: it is not told
             // again after the next start.
             crate::storage::INPUT.store(true, std::sync::atomic::Ordering::Relaxed);

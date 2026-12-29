@@ -97,7 +97,7 @@ impl App {
         // The same words again are a new message.
         self.toast_shown = (String::new(), 0.);
     }
-    fn take_back(&mut self, undo: Undo) {
+    pub(crate) fn take_back(&mut self, undo: Undo) {
         match undo {
             Undo::Schedule(i, was) => {
                 if let Some(n) = self.data.notes.get_mut(i) {
@@ -126,8 +126,12 @@ impl App {
                 self.extra.my_holidays.sort_by_key(|h| h.date);
                 self.own_days_changed();
             }
-            Undo::MyDay(at, day) => {
+            Undo::MyDay(at, mut day) => {
                 let days = &mut self.extra.my_days;
+                // One added since may have its number.
+                if days.iter().any(|d| d.id == day.id) {
+                    day.id = anniversary::free_id(days);
+                }
                 days.insert(at.min(days.len()), *day);
                 self.own_days_changed();
             }
@@ -321,6 +325,21 @@ mod tests {
         a.unschedule(0);
         a.toast = "저장했어요".into();
         assert_eq!(a.message_button(), None);
+    }
+
+    #[test]
+    fn a_day_comes_back_beside_one_added_since() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 17).unwrap();
+        let mut a = App::sample(today);
+        let day = |name: &str| anniversary::MyDay {
+            id: 100,
+            name: name.into(),
+            ..Default::default()
+        };
+        a.extra.my_days.push(day("새 기념일"));
+        a.take_back(Undo::MyDay(5, Box::new(day("지운 기념일"))));
+        let ids: Vec<u32> = a.extra.my_days.iter().map(|d| d.id).collect();
+        assert_eq!(ids, [1, 2, 3, 4, 5, 101, 100]);
     }
 
     #[test]
