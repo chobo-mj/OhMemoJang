@@ -859,6 +859,36 @@ fn an_idle_program_asks_for_no_frames() {
     }
 }
 
+/// The pointer and the monitors are looked at by a small thread, which wakes
+/// the program when there is something to do.
+#[test]
+fn memos_in_their_tabs_need_no_frames() {
+    let mut state = Runtime {
+        screens: vec![screen()],
+        ..Default::default()
+    };
+    let ctx = egui::Context::default();
+    let mut wait = Duration::ZERO;
+    // egui itself asks for a second frame of a new context.
+    for _ in 0..3 {
+        let out = ctx.run(egui::RawInput::default(), |ctx| state.watch(ctx, 1));
+        wait = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    }
+    assert!(state.watcher.is_some());
+    assert!(wait > Duration::from_secs(1000), "{wait:?}");
+    // What the thread wakes it for.
+    let mut known = [screen()];
+    known[0].off = [true, false, false, true];
+    assert!(same_screens(&[screen()], &known) && same_screens(&[], &known));
+    let mut other = screen();
+    other.work.max.y -= 48.;
+    assert!(!same_screens(&[other], &known), "the taskbar is there now");
+    other = screen();
+    other.scale = 1.5;
+    assert!(!same_screens(&[other], &known));
+    assert!(!same_screens(&[screen(), screen()], &known));
+}
+
 /// Whatever is done in whatever order: left alone, every memo ends up hidden
 /// in its tab or seen on the desktop, as its state says, nothing asks for
 /// frames any more, and switched off everything is seen again.

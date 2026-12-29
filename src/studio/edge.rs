@@ -17,7 +17,7 @@ pub use settings::Settings;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::mpsc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Sides of monitors on which no memo is hidden, by monitor and side.
@@ -26,6 +26,8 @@ pub(crate) type SidesOff = BTreeSet<(String, Side)>;
 const CORNER: f32 = 60.;
 const LEAVE: f64 = 0.48;
 const REVEAL: f64 = 0.095;
+/// How often the monitors are looked at, in seconds.
+const SCREENS: f64 = 2.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) enum Side {
@@ -622,7 +624,7 @@ impl Runtime {
             self.last_off.clone_from(off);
             self.checked = None;
         }
-        if self.checked.is_none_or(|t| now - t >= 2.) {
+        if self.checked.is_none_or(|t| now - t >= SCREENS) {
             self.checked = Some(now);
             let screens = usable_screens(off);
             if !screens.is_empty() && self.screens != screens {
@@ -635,6 +637,8 @@ impl Runtime {
     fn watch(&mut self, ctx: &egui::Context, reach: u8) {
         // Only a small cursor sampler is active while the strip sleeps.
         // It never reads note content or mutates a window from its thread.
+        // It looks at the monitors as well: the program itself draws nothing
+        // while nothing happens.
         if self.watcher.is_none() {
             let screens = self.screens.clone();
             let (tx, rx) = mpsc::channel();
@@ -644,6 +648,7 @@ impl Runtime {
                     let mut previous = None;
                     let mut was_inside = false;
                     let mut front = native::front();
+                    let mut looked = Instant::now();
                     while let Err(mpsc::RecvTimeoutError::Timeout) =
                         rx.recv_timeout(Duration::from_millis(32))
                     {
@@ -666,6 +671,14 @@ impl Runtime {
                             }
                             was_inside = inside;
                         }
+                        // Until the program has taken them over, which starts
+                        // another thread in place of this one.
+                        if looked.elapsed().as_secs_f64() >= SCREENS {
+                            looked = Instant::now();
+                            if !same_screens(&native::screens(), &screens) {
+                                crate::wake::now();
+                            }
+                        }
                     }
                 })
                 .is_ok()
@@ -673,12 +686,20 @@ impl Runtime {
                 self.watcher = Some(tx);
             }
         }
-        ctx.request_repaint_after(if self.watcher.is_some() {
-            Duration::from_secs(2)
-        } else {
-            Duration::from_millis(50)
-        });
+        if self.watcher.is_none() {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
     }
+}
+
+/// Windows tells of the same monitors, or of none at all for a moment;
+/// whatever is switched off on them.
+fn same_screens(now: &[Screen], known: &[Screen]) -> bool {
+    let same = |(now, known): (&Screen, &Screen)| {
+        let off = known.off;
+        Screen { off, ..now.clone() } == *known
+    };
+    now.is_empty() || (now.len() == known.len() && now.iter().zip(known).all(same))
 }
 
 /// The monitors, with the sides told apart on which memos are hidden.
