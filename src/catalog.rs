@@ -460,6 +460,11 @@ fn table_cell(ui: &mut egui::Ui, rect: egui::Rect, salt: impl std::hash::Hash) -
 }
 
 impl Catalog {
+    #[cfg(test)]
+    pub fn open_project(&mut self, project: usize) {
+        self.project_expanded
+            .insert(ProjectBranch::Project(project));
+    }
     pub fn create_folder(&mut self) -> usize {
         let parent = self
             .folder_selected

@@ -157,13 +157,37 @@ fn guide_pictures() {
     use crate::picture::Camera;
     let today = Local::now().date_naive();
     let (mut a, _, _) = staged(today);
-    let days = |n: i64| today + chrono::Duration::days(n);
+    // A Thursday and the Friday after it, in a week without much else.
+    let week = today - chrono::Duration::days(today.weekday().num_days_from_sunday().into());
+    let day = |n: i64| week + chrono::Duration::days(n);
     a.extra.vacations.list = vec![crate::vacation::Vacation {
-        first: days(-20),
-        last: days(-18),
+        first: day(-10),
+        last: day(-9),
         name: "제주도".into(),
     }];
     a.own_days_changed();
+    // The calendar's own window, the pointer over a day.
+    {
+        let title = "OhMemoJang · 캘린더";
+        a.cal.read_place(&crate::storage::SettingsRec {
+            cal_state: 1,
+            cal_px: Some([0., 0., 860., 720.]),
+            ..Default::default()
+        });
+        let mut cam = Camera::new(Vec2::splat(100.));
+        for _ in 0..5 {
+            cam.send(
+                title,
+                vec![egui::Event::PointerMoved(egui::pos2(306., 330.))],
+            );
+            cam.frame(vec![], |ctx| {
+                a.theme(ctx);
+                a.calendar_dock(ctx);
+            });
+        }
+        cam.save(title, "guide_calwindow");
+        a.cal.read_place(&Default::default());
+    }
     let mut cam = Camera::new(Vec2::new(1439., 851.));
     let shoot = |a: &mut App, cam: &mut Camera, name: &str| {
         for _ in 0..4 {
@@ -180,6 +204,11 @@ fn guide_pictures() {
     a.page = 4;
     let trip = (a.data.notes.iter()).position(|n| n.title == "부산 출장");
     a.catalog.selected = trip;
+    for (project, color) in [(0, PALETTE[0]), (1, PALETTE[2]), (2, PALETTE[1])] {
+        a.color_project(project, Some([color.r(), color.g(), color.b()]));
+        a.catalog.open_project(project);
+    }
+    (a.toast, a.undo) = (String::new(), None);
     shoot(&mut a, &mut cam, "allmemo");
     a.page = 1;
     let rules = (a.data.notes.iter()).position(|n| n.title == "업무 규칙");
