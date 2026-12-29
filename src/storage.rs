@@ -2308,21 +2308,18 @@ impl App {
     }
     /// An empty workspace holding only the usage guide.
     pub fn start_fresh(&mut self) {
-        self.data = Workspace {
-            notes: vec![].into(),
+        // Nothing of the memos before, if there were some, but the settings
+        // stay.
+        let new = Saved {
             projects: vec!["개인 업무".into()],
-            links: vec![],
+            bookmarks: Some(crate::extras::Extra::default().bookmarks),
+            settings: SettingsRec {
+                project_dock: Default::default(),
+                ..self.meta().settings
+            },
+            ..Default::default()
         };
-        self.extra.folders.clear();
-        self.extra.folder_open.clear();
-        self.extra.wiki_tabs = vec!["위키 1".into()];
-        self.extra.wiki_tab_order.clear();
-        self.extra.hidden_wiki_tabs.clear();
-        self.extra.wiki_tab = 0;
-        self.catalog = Default::default();
-        self.desktop.deleted_at.clear();
-        self.desktop.passwords.clear();
-        self.reset_memo_windows();
+        self.restore(&new);
         crate::guide::install(self);
     }
 }
@@ -3003,6 +3000,40 @@ mod tests {
         // Saving the restored workspace changes nothing.
         assert!(b.snapshot(&dir) == snap);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_start_after_other_memos_holds_nothing_of_them() {
+        let day = NaiveDate::from_ymd_opt(2026, 11, 11).unwrap();
+        let mut new = App::sample(day);
+        new.start_fresh();
+        let mut a = App::sample(day);
+        a.start_fresh();
+        // The guide tab and the first project were thrown away.
+        a.trash_wiki_tab(1);
+        a.delete_project(0, false);
+        a.extra.wiki_tab_colors.insert(0, crate::PALETTE[2]);
+        a.extra.tutorial_notes = vec![3];
+        a.extra
+            .bookmarks
+            .push(("링크".into(), "https://a.b".into()));
+        a.extra
+            .pinned_content
+            .insert((0, a.data.notes[0].document.tabs[0].id, 0, true));
+        a.extra.vacations.list.push(crate::vacation::Vacation {
+            first: day,
+            last: day,
+            name: "휴가".into(),
+        });
+        a.extra.hidden_projects.insert(0);
+        a.start_fresh();
+        assert!(a
+            .extra
+            .guide_tab
+            .is_some_and(|t| t == a.first_wiki_tab() + 1));
+        assert!(!a.extra.deleted_projects.contains(&0), "개인 업무 is there");
+        let meta = |a: &App| serde_json::to_value(a.meta()).unwrap();
+        assert_eq!(meta(&a), meta(&new));
     }
 
     #[test]
