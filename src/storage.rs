@@ -3036,6 +3036,133 @@ mod tests {
         assert_eq!(meta(&a), meta(&new));
     }
 
+    /// Whatever the user made and named comes back the same; numbers that
+    /// lead nowhere do no harm and are not made worse.
+    #[test]
+    fn a_workspace_full_of_odd_things_comes_back_as_it_was() {
+        let mut seed = 0xA076_1D64_78BD_642F_u64;
+        let mut rnd = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 20) as usize % n
+        };
+        let words = [
+            "",
+            " ",
+            "회의",
+            "👩‍👩‍👧",
+            "a\"b\\c",
+            "줄\n바꿈",
+            "\u{0}",
+            "\u{202e}rtl",
+            "İ",
+        ];
+        let day = NaiveDate::from_ymd_opt(2026, 11, 11).unwrap();
+        for round in 0..60 {
+            let mut a = App::sample(day);
+            a.extra.guide_tab = Some(rnd(4));
+            for _ in 0..4 {
+                a.data.projects.push(words[rnd(9)].into());
+                a.extra.wiki_tabs.push(words[rnd(9)].into());
+            }
+            a.extra.wiki_tab_order = (0..rnd(9)).map(|_| rnd(12)).collect();
+            for t in 0..6 {
+                if rnd(3) == 0 {
+                    a.extra.hidden_wiki_tabs.insert(t);
+                }
+                if rnd(3) == 0 {
+                    a.extra.deleted_wiki_tabs.insert(t);
+                }
+                if rnd(2) == 0 {
+                    a.extra.wiki_tab_colors.insert(t, PALETTE[rnd(10)]);
+                }
+            }
+            for k in 0..3 {
+                a.extra.folders.push(crate::extras::Folder {
+                    title: words[rnd(9)].into(),
+                    description: words[rnd(9)].into(),
+                    parent: (k > 0 && rnd(2) == 0).then_some(0),
+                    tab: rnd(6),
+                });
+                a.catalog.folders.push(crate::catalog::Folder {
+                    title: words[rnd(9)].into(),
+                    parent: (k > 0 && rnd(2) == 0).then(|| k - 1),
+                    open: rnd(2) == 0,
+                    deleted: rnd(4) == 0,
+                });
+            }
+            for _ in 0..20 {
+                let id = a.blank_note();
+                let to = [None, Some(rnd(5))][rnd(2)];
+                a.assign_project(id, to);
+                a.catalog.assign_notes(&[id], Some(rnd(3)));
+                let n = &mut a.data.notes[id];
+                (n.title, n.body) = (words[rnd(9)].into(), words[rnd(9)].into());
+                (n.wiki, n.wiki_tab) = (rnd(2) == 0, [None, Some(rnd(6))][rnd(2)]);
+                n.folder = [None, Some(rnd(3))][rnd(2)];
+                (n.done, n.starred, n.locked) = (rnd(2) == 0, rnd(2) == 0, rnd(5) == 0);
+                n.date = [
+                    None,
+                    Some(day),
+                    NaiveDate::from_ymd_opt(1, 1, 1),
+                    NaiveDate::from_ymd_opt(9999, 12, 31),
+                ][rnd(4)];
+                n.color = PALETTE[rnd(10)];
+                if rnd(6) == 0 {
+                    a.trash_note(id);
+                }
+            }
+            for p in 0..5 {
+                match rnd(5) {
+                    0 => a.color_project(p, Some([rnd(256) as u8, rnd(256) as u8, 9])),
+                    1 => a.delete_project(p, rnd(2) == 0),
+                    2 if !a.extra.deleted_projects.contains(&p) => {
+                        a.extra.hidden_projects.insert(p);
+                    }
+                    3 if !a.extra.deleted_projects.contains(&p) => {
+                        a.rename_project(p, words[rnd(9)])
+                    }
+                    _ => {}
+                }
+            }
+            a.extra.my_holidays.push(crate::holidays::MyHoliday {
+                date: day,
+                name: words[rnd(9)].into(),
+                yearly: rnd(2) == 0,
+            });
+            a.extra.vacations.list.push(crate::vacation::Vacation {
+                first: day,
+                last: day + chrono::Duration::days(rnd(9) as i64),
+                name: words[rnd(9)].into(),
+            });
+            let want = a.snapshot(&std::env::temp_dir());
+            let text = serde_json::to_string(&want).unwrap();
+            let read: Saved = serde_json::from_str(&text).unwrap();
+            assert!(read == want, "{round}: read");
+            let mut b = App::sample(day);
+            b.restore(&read);
+            let got = b.snapshot(&std::env::temp_dir());
+            let json = |s: &Saved| serde_json::to_value(s).unwrap();
+            for (key, v) in json(&want).as_object().unwrap() {
+                assert_eq!(&json(&got)[key], v, "{round}: {key}");
+            }
+            // It can also be drawn.
+            let ctx = egui::Context::default();
+            for page in [0, 1, 2, 3, 0] {
+                let _ = ctx.run(Default::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| match page {
+                        3 => b.wiki(ui),
+                        tab => {
+                            b.catalog.tab = tab;
+                            b.catalog_ui(ui);
+                        }
+                    });
+                });
+            }
+        }
+    }
+
     #[test]
     fn only_pictures_nothing_uses_are_shelved() {
         let dir = std::env::temp_dir().join(format!("ohmemojang-unused-{}", std::process::id()));
