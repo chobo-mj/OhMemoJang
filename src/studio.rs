@@ -2692,8 +2692,13 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
         (a.b() as f32 * (1. - t) + b.b() as f32 * t) as u8,
     )
 }
-/// Sidebar project row with a hash mark.
-pub fn project_button(ui: &mut egui::Ui, name: &str, selected: bool) -> egui::Response {
+/// A project's row, with a hash mark in its own color if it has one.
+pub fn project_button(
+    ui: &mut egui::Ui,
+    name: &str,
+    selected: bool,
+    color: Option<Color32>,
+) -> egui::Response {
     let tone = crate::ui::t(ui);
     let accent_color = crate::ui::accent(ui);
     let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.), Sense::click());
@@ -2713,7 +2718,7 @@ pub fn project_button(ui: &mut egui::Ui, name: &str, selected: bool) -> egui::Re
         egui::Align2::CENTER_CENTER,
         "#",
         egui::FontId::proportional(14.),
-        if selected { accent_color } else { tone.faint },
+        color.unwrap_or(if selected { accent_color } else { tone.faint }),
     );
     // One line, cut with "…": a long name never runs into the next row;
     // the whole name shows on hover.
@@ -2757,8 +2762,8 @@ mod tests {
                 egui::SidePanel::left("projects")
                     .exact_width(160.)
                     .show(ctx, |ui| {
-                        project_button(ui, long, false);
-                        project_button(ui, "분기 보고서", true);
+                        project_button(ui, long, false, None);
+                        project_button(ui, "분기 보고서", true, Some(Color32::RED));
                     });
             },
         );

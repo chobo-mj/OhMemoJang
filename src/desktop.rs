@@ -834,6 +834,7 @@ impl App {
                             ui,
                             "모든 프로젝트",
                             self.project_filter.is_none(),
+                            None,
                         )
                         .clicked()
                         {
@@ -843,6 +844,7 @@ impl App {
                             ui,
                             "프로젝트 없음",
                             self.project_filter == Some(NO_PROJECT),
+                            None,
                         )
                         .clicked()
                         {
@@ -858,6 +860,7 @@ impl App {
                                 ui,
                                 name,
                                 self.project_filter == Some(i),
+                                self.project_mark(i, crate::ui::t(ui).bg),
                             )
                             .clicked()
                             {

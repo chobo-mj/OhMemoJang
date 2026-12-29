@@ -561,7 +561,8 @@ impl App {
             }
             any = true;
             let selected = self.project_filter == Some(i);
-            let r = studio::project_button(ui, p, selected);
+            let color = self.project_mark(i, ui::t(ui).sidebar);
+            let r = studio::project_button(ui, p, selected, color);
             let r = tutorial::marked(r, tutorial::Spot::Projects);
             if r.clicked() {
                 chosen = Some(i);

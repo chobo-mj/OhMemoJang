@@ -145,6 +145,12 @@ impl App {
         }
     }
 
+    /// A project's own color, deep enough to be seen on `bg`.
+    pub(crate) fn project_mark(&self, project: usize, bg: Color32) -> Option<Color32> {
+        let own = self.catalog.project_color(project)?;
+        Some(style::mark(style::rgb(own), bg))
+    }
+
     /// The button with a project's color; it opens the colors to choose from.
     pub(crate) fn project_color_button(&mut self, ui: &mut egui::Ui, project: usize) {
         let color = self.catalog.project_color(project);
