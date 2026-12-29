@@ -940,6 +940,20 @@ mod tests {
     }
 
     #[test]
+    fn the_calendar_can_be_turned_to_any_year() {
+        for year in (1..=1900)
+            .step_by(37)
+            .chain(1900..=2200)
+            .chain([4000, 9998])
+        {
+            let all = compute(year);
+            assert!(all.len() > 10 && all.iter().all(|h| h.date.year() == year));
+            assert!(day(ymd(year, 12, 25)).holiday.is_some());
+            lunar_month_start(ymd(year, 12, 31));
+        }
+    }
+
+    #[test]
     fn election_days_and_new_holidays() {
         for (s, want) in [
             ("2006-05-31", "지방선거일"),
