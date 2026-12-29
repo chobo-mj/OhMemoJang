@@ -302,15 +302,15 @@ impl Flow {
             }
             winner
         };
-        // Web addresses, each up to the next space.
+        // Web addresses, each up to the next space, picture or table.
         let (mut byte, mut char) = (0, 0);
         while let Some(at) = text[byte..].find("http") {
             let start = byte + at;
             let rest = &text[start..];
-            let first = !(text[..start].chars().next_back()).is_some_and(|c| !c.is_whitespace());
+            let first = (text[..start].chars().next_back()).is_none_or(ends_address);
             let link = first && (rest.starts_with("http://") || rest.starts_with("https://"));
             let len = if link {
-                rest.find(char::is_whitespace).unwrap_or(rest.len())
+                rest.find(ends_address).unwrap_or(rest.len())
             } else {
                 "http".len()
             };

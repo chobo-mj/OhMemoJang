@@ -727,3 +727,32 @@ fn a_check_box_that_begins_a_wrapped_row_is_clicked_where_it_is() {
     });
     assert!(ticked);
 }
+
+/// Letters stand on the bottom of a row that a picture makes high.
+#[test]
+fn a_check_box_beside_a_picture_is_clicked_where_it_is() {
+    let mut doc = Document::default();
+    doc.tabs[0].body = "☐ ".into();
+    let px = vec![9; 40 * 120 * 4];
+    let picture = Picture::from_rgba(0, "p".into(), px, [40, 120], 1., false);
+    doc.tabs[0].insert_picture(2..2, picture);
+    let mut editor = Editor::new(doc, false);
+    let size = Vec2::new(200., 200.);
+    editor.frame(0., size, 1., false, vec![]);
+    let mut ticked = vec![];
+    for y in (4..180).step_by(4) {
+        let before = editor.body.clone();
+        for events in crate::picture::Camera::click(pos2(18., y as f32)) {
+            editor.frame(y as f64, size, 1., false, events);
+        }
+        if editor.body != before {
+            ticked.push(y);
+        }
+    }
+    let bottom = 8 + 2 + 124;
+    let on_the_box = |y: &i32| (bottom - 20..=bottom).contains(y);
+    assert!(
+        ticked.len() > 2 && ticked.iter().all(on_the_box),
+        "{ticked:?}"
+    );
+}

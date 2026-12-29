@@ -623,6 +623,23 @@ pub(super) mod tests {
         assert_eq!(cell(&d), Cell::plain());
     }
 
+    /// The rows and columns that a paste adds are there before the table was
+    /// drawn with them, while the bar still stands beside it.
+    #[test]
+    fn a_table_grows_by_what_is_pasted_into_a_cell_being_written_in() {
+        let mut d = Desk::new("앞\n\n\n", Table::new(2, 2), "", Vec2::new(420., 420.));
+        d.click(d.cell(1, 1));
+        d.text("가");
+        assert_eq!(d.head(), Some(((1, 1), true)));
+        d.frame(vec![egui::Event::Paste("1\t2\n3\t4\n5\t6".into())]);
+        assert_eq!(d.head(), Some(((3, 2), false)));
+        d.frame(vec![]);
+        let t = d.table().unwrap();
+        assert_eq!((t.cells.len(), t.cells[0].len()), (4, 3));
+        assert_eq!(t.cells[3][2].text, "6");
+        assert!(d.tool("더보기").is_some());
+    }
+
     #[test]
     fn each_table_has_a_bar_of_its_own_wherever_it_is_scrolled() {
         let mut d = Desk::new("앞\n", Table::new(2, 4), "\n\n\n", Vec2::new(260., 420.));

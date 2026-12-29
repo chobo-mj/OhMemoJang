@@ -13,7 +13,7 @@ const AROUND: Vec2 = Vec2::new(36., 120.);
 /// The text and tables of a copy, as pasting it into a memo gives them, and
 /// whether a table was too large to be one.
 fn pieces(copy: &Copied) -> (Vec<Piece>, bool) {
-    let text = copy.text.clone().unwrap_or_default().replace("\r\n", "\n");
+    let text = composer::own_breaks(copy.text.as_deref().unwrap_or_default());
     // Rather all of its text than a part of the table.
     let part = |p: &Piece| matches!(p, Piece::Table(t) if cut_off(t, &text));
     match with_tables(copy, &text) {

@@ -80,6 +80,7 @@ pub struct TextEdit<'t> {
     text_color: Option<Color32>,
     layouter: Option<&'t mut dyn FnMut(&Ui, &str, f32) -> Arc<Galley>>,
     painted_rows: Option<PaintedRows<'t>>,
+    own_undo: bool,
     password: bool,
     frame: bool,
     margin: Margin,
@@ -134,6 +135,7 @@ impl<'t> TextEdit<'t> {
             text_color: None,
             layouter: None,
             painted_rows: None,
+            own_undo: true,
             password: false,
             frame: true,
             margin: Margin::symmetric(4, 2),
@@ -291,6 +293,14 @@ impl<'t> TextEdit<'t> {
     #[inline]
     pub fn painted_rows(mut self, painted_rows: PaintedRows<'t>) -> Self {
         self.painted_rows = Some(painted_rows);
+        self
+    }
+
+    /// OhMemoJang: `false` for a text whose history the program keeps itself. The field then makes
+    /// none: it held up to a hundred copies of the text, one for every place the cursor rested at.
+    #[inline]
+    pub fn own_undo(mut self, own_undo: bool) -> Self {
+        self.own_undo = own_undo;
         self
     }
 
@@ -499,6 +509,7 @@ impl TextEdit<'_> {
             text_color,
             layouter,
             painted_rows,
+            own_undo,
             password,
             frame: _,
             margin,
@@ -661,6 +672,7 @@ impl TextEdit<'_> {
                 char_limit,
                 event_filter,
                 return_key,
+                own_undo,
             );
 
             if changed {
@@ -924,6 +936,7 @@ fn events(
     char_limit: usize,
     event_filter: EventFilter,
     return_key: Option<KeyboardShortcut>,
+    own_undo: bool,
 ) -> (bool, CursorRange) {
     let os = ui.ctx().os();
 
@@ -931,10 +944,12 @@ fn events(
 
     // We feed state to the undoer both before and after handling input
     // so that the undoer creates automatic saves even when there are no events for a while.
-    state.undoer.lock().feed_state(
-        ui.input(|i| i.time),
-        &(cursor_range.as_ccursor_range(), text.as_str().to_owned()),
-    );
+    if own_undo {
+        state.undoer.lock().feed_state(
+            ui.input(|i| i.time),
+            &(cursor_range.as_ccursor_range(), text.as_str().to_owned()),
+        );
+    }
 
     let copy_if_not_password = |ui: &Ui, text: String| {
         if !password {
@@ -955,6 +970,12 @@ fn events(
     });
 
     let mut events = ui.input(|i| i.filtered_events(&event_filter));
+
+    // OhMemoJang: the Tab key that led to this field is not written there: it would take the
+    // place of what is selected.
+    if ui.memory(|mem| mem.gained_focus(id)) {
+        events.retain(|event| !matches!(event, Event::Key { key: Key::Tab, .. }));
+    }
 
     if state.ime_enabled {
         remove_ime_incompatible_events(&mut events);
@@ -1156,10 +1177,12 @@ fn events(
 
     state.cursor.set_range(Some(cursor_range));
 
-    state.undoer.lock().feed_state(
-        ui.input(|i| i.time),
-        &(cursor_range.as_ccursor_range(), text.as_str().to_owned()),
-    );
+    if own_undo {
+        state.undoer.lock().feed_state(
+            ui.input(|i| i.time),
+            &(cursor_range.as_ccursor_range(), text.as_str().to_owned()),
+        );
+    }
 
     (any_change, cursor_range)
 }
