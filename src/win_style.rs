@@ -923,8 +923,9 @@ mod tests {
     use windows_sys::Win32::{
         Foundation::HWND,
         UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, GetWindow, SetWindowPos, GW_HWNDNEXT, HWND_TOP,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, WS_POPUP,
+            CreateWindowExW, DestroyWindow, GetWindow, SetWindowLongW, SetWindowPos, GWL_EXSTYLE,
+            GW_HWNDNEXT, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+            WS_EX_NOACTIVATE, WS_POPUP,
         },
     };
 
@@ -1047,6 +1048,59 @@ mod tests {
                 assert!(!super::desk::place_above(h, desktop, &both), "stays there");
             }
             assert_eq!([next(program), next(next(program))], order);
+        }
+        close(&all);
+    }
+
+    /// The calendar on the desktop leaves the keyboard to the memo that is
+    /// written in: what is asked for there opens over the calendar all the
+    /// same, until the memo is used again.
+    #[test]
+    fn the_user_is_where_he_clicked_last_also_without_the_keyboard() {
+        use crate::chrome::{host, note_host};
+        use eframe::egui::{self, Event, ViewportId};
+        let _alone = alone();
+        let all @ [calendar, memo] = stack::<2>(true);
+        unsafe { SetWindowLongW(calendar, GWL_EXSTYLE, WS_EX_NOACTIVATE as i32) };
+        let ctx = egui::Context::default();
+        let id = |h: HWND| ViewportId::from_hash_of(h as isize);
+        for h in all {
+            let key = egui::Id::new("eframe_win32_hwnd").with(id(h));
+            ctx.data_mut(|d| d.insert_temp(key, h as isize));
+        }
+        // The calendar is drawn before the memos, which have the keyboard.
+        let frame = |to: HWND, events: Vec<Event>| {
+            for h in all {
+                let mut input = egui::RawInput {
+                    viewport_id: id(h),
+                    ..Default::default()
+                };
+                if h == to {
+                    input.events = events.clone();
+                }
+                input.viewports.entry(id(h)).or_default().focused = Some(h == memo);
+                let _ = ctx.run(input, note_host);
+            }
+            host(&ctx).unwrap().hwnd as HWND
+        };
+        let button = |pressed| Event::PointerButton {
+            pos: egui::pos2(5., 5.),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        assert_eq!(frame(memo, vec![]), memo);
+        for pressed in [true, false] {
+            assert_eq!(frame(calendar, vec![button(pressed)]), calendar);
+        }
+        assert_eq!(frame(memo, vec![]), calendar);
+        for used in [
+            button(true),
+            Event::Text("가".into()),
+            Event::WindowFocused(true),
+        ] {
+            assert_eq!(frame(memo, vec![used]), memo);
+            assert_eq!(frame(calendar, vec![button(true)]), calendar);
         }
         close(&all);
     }

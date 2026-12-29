@@ -160,7 +160,16 @@ fn host_key() -> Id {
 /// Called by the main window, the calendar and every memo as they are drawn:
 /// the one with the focus, or clicked last, is where the user is.
 pub fn note_host(ctx: &egui::Context) {
-    let here = ctx.input(|i| i.viewport().focused == Some(true) || i.pointer.any_pressed());
+    // The calendar on the desktop never has the focus: after a click there
+    // the window that has it counts again once something is done in it.
+    let still = host(ctx).is_some_and(|h| win_style::takes_no_keys(h.hwnd));
+    let here = ctx.input(|i| {
+        let used = |e: &egui::Event| {
+            matches!(e, egui::Event::WindowFocused(true)) || crate::storage::may_change(e)
+        };
+        i.pointer.any_pressed()
+            || i.viewport().focused == Some(true) && (!still || i.events.iter().any(used))
+    });
     if here {
         if let Some(hwnd) = win_style::hwnd(ctx) {
             let host = Host {
