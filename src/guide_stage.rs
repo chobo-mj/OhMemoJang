@@ -41,13 +41,9 @@ fn sticker(note: usize, x: f32, y: f32, mode: u8) -> SessionRec {
     }
 }
 
-#[test]
-#[ignore]
-fn guide_stage() {
-    let Some(dir) = std::env::var_os("OHMEMO_STAGE").map(std::path::PathBuf::from) else {
-        return;
-    };
-    let today = Local::now().date_naive();
+/// The program with a few days of somebody's work in it; `shop` and `meet`
+/// are the memos shown as stickers.
+fn staged(today: NaiveDate) -> (App, usize, usize) {
     let day = |n: i64| Some(today + chrono::Duration::days(n));
     let mut a = App::sample(today);
     a.start_fresh();
@@ -128,6 +124,16 @@ fn guide_stage() {
     a.data.notes[i].wiki = true;
     a.data.notes[i].wiki_tab = Some(tab);
     a.extra.wiki_tab = tab;
+    (a, shop, meet)
+}
+
+#[test]
+#[ignore]
+fn guide_stage() {
+    let Some(dir) = std::env::var_os("OHMEMO_STAGE").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let (mut a, shop, meet) = staged(Local::now().date_naive());
     // An alarm due shortly, to see the Windows notification.
     if let Ok(secs) = std::env::var("OHMEMO_STAGE_ALARM") {
         let secs: i64 = secs.parse().unwrap_or(40);
@@ -141,4 +147,46 @@ fn guide_stage() {
         _ => vec![],
     };
     crate::storage::write_all(&dir, &saved).unwrap();
+}
+
+/// The guide's own pictures, as `target/pictures/guide_*.png`: made half as
+/// large they go to `assets/guide`.
+#[test]
+#[ignore]
+fn guide_pictures() {
+    use crate::picture::Camera;
+    let today = Local::now().date_naive();
+    let (mut a, _, _) = staged(today);
+    let days = |n: i64| today + chrono::Duration::days(n);
+    a.extra.vacations.list = vec![crate::vacation::Vacation {
+        first: days(-20),
+        last: days(-18),
+        name: "제주도".into(),
+    }];
+    a.own_days_changed();
+    let mut cam = Camera::new(Vec2::new(1439., 851.));
+    let shoot = |a: &mut App, cam: &mut Camera, name: &str| {
+        for _ in 0..4 {
+            cam.frame(vec![], |ctx| {
+                a.theme(ctx);
+                a.main_ui(ctx);
+            });
+        }
+        cam.save("", &format!("guide_{name}"));
+    };
+    shoot(&mut a, &mut cam, "home");
+    a.page = 5;
+    shoot(&mut a, &mut cam, "calendar");
+    a.page = 4;
+    let trip = (a.data.notes.iter()).position(|n| n.title == "부산 출장");
+    a.catalog.selected = trip;
+    shoot(&mut a, &mut cam, "allmemo");
+    a.page = 1;
+    let rules = (a.data.notes.iter()).position(|n| n.title == "업무 규칙");
+    let minutes = (a.data.notes.iter()).position(|n| n.title == "11월 회의록");
+    a.extra.wiki_panes = [rules, minutes];
+    shoot(&mut a, &mut cam, "wiki");
+    a.settings = true;
+    a.settings_from = 1;
+    shoot(&mut a, &mut cam, "settings");
 }
