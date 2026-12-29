@@ -11,6 +11,10 @@ use egui::{pos2, Align2, CursorIcon, Event, FontId, PointerButton, Pos2, Rect, R
 
 /// The way between two of its widths takes this long (seconds).
 const SLIDE: f64 = 0.18;
+/// How far from its edge it is taken hold of; and where the window can be
+/// moved again (egui also gives a press to what is 5 points away).
+const GRIP: f32 = 6.;
+pub const BESIDE_EDGE: f32 = GRIP + 6.;
 /// The side of an icon's place: all the room there is without names.
 const ICON: f32 = SIDEBAR_ICONS - SIDEBAR_PADDING;
 /// The least room everything is laid out for that comes with the names.
@@ -159,7 +163,7 @@ impl Sidebar {
         }
     }
     fn at_edge(&self, left: f32, p: Pos2) -> bool {
-        !self.hidden() && (p.x - left - self.width).abs() <= 6.
+        !self.hidden() && (p.x - left - self.width).abs() <= GRIP
     }
 }
 
@@ -333,7 +337,7 @@ impl App {
             .show(ctx, |ui| {
                 let panel = ui.max_rect();
                 // The window can be moved here as well.
-                let room = Vec2::new((panel.width() - 8.).max(0.), chrome::BAR);
+                let room = Vec2::new((panel.width() - BESIDE_EDGE).max(0.), chrome::BAR);
                 chrome::drag_area(ui, Rect::from_min_size(panel.min, room), true);
                 let inside = Rect::from_min_size(
                     panel.min + Vec2::new(SIDEBAR_PADDING / 2., 14.),
@@ -1003,6 +1007,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The menu's edge reaches a little into the bar that moves the window.
+    #[test]
+    fn dragging_the_edge_beside_the_window_bar_does_not_move_the_window() {
+        for side in [-4., 4.] {
+            drag_the_edge_beside_the_window_bar(side);
+        }
+    }
+    fn drag_the_edge_beside_the_window_bar(side: f32) {
+        let mut app = App::sample(Local::now().date_naive());
+        let ctx = egui::Context::default();
+        let mut commands = vec![];
+        let mut pointer = |app: &mut App, x: f32, down: Option<bool>| {
+            let pos = pos2(x, 20.);
+            let mut events = vec![Event::PointerMoved(pos)];
+            events.extend(down.map(|pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }));
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200., 800.))),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                app.theme(ctx);
+                app.main_ui(ctx);
+            });
+            commands.extend(out.viewport_output.into_values().flat_map(|v| v.commands));
+        };
+        for _ in 0..2 {
+            pointer(&mut app, 600., None);
+        }
+        let edge = SIDEBAR_START + side;
+        pointer(&mut app, edge, Some(true));
+        for x in [20., 40., 60.] {
+            pointer(&mut app, edge + x, None);
+        }
+        pointer(&mut app, edge + 60., Some(false));
+        assert!(app.sidebar.rest > SIDEBAR_START + 40.);
+        let moves = |c: &egui::ViewportCommand| matches!(c, egui::ViewportCommand::StartDrag);
+        assert!(!commands.iter().any(moves), "the window moves as well");
     }
 
     /// What the program does with a few frames of `events`.
