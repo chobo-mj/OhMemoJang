@@ -4950,9 +4950,13 @@ fn cell_box(
     geo: &RowGeo,
     rg: crate::table_edit::Rng,
 ) -> Rect {
+    // A paste can make the table larger in the middle of a frame: what is
+    // new has a place from the next one on.
+    let (row, col) = (geo.y.len() - 1, widths.len() - 1);
+    let (r0, c0, r1, c1) = (rg.0.min(row), rg.1.min(col), rg.2.min(row), rg.3.min(col));
     Rect::from_min_max(
-        origin + Vec2::new(col_x[rg.1], geo.y[rg.0]),
-        origin + Vec2::new(col_x[rg.3] + widths[rg.3], geo.y[rg.2] + geo.h[rg.2]),
+        origin + Vec2::new(col_x[c0], geo.y[r0]),
+        origin + Vec2::new(col_x[c1] + widths[c1], geo.y[r1] + geo.h[r1]),
     )
 }
 /// The commands for rows, columns and merges, in the menu of a right click

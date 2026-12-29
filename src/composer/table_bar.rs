@@ -760,6 +760,28 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_table_grows_for_what_is_pasted_into_a_cell_being_written() {
+        let row = "p\tq\tr\r\n";
+        for writing in [true, false] {
+            let mut d = desk(2, 2, "");
+            d.key(Key::ArrowDown, Modifiers::NONE);
+            if writing {
+                d.key(Key::F2, Modifiers::NONE);
+            }
+            // The bar is there while the table has no places for the new cells.
+            d.frame(vec![egui::Event::Paste(row.repeat(3))]);
+            d.frame(vec![]);
+            let t = d.table().unwrap();
+            assert_eq!((t.cells.len(), t.cells[0].len()), (4, 3));
+            assert_eq!(texts(&d)[3], ["p", "q", "r"]);
+            assert_eq!(d.head(), Some(((3, 2), false)));
+            assert!(d.tool("더보기").is_some());
+            d.key(Key::Z, CTRL);
+            assert_eq!(texts(&d), [["", ""], ["", ""]]);
+        }
+    }
+
+    #[test]
     fn steps_of_a_table_are_undone_from_another_tab_too() {
         let mut d = desk(2, 2, "");
         d.key(Key::B, CTRL);
@@ -942,6 +964,87 @@ pub(super) mod tests {
             for split in [0, 3] {
                 assert_eq!(run(&keys, split), want, "{keys:?}");
             }
+        }
+    }
+
+    /// Two tables in one tab and one in the next, used in any way.
+    #[test]
+    fn whatever_was_done_goes_back_and_forth_by_keys_alone() {
+        let mut seed = 0xDEAD_BEEF_CAFE_F00D_u64;
+        let mut rnd = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 20) as usize % n
+        };
+        let all = |d: &Desk| -> Vec<(String, Vec<Vec<Vec<Cell>>>)> {
+            let tables = |t: &Tab| {
+                let shown = t.blocks.iter().filter(|b| t.shows(b));
+                let cells = |b: &Block| match b {
+                    Block::Table(t) => t.cells.clone(),
+                    Block::Picture(_) => unreachable!(),
+                };
+                shown.map(cells).collect()
+            };
+            let tabs = d.doc.tabs.iter();
+            tabs.map(|t| (t.body.clone(), tables(t))).collect()
+        };
+        for round in 0..25 {
+            let mut d = Desk::new("앞\n", Table::new(2, 2), "\n\n", Vec2::new(420., 420.));
+            d.doc.tabs[0].insert_table(4..4, Table::new(2, 2));
+            d.doc.add_tab();
+            d.doc.tabs[1].insert_table(0..0, Table::new(3, 2));
+            d.doc.active = 0;
+            d.body = d.doc.tabs[0].body.clone();
+            for _ in 0..4 {
+                d.frame(vec![]);
+            }
+            let into_text = |d: &mut Desk, tab: usize| {
+                d.doc.requested_tab = Some(tab);
+                d.doc.requested_selection = Some(0..0);
+                d.frame(vec![]);
+                d.frame(vec![]);
+            };
+            let first = all(&d);
+            for _ in 0..12 {
+                let none = Modifiers::NONE;
+                let side = [Key::ArrowUp, Key::ArrowDown, Key::ArrowRight][rnd(3)];
+                match rnd(13) {
+                    0..=2 => d.click(egui::pos2(20. + rnd(200) as f32, 12. + rnd(220) as f32)),
+                    3 => d.text(["가", "7"][rnd(2)]),
+                    4 => d.key([Key::Enter, Key::Escape][rnd(2)], none),
+                    5 => d.key(Key::Delete, none),
+                    6 => d.key([Key::B, Key::I][rnd(2)], CTRL),
+                    7 => d.key(side, [none, Modifiers::SHIFT][rnd(2)]),
+                    8 | 9 => {
+                        let tip = ["아래에 행 추가", "오른쪽에 열 추가", "표 삭제"][rnd(3)];
+                        if d.tool(tip).is_some() {
+                            d.press(tip);
+                        }
+                    }
+                    10 => d.doc.paint_selection(rnd(2) == 0, rnd(6) as u8),
+                    11 => d.frame(vec![egui::Event::Paste("p\tq\r\nr\ts\r\n".into())]),
+                    _ => {
+                        let other = 1 - d.doc.active;
+                        into_text(&mut d, other);
+                    }
+                }
+                d.frame(vec![]);
+            }
+            // What is still being written becomes a step.
+            let tab = d.doc.active;
+            into_text(&mut d, tab);
+            let (last, steps) = (all(&d), d.doc.undo_steps());
+            for left in (0..steps).rev() {
+                d.key(Key::Z, CTRL);
+                assert_eq!(d.doc.undo_steps(), left, "{round}: a dead key");
+            }
+            assert!(all(&d) == first, "{round}: {:?}", all(&d));
+            for step in 1..=steps {
+                d.key(Key::Y, CTRL);
+                assert_eq!(d.doc.undo_steps(), step, "{round}: a dead key");
+            }
+            assert!(all(&d) == last, "{round}: {:?}", all(&d));
         }
     }
 
