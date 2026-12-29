@@ -1017,9 +1017,14 @@ impl App {
         if !self.catalog.revamp.rules.pending.is_empty() {
             let held = self.revamp_held_memos(ui.ctx());
             self.revamp_run_changed_rules(&held);
-            if !self.catalog.revamp.rules.pending.is_empty() {
-                // The keyboard may just have left it: nothing else would
-                // wake the program for the move.
+            // Whatever else they wait for ends with something the user does,
+            // which draws anew by itself; not the moment after the keyboard
+            // has left the preview.
+            let field = self.catalog.revamp.wrote.map(|w| w.1);
+            if !self.catalog.revamp.rules.pending.is_empty()
+                && self.revamp_written_in(ui.ctx()).is_some()
+                && ui.memory(|m| m.focused()) != field
+            {
                 let soon = std::time::Duration::from_secs(1);
                 ui.ctx().request_repaint_after(soon);
             }
@@ -2537,6 +2542,47 @@ mod tests {
         at_time(&mut a, &ctx, 60.);
         at_time(&mut a, &ctx, 61.);
         assert_eq!(a.catalog.assignments.get(&5), Some(&3));
+    }
+
+    /// The main window may stay open for days with the caret in a memo.
+    #[test]
+    fn a_memo_that_waits_for_the_rules_does_not_keep_the_program_awake() {
+        for selecting in [false, true] {
+            let mut a = app();
+            a.revamp_activity_loaded();
+            rule(&mut a, "회의", vec![title("회의")], to_folder(3));
+            a.catalog.m5.rules[0].mode = RunMode::Auto;
+            a.catalog.selected = Some(5);
+            let ctx = egui::Context::default();
+            run(&mut a, &ctx, vec![]);
+            let out = run(&mut a, &ctx, vec![]);
+            click(&mut a, &ctx, in_preview(&out, "메모 5"));
+            typed(&mut a, &ctx, "회의");
+            a.catalog.selection.active = selecting;
+            saved(&mut a, 5);
+            // Another program is in front.
+            let away = |a: &mut App, time: f64| {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(1200., 800.),
+                    )),
+                    time: Some(time),
+                    focused: false,
+                    ..Default::default()
+                };
+                let out = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| a.catalog_ui(ui));
+                });
+                out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+            };
+            for k in 0..5 {
+                away(&mut a, 100. + k as f64);
+            }
+            assert!(!a.catalog.revamp.rules.pending.is_empty(), "it waits");
+            let next = away(&mut a, 110.);
+            assert!(next.as_secs() > 20, "{next:?} {selecting}");
+        }
     }
 
     /// Whatever memo comes next, the letters meant for one never reach it.

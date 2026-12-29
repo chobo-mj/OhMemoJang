@@ -1263,7 +1263,7 @@ pub(super) struct ViewState {
     listed: Option<(usize, u64)>,
     /// The memo written in within the preview, its field, and when the
     /// keyboard was last in it.
-    wrote: Option<(usize, egui::Id, f64)>,
+    pub(super) wrote: Option<(usize, egui::Id, f64)>,
     last_projection: Option<Rc<Projection>>,
     /// The folder deletion waiting for its confirmation.
     pub(super) delete_dialog: Option<super::panes::DeleteDialog>,
