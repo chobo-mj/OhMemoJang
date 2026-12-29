@@ -149,6 +149,8 @@ impl App {
             query: &query,
             branch: host.selected_project.map(ProjectBranch::Project),
             settings: host.settings.sanitized(),
+            reads: self.data.notes.revision(),
+            found: None,
         };
         let key = self.revamp_card_key(today, &inputs);
         if let Some((at, grid)) = &host.cache {
@@ -212,7 +214,8 @@ impl App {
             Some(colors) => colors.project_color(p),
             None => self.catalog.project_color(p),
         };
-        color.map_or(ui::t(ui).line_strong, super::style::rgb)
+        let mark = |c| super::style::mark(super::style::rgb(c), ui::t(ui).bg);
+        color.map_or(ui::t(ui).line_strong, mark)
     }
 
     /// A host's compact cards, inside the host's own window. Returns the

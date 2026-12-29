@@ -35,10 +35,12 @@ impl App {
     pub(super) fn revamp_summary(&mut self, today: NaiveDate) -> Summary {
         let tab = self.catalog.tab.min(1);
         let index = self.revamp_index();
+        let activity = self.catalog.activity.revision;
+        let schedules = (self.catalog.revamp).schedule_print(&self.data.notes, activity);
         let key = crate::lists::key((
             tab,
             self.catalog.revamp.index_epoch(),
-            self.data.notes.revision(),
+            schedules,
             self.catalog.nav.revision,
             &self.catalog.hidden_folders,
             today,

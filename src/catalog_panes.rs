@@ -237,6 +237,8 @@ pub(super) enum GroupAct {
     Sort,
     /// A project goes into the notebook, or out of it.
     Dock(bool),
+    /// A project's color and look.
+    Style,
 }
 
 /// Where a path segment leads.
@@ -852,8 +854,7 @@ impl App {
         use super::nav::{KINDS, PERIODS, SCHEDULES, STATUS_FILTERS};
         let nav = self.catalog.nav.views[self.revamp_tab()].sanitized();
         let mut out = Vec::new();
-        // Cards list open memos only, whatever this is set to.
-        if nav.status != 0 && !self.revamp_cards_shown() {
+        if nav.status != 0 {
             out.push((
                 STATUS_FILTERS[nav.status as usize].to_string(),
                 NavAct::Status(0),
@@ -1571,6 +1572,9 @@ impl App {
         }
         if let Location::Project(ProjectBranch::Project(p)) = node {
             act = act.or(self.project_dock_item(ui, p).map(GroupAct::Dock));
+            if icons::menu_item(ui, Icon::Palette, "색상 및 스타일", None).clicked() {
+                act = Some(GroupAct::Style);
+            }
             let current = self.catalog.nav.status(p);
             ui.menu_button("프로젝트 상태", |ui| {
                 for status in ProjectStatus::ALL {
@@ -1639,6 +1643,12 @@ impl App {
             GroupAct::Dock(show) => {
                 if let Location::Project(ProjectBranch::Project(p)) = node {
                     self.put_in_project_dock(p, show);
+                }
+            }
+            GroupAct::Style => {
+                if let Location::Project(branch) = node {
+                    self.catalog.project_branch = Some(branch);
+                    self.revamp_open_style_dialog();
                 }
             }
             GroupAct::Sort => {
@@ -2106,15 +2116,6 @@ impl App {
                 self.catalog.styles.projects.entry(target).or_insert(style);
             }
             self.catalog.styles.revision = self.catalog.styles.revision.wrapping_add(1);
-        }
-        // The host may own project colors. Use the same provider as the
-        // editor and keep the destination's explicit color on a merge.
-        use super::style::{ProjectColorCommands, ProjectColors};
-        if let Some(color) = self.catalog.project_color(source) {
-            self.catalog.set_project_color(source, None);
-            if self.catalog.project_color(target).is_none() {
-                self.catalog.set_project_color(target, Some(color));
-            }
         }
         let swap = |b: ProjectBranch| match b {
             ProjectBranch::Project(p) if p == source => ProjectBranch::Project(target),
@@ -3268,6 +3269,7 @@ pub(super) mod tests {
             ranks: None,
             mine: &[],
             sorts: None,
+            found: None,
         };
         let detached = HostView {
             tab: PROJECT_TAB,
@@ -3283,6 +3285,7 @@ pub(super) mod tests {
             ranks: None,
             mine: &[],
             sorts: None,
+            found: None,
         };
         assert_eq!(build(&app, &index, &main).order, [0]);
         assert_eq!(build(&app, &index, &detached).order, [3], "its own search");
@@ -3609,9 +3612,13 @@ pub(super) mod tests {
         let (_, order, ..) = app.revamp_shown(today());
         assert!(!order.contains(&2));
         assert_eq!(app.catalog.selected, Some(2), "still in the preview");
-        // A filter, not a fold, closes it as before.
+        // Nor does a filter close it; hiding its folder does.
         app.catalog.folders[1].open = true;
+        app.revamp_shown(today());
         app.catalog.nav.views[FOLDER_TAB].status = 2;
+        app.revamp_shown(today());
+        assert_eq!(app.catalog.selected, Some(2));
+        app.catalog.hidden_folders.insert(2);
         app.revamp_shown(today());
         assert_eq!(app.catalog.selected, None);
         // The project view: 알파 folded with memo 1 (알파 / 알파 하위).

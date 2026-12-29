@@ -88,6 +88,12 @@ impl Dock {
         self.prefs.open && self.selected == Some(id)
     }
 
+    /// The memo is open in it, and it has the keyboard.
+    #[cfg(feature = "catalog-revamp")]
+    pub fn written_in(&self, ctx: &egui::Context, id: usize) -> bool {
+        self.holds(id) && ctx.input_for(window::viewport(), |i| i.focused)
+    }
+
     /// Closes the memo if it is open there.
     pub fn let_go(&mut self, id: usize) {
         self.selected = self.selected.filter(|open| *open != id);

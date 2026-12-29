@@ -24,6 +24,7 @@ pub(super) enum Edit {
     Project(Vec<(usize, ProjectLocation, ProjectLocation)>),
     Trash(Vec<usize>),
     Order(OrderScope, Vec<usize>, Vec<usize>),
+    ProjectColor(Box<super::colors::Recolor>),
     /// Hide marks that changed, and the folder structure they were computed
     /// for (folder count, `visibility::structure_key`).
     #[cfg(feature = "catalog-revamp")]
@@ -594,6 +595,7 @@ impl App {
                 self.catalog.order_revision = self.catalog.order_revision.wrapping_add(1);
                 (0, "메모 순서 변경")
             }
+            Edit::ProjectColor(change) => return self.apply_project_color(change, forward),
             #[cfg(feature = "catalog-revamp")]
             Edit::FolderVisibility(changes, structure) => {
                 return self.revamp_apply_visibility(changes, *structure, forward);
@@ -629,9 +631,9 @@ impl App {
                 (
                     changes.len(),
                     if forward {
-                        "분류 추천 적용"
+                        "자동분류"
                     } else {
-                        "분류 추천 적용 취소"
+                        "자동분류 취소"
                     },
                 )
             }
@@ -711,6 +713,23 @@ impl App {
                 _ => Vec::new(),
             };
             self.revamp_stamp_membership(moved);
+            // Taken out of its place, or a rule's move taken back: the
+            // rules do not put it there again.
+            let settled: Vec<(usize, [bool; 2])> = match edit {
+                Edit::Folder(changes) => (changes.iter())
+                    .filter(|&&(_, old, new)| endpoints(forward, old, new).1.is_none())
+                    .map(|c| (c.0, [true, false]))
+                    .collect(),
+                Edit::Project(changes) => (changes.iter())
+                    .filter(|&&(_, old, new)| endpoints(forward, old, new).1.project.is_none())
+                    .map(|c| (c.0, [false, true]))
+                    .collect(),
+                Edit::Classify(changes) if !forward => (changes.iter())
+                    .map(|c| (c.id, [c.folder.is_some(), c.place.is_some()]))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            self.revamp_settle(settled);
         }
         self.toast = if count == 0 {
             verb.into()

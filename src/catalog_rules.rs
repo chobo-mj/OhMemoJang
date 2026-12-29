@@ -1,7 +1,7 @@
 //! Quick classification suggestions (M5-3). Rules say "memos like this go
-//! there"; they are worked out only when the user asks (the suggestion icon
-//! of the unfiled memos), over the view's unfiled active memos, and fill
-//! only the axes a memo has none of. Nothing moves until the user applies a
+//! there", and a memo that has the name of a project or folder in it belongs
+//! there without one. They are worked out when the user asks (자동분류), over
+//! the view's unfiled active memos, and fill only the axes a memo has none of. Nothing moves until the user applies a
 //! chosen set, checked again first and applied as one undoable command.
 //! Making, changing or enabling a rule never moves a memo.
 use super::index::{bucket, Bucket};
@@ -64,10 +64,10 @@ impl RunMode {
     }
     fn explain(self) -> &'static str {
         match self {
-            Self::Manual => "추천 아이콘을 누를 때만 제안해요",
+            Self::Manual => "자동분류를 누를 때만 써요",
             Self::Suggest => "새로 쓰거나 고친 메모가 맞으면 목록 위에 알려 줘요",
-            Self::Confirm => "새로 쓰거나 고친 메모가 맞으면 옮길지 물어봐요",
-            Self::Auto => "새로 쓰거나 고친 메모가 맞으면 묻지 않고 옮겨요. 비어 있는 쪽만 채우고, 규칙끼리 다르면 물어봐요",
+            Self::Confirm => "새로 쓰거나 고친 메모가 맞으면 목록 위에 모아 둬요. 보고 확인하면 옮겨요",
+            Self::Auto => "새로 쓰거나 고친 메모가 맞으면 다 쓴 다음 옮겨요. 규칙끼리 다르면 목록 위에 알려 줘요",
         }
     }
 }
@@ -190,17 +190,28 @@ impl App {
     }
 }
 
+/// Why a place is proposed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Why {
+    /// A rule asks for it, by its ID.
+    Rule(u64),
+    /// Its name is in the memo's title.
+    Title,
+    /// Its name is in the memo's text.
+    Text,
+}
+
 /// What a suggestion proposes on one axis: nothing, one target (with the
-/// rules that ask for it), or targets in conflict (none chosen at first).
+/// reasons for it), or targets in conflict (none chosen at first).
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Proposal<T> {
     None,
-    One(T, Vec<u64>),
-    Conflict(Vec<(T, Vec<u64>)>, Option<usize>),
+    One(T, Vec<Why>),
+    Conflict(Vec<(T, Vec<Why>)>, Option<usize>),
 }
 
 impl<T: Clone + PartialEq> Proposal<T> {
-    fn add(&mut self, target: T, rule: u64) {
+    fn add(&mut self, target: T, rule: Why) {
         match self {
             Self::None => *self = Self::One(target, vec![rule]),
             Self::One(t, rules) if *t == target => {
@@ -235,12 +246,30 @@ impl<T: Clone + PartialEq> Proposal<T> {
         matches!(self, Self::Conflict(..))
     }
 
-    /// Rules behind it (all of them, for its reason line).
+    /// Rules behind it (all of them).
     pub(super) fn rules(&self) -> Vec<u64> {
+        let rule = |why: Why| match why {
+            Why::Rule(id) => Some(id),
+            _ => None,
+        };
+        self.reasons().into_iter().filter_map(rule).collect()
+    }
+
+    /// Every reason with the name of the place it is for.
+    fn named(&self, name: &dyn Fn(&T) -> String) -> Vec<(Why, String)> {
+        let each = |to: &T, why: &[Why]| why.iter().map(|w| (*w, name(to))).collect::<Vec<_>>();
         match self {
             Self::None => Vec::new(),
-            Self::One(_, rules) => rules.clone(),
-            Self::Conflict(list, _) => list.iter().flat_map(|(_, r)| r.iter().copied()).collect(),
+            Self::One(to, why) => each(to, why),
+            Self::Conflict(list, _) => list.iter().flat_map(|(to, why)| each(to, why)).collect(),
+        }
+    }
+
+    fn reasons(&self) -> Vec<Why> {
+        match self {
+            Self::None => Vec::new(),
+            Self::One(_, why) => why.clone(),
+            Self::Conflict(list, _) => list.iter().flat_map(|(_, w)| w.iter().copied()).collect(),
         }
     }
 }
@@ -284,8 +313,9 @@ pub(super) struct Preview {
     /// Unfiled active memos looked at, and those of the whole view.
     pub looked: usize,
     pub unfiled: usize,
-    /// The rules as they were (revision of the M5 section).
+    /// The rules as they were, and the revision of the M5 section then.
     pub rules: u64,
+    seen: u64,
     /// The view shows fewer unfiled memos than it has (filters, search).
     pub filtered: bool,
 }
@@ -330,7 +360,7 @@ impl App {
         {
             return None;
         }
-        self.revamp_suggest_rows(&[id])
+        self.revamp_match_rules(&[id], false)
             .into_iter()
             .find(|row| row.id == id && row.selected && row.ready())
     }
@@ -353,17 +383,62 @@ impl App {
             filtered: self.revamp_rule_candidates(tab, true).len() != all.len(),
             rows,
             rules: self.catalog.m5.rules_revision(),
+            seen: self.catalog.m5.revision,
         }
     }
 
-    /// The enabled rules' suggestions for these candidates, by memo.
+    /// The suggestions for these candidates, by memo: what the enabled rules
+    /// ask for, else what the names of the places say.
     fn revamp_suggest_rows(&self, candidates: &[usize]) -> Vec<Suggestion> {
-        self.revamp_match_rules(candidates, false)
+        let mut rows = self.revamp_match_rules(candidates, false);
+        let ruled: HashMap<usize, usize> =
+            rows.iter().enumerate().map(|(k, r)| (r.id, k)).collect();
+        let places = super::names::Places::new(self);
+        for &id in candidates {
+            let known = ruled.get(&id).map(|&k| rows[k].clone());
+            let mut row = known.unwrap_or_else(|| Suggestion {
+                id,
+                was: self.revamp_places_of(id),
+                folder: Proposal::None,
+                project: Proposal::None,
+                selected: false,
+            });
+            let folder = row.was.0.is_none() && row.folder == Proposal::None;
+            let project = row.was.1.project.is_none() && row.project == Proposal::None;
+            if !folder && !project {
+                continue;
+            }
+            let (folders, projects) = places.of(self, id, folder, project);
+            if folders.is_empty() && projects.is_empty() {
+                continue;
+            }
+            for (f, why) in folders {
+                row.folder.add(f, why);
+            }
+            for (place, why) in projects {
+                row.project.add(place, why);
+            }
+            row.selected = row.ready();
+            match ruled.get(&id) {
+                Some(&k) => rows[k] = row,
+                None => rows.push(row),
+            }
+        }
+        rows.sort_by_key(|r| r.id);
+        rows
+    }
+
+    /// A memo's general folder and project place now.
+    fn revamp_places_of(&self, id: usize) -> (Option<usize>, ProjectLocation) {
+        let folder = self.catalog.assignments.get(&id).copied();
+        let live = |&f: &usize| self.catalog.folders.get(f).is_some_and(|x| !x.deleted);
+        (folder.filter(live), self.project_note_location(id))
     }
 
     fn revamp_match_rules(&self, candidates: &[usize], automatic: bool) -> Vec<Suggestion> {
         let today = Local::now().date_naive();
         let open: Vec<usize> = self.studio.open_windows();
+        let settled = &self.catalog.revamp.rules.settled;
         let mut rows: Vec<Suggestion> = Vec::new();
         let mut at: HashMap<usize, usize> = HashMap::new();
         for rule in self
@@ -384,15 +459,15 @@ impl App {
                 if !compiled.matches(id) {
                     continue;
                 }
-                let folder = self
-                    .catalog
-                    .assignments
+                let (folder, place) = self.revamp_places_of(id);
+                let [no_folder, no_project] = settled
                     .get(&id)
                     .copied()
-                    .filter(|&f| self.catalog.folders.get(f).is_some_and(|x| !x.deleted));
-                let place = self.project_note_location(id);
-                let free_folder = folder.is_none() && rule.target.folder.is_some();
-                let free_project = place.project.is_none() && rule.target.project.is_some();
+                    .filter(|_| automatic)
+                    .unwrap_or_default();
+                let free_folder = folder.is_none() && rule.target.folder.is_some() && !no_folder;
+                let free_project =
+                    place.project.is_none() && rule.target.project.is_some() && !no_project;
                 if !free_folder && !free_project {
                     continue;
                 }
@@ -409,11 +484,11 @@ impl App {
                 if free_folder {
                     rows[k]
                         .folder
-                        .add(rule.target.folder.unwrap_or_default(), rule.id);
+                        .add(rule.target.folder.unwrap_or_default(), Why::Rule(rule.id));
                 }
                 if free_project {
                     if let Some(place) = rule.target.place() {
-                        rows[k].project.add(place, rule.id);
+                        rows[k].project.add(place, Why::Rule(rule.id));
                     }
                 }
             }
@@ -440,16 +515,10 @@ impl App {
                 let Some(n) = self.data.notes.get(row.id) else {
                     return true;
                 };
-                let folder = self
-                    .catalog
-                    .assignments
-                    .get(&row.id)
-                    .copied()
-                    .filter(|&f| self.catalog.folders.get(f).is_some_and(|x| !x.deleted));
                 bucket(n) != Some(Bucket::Active)
                     || n.locked
                     || !self.visible(row.id)
-                    || (folder, self.project_note_location(row.id)) != row.was
+                    || self.revamp_places_of(row.id) != row.was
                     || !row.ready()
                     || row
                         .folder
@@ -461,7 +530,11 @@ impl App {
             });
         let ids: Vec<_> = chosen.iter().map(|r| r.id).collect();
         let stale = stale || {
-            let fresh = self.revamp_match_rules(&ids, preview.triggered);
+            let fresh = if preview.triggered {
+                self.revamp_match_rules(&ids, true)
+            } else {
+                self.revamp_suggest_rows(&ids)
+            };
             let same = |row: &&Suggestion| {
                 fresh
                     .binary_search_by_key(&row.id, |r| r.id)
@@ -564,6 +637,14 @@ pub(super) struct RuleDialogs {
     pending: std::collections::BTreeSet<usize>,
     queued_rules: Option<(u64, u64)>,
     suggested: Vec<usize>,
+    /// Memos whose folder or project the rules decided, or the user did: a
+    /// move taken back, a memo taken out, a suggestion declined. The rules
+    /// leave that side of them alone until a rule changes.
+    settled: HashMap<usize, [bool; 2]>,
+    /// The rules `settled` belongs to.
+    settled_rules: u64,
+    /// The bar above the list is there.
+    told: bool,
     log: std::collections::VecDeque<String>,
     /// The rule list.
     pub manager: bool,
@@ -592,7 +673,7 @@ pub(super) struct RuleEditor {
 impl RuleEditor {
     pub(super) fn new(rule: Option<&RuleDef>) -> Self {
         let def = super::m5::SmartDef {
-            name: rule.map_or_else(|| "새 분류 규칙".into(), |r| r.name.clone()),
+            name: rule.map_or_else(String::new, |r| r.name.clone()),
             query: rule.map_or_else(
                 || QueryDef {
                     combine: query::Combine::All,
@@ -607,6 +688,7 @@ impl RuleEditor {
         let mut query = Editor::new(rule.map(|r| r.id), def);
         query.allowed = rule_field;
         query.examples = false;
+        query.fresh = rule.is_none();
         Self {
             id: rule.map(|r| r.id),
             query,
@@ -629,39 +711,10 @@ impl RuleEditor {
     }
 }
 
-/// Examples of SPEC 3.2 (targets are chosen by the user).
-pub(super) fn rule_examples() -> Vec<(&'static str, QueryDef)> {
-    let title = |t: &str| QueryDef {
-        combine: query::Combine::All,
-        conditions: vec![Condition::Title { text: t.into() }],
-    };
-    vec![
-        ("SEM 정리 — 제목에 SEM", title("SEM")),
-        ("회의 — 제목에 회의", title("회의")),
-        (
-            "평가 — 제목에 평가, 중요",
-            QueryDef {
-                combine: query::Combine::All,
-                conditions: vec![
-                    Condition::Title {
-                        text: "평가".into(),
-                    },
-                    Condition::Starred { starred: true },
-                ],
-            },
-        ),
-    ]
-}
-
 impl App {
-    /// The suggestion icon: rules first when there are none.
+    /// 자동분류: which unfiled memos can go where, and why.
     pub(super) fn revamp_open_suggestions(&mut self) {
         let tab = self.revamp_tab();
-        if !self.catalog.m5.rules.iter().any(|r| r.enabled) {
-            self.catalog.revamp.rules.manager = true;
-            self.toast = "분류 규칙이 아직 없어요. 규칙을 만든 뒤 추천을 받을 수 있어요".into();
-            return;
-        }
         // Only a filter or a search narrows it, not the group that is open.
         let narrowed =
             self.revamp_searching() || self.catalog.nav.views[tab].sanitized().filtering();
@@ -676,11 +729,14 @@ impl App {
     /// Save a rule (checked once more).
     fn revamp_save_rule(&mut self, editor: &RuleEditor) -> bool {
         let mut rule = editor.rule();
+        if rule.name.is_empty() {
+            rule.name = super::m5::shorten_name(&self.revamp_rule_name(&rule.query));
+        }
         if let Some(previous) = self.catalog.m5.rule(rule.id) {
             rule.other.clone_from(&previous.other);
         }
         if rule.name.is_empty() || !self.revamp_rule_problems(&rule).is_empty() {
-            self.toast = "규칙을 저장하지 못했어요: 조건과 분류할 곳을 확인하세요".into();
+            self.toast = "규칙을 저장하지 못했어요. 조건과 보낼 곳을 확인하세요".into();
             return false;
         }
         let saved = match editor.id {
@@ -711,11 +767,23 @@ impl App {
         if let Some(place) = rule.target.place() {
             to.push(format!("프로젝트 {}", self.revamp_place_name(place)));
         }
-        format!(
-            "{} → {}",
-            self.revamp_query_summary(&rule.query),
-            to.join(", ")
-        )
+        let what = self.revamp_query_summary(&rule.query);
+        // How the conditions go together says nothing about a single one.
+        let what = match what.split_once(": ") {
+            Some((_, only)) if rule.query.conditions.len() == 1 => only,
+            _ => what.as_str(),
+        };
+        format!("{what} → {}", to.join(", "))
+    }
+
+    /// The name of a rule the user gave none: the word it looks for.
+    fn revamp_rule_name(&self, query: &QueryDef) -> String {
+        let word = query.conditions.iter().find_map(|c| match c {
+            Condition::Title { text } => Some(text.trim().to_string()),
+            _ => None,
+        });
+        word.filter(|w| !w.is_empty())
+            .unwrap_or_else(|| self.revamp_query_summary(query))
     }
 
     fn revamp_place_name(&self, place: ProjectLocation) -> String {
@@ -768,8 +836,53 @@ impl App {
             unfiled: rows.len(),
             rows,
             rules: self.catalog.m5.rules_revision(),
+            seen: self.catalog.m5.revision,
             filtered: false,
         }
+    }
+
+    /// The rules leave these sides (folder, project) of the memos alone.
+    pub(super) fn revamp_settle(&mut self, memos: impl IntoIterator<Item = (usize, [bool; 2])>) {
+        let mut memos = memos.into_iter().peekable();
+        if memos.peek().is_none() || self.catalog.m5.rules.is_empty() {
+            return;
+        }
+        self.revamp_settled_rules();
+        let settled = &mut self.catalog.revamp.rules.settled;
+        for (id, [folder, project]) in memos {
+            let sides = settled.entry(id).or_default();
+            *sides = [sides[0] || folder, sides[1] || project];
+        }
+    }
+
+    /// Forgets what was settled under other rules.
+    fn revamp_settled_rules(&mut self) {
+        let now = self.catalog.m5.rules_revision();
+        let rules = &mut self.catalog.revamp.rules;
+        if std::mem::replace(&mut rules.settled_rules, now) != now {
+            rules.settled.clear();
+        }
+    }
+
+    /// Suggestions the user does not want: not made again by themselves.
+    fn revamp_decline_suggestions(&mut self, ids: &[usize]) {
+        self.revamp_settle(ids.iter().map(|&id| (id, [true; 2])));
+        let suggested = &mut self.catalog.revamp.rules.suggested;
+        suggested.retain(|id| !ids.contains(id));
+    }
+
+    /// Memos being written in now: in the preview, in a window of their own
+    /// or in the notebook. A move would take them from under the hands.
+    fn revamp_held_memos(&mut self, ctx: &egui::Context) -> Vec<usize> {
+        let pending = &self.catalog.revamp.rules.pending;
+        let in_window = |&id: &usize| {
+            let open = self.studio.windows.get(&id).is_some_and(|w| w.open);
+            open && ctx.input_for(crate::studio::viewport(id), |i| i.focused)
+                || self.project_dock.written_in(ctx, id)
+        };
+        let mut held: Vec<usize> = pending.iter().copied().filter(in_window).collect();
+        held.extend(self.revamp_written_in(ctx));
+        held
     }
 
     fn triggered_rows(&self, ids: &[usize]) -> Vec<Suggestion> {
@@ -789,7 +902,8 @@ impl App {
         self.revamp_match_rules(&ids, true)
     }
 
-    fn revamp_run_changed_rules(&mut self) {
+    /// Runs the rules over the memos changed since; the `held` ones wait.
+    fn revamp_run_changed_rules(&mut self, held: &[usize]) {
         if self.catalog.revamp.rules.pending.is_empty()
             || self.catalog_modal_open()
             || self.catalog.dragging.is_some()
@@ -799,19 +913,27 @@ impl App {
             return;
         }
         let pending = std::mem::take(&mut self.catalog.revamp.rules.pending);
-        if self
-            .catalog
-            .revamp
-            .rules
-            .queued_rules
-            .take()
-            .is_none_or(|(_, hash)| hash != self.catalog.m5.rules_revision())
-        {
+        let (waiting, ids): (Vec<usize>, Vec<usize>) =
+            pending.into_iter().partition(|id| held.contains(id));
+        if ids.is_empty() {
+            self.catalog.revamp.rules.pending.extend(waiting);
             return;
         }
-        let ids: Vec<_> = pending.into_iter().collect();
+        let queued = self.catalog.revamp.rules.queued_rules;
+        if queued.is_none_or(|(_, hash)| hash != self.catalog.m5.rules_revision()) {
+            self.catalog.revamp.rules.queued_rules = None;
+            return;
+        }
+        if waiting.is_empty() {
+            self.catalog.revamp.rules.queued_rules = None;
+        }
+        self.catalog.revamp.rules.pending.extend(waiting);
+        self.revamp_settled_rules();
         let rows = self.triggered_rows(&ids);
-        let (mut auto, mut confirm) = (Vec::new(), Vec::new());
+        // What no longer fits is not suggested any more.
+        let suggested = &mut self.catalog.revamp.rules.suggested;
+        suggested.retain(|id| !ids.contains(id));
+        let mut auto = Vec::new();
         for row in rows {
             let modes: Vec<_> = row
                 .folder
@@ -822,13 +944,10 @@ impl App {
                 .collect();
             if row.ready() && !modes.is_empty() && modes.iter().all(|m| *m == RunMode::Auto) {
                 auto.push(row);
-            } else if modes.contains(&RunMode::Confirm) || modes.contains(&RunMode::Auto) {
-                confirm.push(row);
             } else {
-                let list = &mut self.catalog.revamp.rules.suggested;
-                if !list.contains(&row.id) {
-                    list.push(row.id);
-                }
+                // Never a window by itself: it would take the keyboard from
+                // whatever is being written.
+                self.catalog.revamp.rules.suggested.push(row.id);
             }
         }
         if !auto.is_empty() {
@@ -852,31 +971,57 @@ impl App {
                     ));
                     log.truncate(50);
                 }
+                self.revamp_settle(preview.rows.iter().map(|row| {
+                    let sides = [
+                        row.folder.chosen().is_some(),
+                        row.project.chosen().is_some(),
+                    ];
+                    (row.id, sides)
+                }));
                 self.revamp_retoast(format!(
                     "규칙에 따라 메모 {}개를 옮겼어요",
                     preview.rows.len()
                 ));
             }
         }
-        if !confirm.is_empty() {
-            self.catalog.revamp.rules.preview = Some(self.triggered_preview(confirm));
-        }
     }
 
+    /// What the rules found to suggest, in a line above the list.
     pub(super) fn revamp_automation_bar(&mut self, ui: &mut egui::Ui) {
-        self.revamp_run_changed_rules();
+        if !self.catalog.revamp.rules.pending.is_empty() {
+            let held = self.revamp_held_memos(ui.ctx());
+            self.revamp_run_changed_rules(&held);
+            if !self.catalog.revamp.rules.pending.is_empty() {
+                // The keyboard may just have left it: nothing else would
+                // wake the program for the move.
+                let soon = std::time::Duration::from_secs(1);
+                ui.ctx().request_repaint_after(soon);
+            }
+        }
         let n = self.catalog.revamp.rules.suggested.len();
-        if n == 0 {
+        // The line moves the preview down: not under the hands.
+        let writing = self.revamp_written_in(ui.ctx()).is_some();
+        let told = n > 0 && (self.catalog.revamp.rules.told || !writing);
+        self.catalog.revamp.rules.told = told;
+        if !told {
             return;
         }
         ui.horizontal(|ui| {
-            if ui.button(format!("분류 추천 {n}건 보기")).clicked() {
+            let name = format!("분류 추천 {n}건 보기");
+            let tip = "규칙에 맞는 메모를 어디로 옮길지 보여 줘요";
+            if icons::text_button(ui, Icon::AutoSort, &name, tip).clicked() {
+                self.revamp_settled_rules();
                 let ids = std::mem::take(&mut self.catalog.revamp.rules.suggested);
-                self.catalog.revamp.rules.preview =
-                    Some(self.triggered_preview(self.triggered_rows(&ids)));
+                let rows = self.triggered_rows(&ids);
+                if rows.is_empty() {
+                    self.toast = "그사이 모두 정리됐어요".into();
+                } else {
+                    self.catalog.revamp.rules.preview = Some(self.triggered_preview(rows));
+                }
             }
             if ui.button("무시").clicked() {
-                self.catalog.revamp.rules.suggested.clear();
+                let ids = std::mem::take(&mut self.catalog.revamp.rules.suggested);
+                self.revamp_decline_suggestions(&ids);
             }
         });
     }
@@ -905,7 +1050,7 @@ impl App {
                     r.id,
                     r.name.clone(),
                     r.enabled,
-                    format!("[{}] {}", r.mode.label(), self.revamp_rule_line(r)),
+                    format!("{} · {}", self.revamp_rule_line(r), r.mode.label()),
                     self.revamp_rule_problems(r).is_empty(),
                 )
             })
@@ -926,17 +1071,13 @@ impl App {
                     // What it is for, and the one thing to do.
                     ui.add_space(70.);
                     ui.vertical_centered(|ui| {
-                        ui.label("조건에 맞는 메모를 프로젝트나 폴더로 보내 줘요");
+                        ui.label("‘제목에 회의가 있으면 회의록 폴더로’처럼 정해 두는 거예요");
                         ui.add_space(14.);
                         let add = |ui: &mut egui::Ui| ui::primary(ui, "새 규칙");
                         new = ui.add_enabled_ui(!read_only, add).inner.clicked();
                     });
                     return;
                 }
-                ui::hint(
-                    ui,
-                    "‘수동’ 규칙은 추천 아이콘을 눌러야 제안해요. 다른 방식은 메모를 고친 다음 프로젝트·폴더 화면에 오면 실행돼요",
-                );
                 if !self.catalog.revamp.rules.log.is_empty() {
                     ui.collapsing("자동 분류 기록 (이번 실행, 최근 50건)", |ui| {
                         egui::ScrollArea::vertical()
@@ -959,7 +1100,7 @@ impl App {
                                     let mut on = *enabled;
                                     if ui
                                         .add_enabled(!read_only, egui::Checkbox::new(&mut on, ""))
-                                        .on_hover_text("켜진 규칙만 추천에 써요")
+                                        .on_hover_text("켜진 규칙만 써요")
                                         .changed()
                                     {
                                         act = Some((k, 0));
@@ -1060,58 +1201,51 @@ impl App {
                 if ui::escape_pressed(ui) {
                     done = Some(false);
                 }
-                let ok = problems.is_empty() && !editor.query.draft.name.trim().is_empty();
-                let why = "이름, 조건과 분류할 곳을 확인하세요";
-                done = ui::dialog_footer(ui, "저장", ok, why).or(done);
+                let blank = problems.iter().any(|p| matches!(p, RuleProblem::Query(_)));
+                let why = if blank {
+                    "어떤 메모인지 적어 주세요"
+                } else {
+                    "보낼 곳을 골라 주세요"
+                };
+                done = ui::dialog_footer(ui, "저장", problems.is_empty(), why).or(done);
                 ui.horizontal(|ui| {
-                    ui.label("이름");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut editor.query.draft.name)
-                            .char_limit(super::m5::NAME_MAX)
-                            .desired_width(300.),
-                    );
-                    ui.checkbox(&mut editor.enabled, "켜기");
-                });
-                ui.horizontal(|ui| {
-                    ui.label("실행");
-                    let mut at = RunMode::ALL.iter().position(|m| *m == editor.mode);
-                    let at = at.get_or_insert(0);
-                    if ui::segmented(ui, at, &RunMode::ALL.map(RunMode::label)) {
-                        editor.mode = RunMode::ALL[*at];
-                    }
-                });
-                ui::hint(ui, editor.mode.explain());
-                ui.horizontal(|ui| {
-                    ui.label("결합");
+                    ui.label(RichText::new("이런 메모를").strong());
                     let q = &mut editor.query.draft.query;
-                    ui.radio_value(&mut q.combine, query::Combine::All, "모두 충족 (AND)");
-                    ui.radio_value(&mut q.combine, query::Combine::Any, "하나 이상 충족 (OR)");
+                    if q.conditions.len() > 1 {
+                        let mut any = usize::from(q.combine == query::Combine::Any);
+                        if ui::segmented(ui, &mut any, &["모두 맞으면", "하나만 맞아도"])
+                        {
+                            q.combine = [query::Combine::All, query::Combine::Any][any];
+                            editor.query.touch(now);
+                        }
+                    }
                 });
                 if editor.query.conditions_ui(ui, &choices, false) {
                     editor.query.touch(now);
                 }
-                ui.menu_button("예시에서 가져오기", |ui| {
-                    for (name, q) in rule_examples() {
-                        if ui.button(name).clicked() {
-                            editor.query.set_query(q, now);
-                            ui.close_menu();
-                        }
-                    }
-                });
-                ui.separator();
-                ui.label(RichText::new("분류할 곳 — 비어 있는 쪽만 채워요").strong());
+                ui.add_space(12.);
+                // The two kinds of places line up.
+                let side = |ui: &mut egui::Ui, name: &str| {
+                    let left = egui::Layout::left_to_right(egui::Align::Center);
+                    ui.allocate_ui_with_layout(Vec2::new(60., 24.), left, |ui| {
+                        ui.set_min_width(60.);
+                        ui.label(name);
+                    });
+                };
+                ui.label(RichText::new("여기로 보내요").strong());
+                ui::hint(ui, "이미 프로젝트나 폴더가 있는 메모는 그대로 둬요");
                 ui.horizontal(|ui| {
-                    ui.label("일반 폴더");
+                    side(ui, "폴더");
                     let text = editor
                         .target
                         .folder
-                        .map_or_else(|| "바꾸지 않음".to_string(), |f| choices.folder(f));
+                        .map_or_else(|| "고르지 않음".to_string(), |f| choices.folder(f));
                     egui::ComboBox::from_id_salt("rule_folder")
-                        .width(260.)
+                        .width(200.)
                         .truncate()
                         .selected_text(text)
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut editor.target.folder, None, "바꾸지 않음");
+                            ui.selectable_value(&mut editor.target.folder, None, "고르지 않음");
                             for (f, name) in &choices.folders {
                                 if hidden.get(*f) == Some(&true) {
                                     continue;
@@ -1121,18 +1255,18 @@ impl App {
                         });
                 });
                 ui.horizontal(|ui| {
-                    ui.label("프로젝트");
+                    side(ui, "프로젝트");
                     let before = editor.target.project;
                     let text = editor
                         .target
                         .project
-                        .map_or_else(|| "바꾸지 않음".to_string(), |p| choices.project(p));
+                        .map_or_else(|| "고르지 않음".to_string(), |p| choices.project(p));
                     egui::ComboBox::from_id_salt("rule_project")
                         .width(200.)
                         .truncate()
                         .selected_text(text)
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut editor.target.project, None, "바꾸지 않음");
+                            ui.selectable_value(&mut editor.target.project, None, "고르지 않음");
                             for (p, name) in &choices.projects {
                                 ui.selectable_value(&mut editor.target.project, Some(*p), name);
                             }
@@ -1141,10 +1275,10 @@ impl App {
                         editor.target.project_folder = None;
                     }
                     if let Some(p) = editor.target.project {
-                        let text = editor.target.project_folder.map_or_else(
-                            || "프로젝트 루트".to_string(),
-                            |f| choices.project_folder(f),
-                        );
+                        let text = editor
+                            .target
+                            .project_folder
+                            .map_or_else(|| "폴더 없이".to_string(), |f| choices.project_folder(f));
                         egui::ComboBox::from_id_salt("rule_project_folder")
                             .width(200.)
                             .truncate()
@@ -1153,7 +1287,7 @@ impl App {
                                 ui.selectable_value(
                                     &mut editor.target.project_folder,
                                     None,
-                                    "프로젝트 루트",
+                                    "폴더 없이",
                                 );
                                 for (f, name) in &choices.project_folders {
                                     if self.catalog.project_folders[*f].project == p {
@@ -1169,10 +1303,33 @@ impl App {
                 });
                 for p in problems
                     .iter()
-                    .filter(|p| !matches!(p, RuleProblem::Query(_)))
+                    .filter(|p| !matches!(p, RuleProblem::Query(_) | RuleProblem::NoTarget))
                 {
                     ui.colored_label(ui.visuals().error_fg_color, p.message());
                 }
+                ui.add_space(12.);
+                ui.label(RichText::new("언제").strong());
+                let mut at = RunMode::ALL.iter().position(|m| *m == editor.mode);
+                let at = at.get_or_insert(0);
+                if ui::segmented(ui, at, &RunMode::ALL.map(RunMode::label)) {
+                    editor.mode = RunMode::ALL[*at];
+                }
+                ui::hint(ui, editor.mode.explain());
+                ui.add_space(12.);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("이름").strong());
+                    let hint = if problems.is_empty() {
+                        self.revamp_rule_name(&editor.query.draft.query)
+                    } else {
+                        "비워 두면 알아서 지어요".into()
+                    };
+                    ui.add(
+                        egui::TextEdit::singleline(&mut editor.query.draft.name)
+                            .char_limit(super::m5::NAME_MAX)
+                            .hint_text(shorten(&hint, 24))
+                            .desired_width(280.),
+                    );
+                });
             },
         );
         match done {
@@ -1192,208 +1349,112 @@ impl App {
         let Some(mut preview) = self.catalog.revamp.rules.preview.take() else {
             return;
         };
-        let names: HashMap<u64, String> = self
-            .catalog
-            .m5
-            .rules
-            .iter()
-            .map(|r| (r.id, r.name.clone()))
-            .collect();
-        let folder_name = |f: usize| {
-            self.catalog
-                .folders
-                .get(f)
-                .map_or_else(|| "?".to_string(), |x| x.title.clone())
-        };
-        let rows: Vec<(String, String)> = preview
-            .rows
-            .iter()
-            .map(|r| {
-                let title = &self.data.notes[r.id].title;
-                let title = if title.trim().is_empty() {
-                    "제목 없음".to_string()
-                } else {
-                    title.clone()
-                };
-                let was = format!(
-                    "원래: 폴더 {} · 프로젝트 {}",
-                    r.was.0.map_or_else(|| "없음".to_string(), folder_name),
-                    if r.was.1.project.is_some() {
-                        self.revamp_place_name(r.was.1)
-                    } else {
-                        "없음".into()
-                    }
-                );
-                (title, was)
-            })
-            .collect();
-        let place_name = |p: ProjectLocation| self.revamp_place_name(p);
+        // The rules were changed meanwhile, from here maybe: looked at anew,
+        // with what was unticked left so.
+        if preview.seen != self.catalog.m5.revision {
+            if preview.rules != self.catalog.m5.rules_revision() {
+                let off: HashSet<usize> = (preview.rows.iter())
+                    .filter(|r| !r.selected && r.ready())
+                    .map(|r| r.id)
+                    .collect();
+                preview = self.revamp_suggest(preview.tab, preview.range);
+                for row in &mut preview.rows {
+                    row.selected &= !off.contains(&row.id);
+                }
+            }
+            preview.seen = self.catalog.m5.revision;
+        }
         let mut open = true;
         let mut done = None;
         let mut range = preview.range;
+        let mut act = None;
         ui::dialog(
             ctx,
             "catalog_suggestions",
-            "분류 추천",
-            [640., 520.],
+            "자동분류",
+            [620., 540.],
             true,
             &mut open,
             |ui| {
                 if ui::escape_pressed(ui) {
                     done = Some(false);
                 }
-                ui.label(
-                    RichText::new(format!(
-                        "분류 추천 {}개 / 미분류 {}개",
-                        preview.rows.len(),
-                        preview.looked
-                    ))
-                    .strong(),
-                );
-                if preview.filtered {
-                    ui.horizontal(|ui| {
-                        ui.radio_value(&mut range, Range::Shown, "현재 표시된 메모만");
-                        ui.radio_value(
-                            &mut range,
-                            Range::All,
-                            format!("전체 미분류 {}개", preview.unfiled),
-                        );
-                    });
+                let (answer, asked) = self.revamp_preview_footer(ui, &preview);
+                done = answer.or(done);
+                act = asked;
+                if preview.filtered && !preview.triggered {
+                    let mut all = usize::from(range == Range::All);
+                    let every = format!("미분류 전체 {}개", preview.unfiled);
+                    if ui::segmented(ui, &mut all, &["지금 보이는 메모", &every]) {
+                        range = [Range::Shown, Range::All][all];
+                    }
+                    ui.add_space(8.);
                 }
-                egui::ScrollArea::vertical()
-                    .max_height(320.)
-                    .show(ui, |ui| {
-                        if preview.rows.is_empty() {
-                            ui::hint(ui, "규칙에 맞는 미분류 메모가 없어요");
-                        }
-                        for (k, row) in preview.rows.iter_mut().enumerate() {
-                            // Thousands of rows are possible: only those in
-                            // sight are laid out.
-                            crate::lists::lazy_row(ui, ("suggestion", k), 92., false, |ui| {
-                                ui.horizontal(|ui| {
-                                    let ready = row.ready();
-                                    ui.add_enabled_ui(ready, |ui| {
-                                        ui.checkbox(&mut row.selected, "");
-                                    });
-                                    if !ready {
-                                        row.selected = false;
-                                    }
-                                    let title = shorten(&rows[k].0, 36);
-                                    ui.label(RichText::new(title).strong())
-                                        .on_hover_text(rows[k].0.as_str());
-                                });
-                                ui::hint(ui, rows[k].1.as_str());
-                                let mut to = Vec::new();
-                                match &mut row.folder {
-                                    Proposal::One(f, _) => {
-                                        to.push(format!("폴더 {}", folder_name(*f)))
-                                    }
-                                    Proposal::Conflict(list, choice) => {
-                                        ui.horizontal(|ui| {
-                                            ui.colored_label(
-                                                ui.visuals().warn_fg_color,
-                                                "↯ 폴더 충돌",
-                                            );
-                                            let text =
-                                                choice.and_then(|c| list.get(c)).map_or_else(
-                                                    || "건너뛰기".to_string(),
-                                                    |(f, _)| folder_name(*f),
-                                                );
-                                            egui::ComboBox::from_id_salt("folder_choice")
-                                                .selected_text(text)
-                                                .show_ui(ui, |ui| {
-                                                    ui.selectable_value(choice, None, "건너뛰기");
-                                                    for (c, (f, _)) in list.iter().enumerate() {
-                                                        ui.selectable_value(
-                                                            choice,
-                                                            Some(c),
-                                                            folder_name(*f),
-                                                        );
-                                                    }
-                                                });
-                                        });
-                                    }
-                                    Proposal::None => {}
-                                }
-                                match &mut row.project {
-                                    Proposal::One(p, _) => {
-                                        to.push(format!("프로젝트 {}", place_name(*p)))
-                                    }
-                                    Proposal::Conflict(list, choice) => {
-                                        ui.horizontal(|ui| {
-                                            ui.colored_label(
-                                                ui.visuals().warn_fg_color,
-                                                "↯ 프로젝트 충돌",
-                                            );
-                                            let text =
-                                                choice.and_then(|c| list.get(c)).map_or_else(
-                                                    || "건너뛰기".to_string(),
-                                                    |(p, _)| place_name(*p),
-                                                );
-                                            egui::ComboBox::from_id_salt("project_choice")
-                                                .selected_text(text)
-                                                .show_ui(ui, |ui| {
-                                                    ui.selectable_value(choice, None, "건너뛰기");
-                                                    for (c, (p, _)) in list.iter().enumerate() {
-                                                        ui.selectable_value(
-                                                            choice,
-                                                            Some(c),
-                                                            place_name(*p),
-                                                        );
-                                                    }
-                                                });
-                                        });
-                                    }
-                                    Proposal::None => {}
-                                }
-                                if !to.is_empty() {
-                                    ui.label(format!("→ {}", to.join(" · ")));
-                                }
-                                let mut why: Vec<u64> = row.folder.rules();
-                                why.extend(row.project.rules());
-                                why.dedup();
-                                let why: Vec<&str> = why
-                                    .iter()
-                                    .filter_map(|id| names.get(id).map(String::as_str))
-                                    .collect();
-                                ui::hint(ui, format!("근거: {}", why.join(", ")));
-                                ui.separator();
-                            });
-                        }
-                    });
-                let selected = preview.rows.iter().filter(|r| r.selected).count();
+                if preview.rows.is_empty() {
+                    if self.revamp_preview_empty(ui, &preview) {
+                        act = Some(RuleAct::New);
+                    }
+                    return;
+                }
                 ui.horizontal(|ui| {
-                    ui.label(format!("선택 {selected}개 · 메모 원본 유지"));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add_enabled_ui(selected > 0, |ui| {
-                                icons::icon_button(
-                                    ui,
-                                    Icon::Check,
-                                    "적용 — 고른 메모만 분류해요 (한 번에 되돌릴 수 있음)",
-                                )
-                            })
-                            .inner
-                            .clicked()
-                        {
-                            done = Some(true);
-                        }
-                        if icons::icon_button(ui, Icon::Close, "취소 — 아무것도 바꾸지 않아요")
-                            .clicked()
-                        {
-                            done = Some(false);
-                        }
-                    });
+                    let found = format!("메모 {}개가 갈 곳을 찾았어요", preview.rows.len());
+                    ui.label(RichText::new(found).size(15.).strong());
+                    if preview.rows.len() > 1 {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add_space(14.);
+                            let ready = || preview.rows.iter().filter(|r| r.ready());
+                            let mut all = ready().all(|r| r.selected);
+                            if ui.checkbox(&mut all, "모두").changed() {
+                                for row in &mut preview.rows {
+                                    row.selected = all && row.ready();
+                                }
+                            }
+                        });
+                    }
                 });
+                ui.add_space(6.);
+                let rows = &mut preview.rows;
+                ui.spacing_mut().item_spacing.y = 4.;
+                egui::ScrollArea::vertical().auto_shrink(false).show_rows(
+                    ui,
+                    SUGGESTION,
+                    rows.len(),
+                    |ui, range| {
+                        for row in &mut rows[range] {
+                            if let Some(rule) = self.revamp_suggestion_row(ui, row) {
+                                act = Some(RuleAct::Edit(rule));
+                            }
+                        }
+                    },
+                );
             },
         );
+        match act {
+            Some(RuleAct::New) => {
+                self.catalog.revamp.rules.editor = Some(RuleEditor::new(None));
+            }
+            Some(RuleAct::Edit(id)) => {
+                let rule = self.catalog.m5.rule(id);
+                self.catalog.revamp.rules.editor = rule.map(|r| RuleEditor::new(Some(r)));
+            }
+            Some(RuleAct::All) => self.catalog.revamp.rules.manager = true,
+            None => {}
+        }
         if range != preview.range {
             preview = self.revamp_suggest(preview.tab, range);
         }
+        // Asked for by a rule: what was not wanted is not asked about again.
+        let left = |all: bool| -> Vec<usize> {
+            let rows = preview.rows.iter().filter(|r| all || !r.selected);
+            rows.filter(|_| preview.triggered).map(|r| r.id).collect()
+        };
         match done {
             Some(true) => {
-                if !self.revamp_apply_suggestions(&preview) {
-                    // Something changed: worked out again, the dialog stays.
+                let left = left(false);
+                if self.revamp_apply_suggestions(&preview) {
+                    self.revamp_decline_suggestions(&left);
+                } else {
+                    // Something changed: worked out again, the window stays.
                     if !preview.triggered {
                         self.catalog.revamp.rules.preview =
                             Some(self.revamp_suggest(preview.tab, preview.range));
@@ -1402,9 +1463,287 @@ impl App {
                     }
                 }
             }
-            Some(false) => {}
             None if open => self.catalog.revamp.rules.preview = Some(preview),
-            None => {}
+            _ => self.revamp_decline_suggestions(&left(true)),
+        }
+    }
+
+    /// The lower edge of the suggestions: the one button that moves them,
+    /// and the rules. Returns the answer, and what was asked about rules.
+    fn revamp_preview_footer(
+        &self,
+        ui: &mut egui::Ui,
+        preview: &Preview,
+    ) -> (Option<bool>, Option<RuleAct>) {
+        let (mut answer, mut act) = (None, None);
+        let n = preview.rows.iter().filter(|r| r.selected).count();
+        let rules = self.catalog.m5.rules.len();
+        let editable = !self.catalog.m5.read_only();
+        egui::TopBottomPanel::bottom(ui.id().with("suggestions_footer"))
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                top: 12,
+                ..Default::default()
+            }))
+            .show_separator_line(false)
+            .resizable(false)
+            .show_inside(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if rules > 0 {
+                        let tip = "정해 둔 규칙을 보고 고쳐요";
+                        if icons::text_button(ui, Icon::Edit, "규칙 고치기", tip).clicked() {
+                            act = Some(RuleAct::All);
+                        }
+                    }
+                    if !preview.rows.is_empty() || rules > 0 {
+                        let tip = "어떤 메모를 어디로 보낼지 정해요";
+                        let add = |ui: &mut egui::Ui| {
+                            icons::text_button(ui, Icon::Plus, "새 규칙", tip).clicked()
+                        };
+                        if ui.add_enabled_ui(editable, add).inner {
+                            act = Some(RuleAct::New);
+                        }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if !preview.rows.is_empty() {
+                            let name = format!("{n}개 옮기기");
+                            let go = ui.add_enabled_ui(n > 0, |ui| ui::primary(ui, &name));
+                            let go = go.inner.on_disabled_hover_text("옮길 메모를 골라 주세요");
+                            if go.clicked() {
+                                answer = Some(true);
+                            }
+                        }
+                        if ui.button("닫기").clicked() {
+                            answer = Some(false);
+                        }
+                    });
+                });
+            });
+        (answer, act)
+    }
+
+    /// No memo has a place to go: why, and what helps. Whether a rule is
+    /// asked for.
+    fn revamp_preview_empty(&self, ui: &mut egui::Ui, preview: &Preview) -> bool {
+        let mut new = false;
+        ui.add_space((ui.available_height() * 0.5 - 90.).max(8.));
+        ui.vertical_centered(|ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.), Sense::hover());
+            icons::paint_icon(ui.painter(), rect, Icon::AutoSort, ui::t(ui).faint);
+            ui.add_space(8.);
+            let none = preview.looked == 0;
+            let what = if none {
+                "모두 제자리에 있어요".to_string()
+            } else {
+                format!("미분류 메모 {}개가 어디로 갈지 아직 몰라요", preview.looked)
+            };
+            ui.label(RichText::new(what).size(15.).strong());
+            ui.add_space(4.);
+            if none {
+                ui::hint(ui, "미분류 메모가 생기면 여기서 한 번에 옮길 수 있어요");
+                return;
+            }
+            ui::hint(
+                ui,
+                "제목이나 내용에 프로젝트·폴더 이름이 있으면 찾아 드려요",
+            );
+            ui::hint(
+                ui,
+                "‘회의’가 있으면 회의록으로 보내는 규칙도 만들 수 있어요",
+            );
+            ui.add_space(14.);
+            let editable = !self.catalog.m5.read_only();
+            let add = |ui: &mut egui::Ui| ui::primary(ui, "규칙 만들기").clicked();
+            new = ui.add_enabled_ui(editable, add).inner;
+        });
+        new
+    }
+
+    /// One memo and where it goes; a click ticks it. Returns the rule whose
+    /// name was clicked.
+    fn revamp_suggestion_row(&self, ui: &mut egui::Ui, row: &mut Suggestion) -> Option<u64> {
+        let note = &self.data.notes[row.id];
+        let title = match note.title.trim() {
+            "" => "제목 없음",
+            title => title,
+        };
+        let size = Vec2::new(ui.available_width() - 14., SUGGESTION);
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let tone = ui::t(ui);
+        let r = ui.interact(rect, ui.id().with(("suggestion", row.id)), Sense::click());
+        ui.painter().rect_filled(rect, 8., tone.field);
+        if r.hovered() {
+            ui.painter().rect_filled(rect, 8., tone.hover);
+        }
+        let ready = row.ready();
+        row.selected &= ready;
+        let middle = (rect.left() + 40. + (rect.width() - 40.) * 0.54).round();
+        let part = |ui: &mut egui::Ui, left: f32, right: f32, id: &str| {
+            let at = egui::Rect::from_x_y_ranges(left..=right.max(left), rect.y_range());
+            ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt((id, row.id))
+                    .max_rect(at)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            )
+        };
+        let mut check = part(ui, rect.left() + 12., rect.left() + 34., "tick");
+        check.add_enabled_ui(ready, |ui| {
+            let r = ui.add(egui::Checkbox::without_text(&mut row.selected));
+            r.widget_info(|| {
+                egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ready, row.selected, title)
+            });
+        });
+        if r.clicked() && ready {
+            row.selected = !row.selected;
+        }
+        if !note.body.trim().is_empty() {
+            r.on_hover_text(shorten(note.body.trim(), 160));
+        }
+        let mut rule = None;
+        let mut left = part(ui, rect.left() + 40., middle - 14., "memo");
+        left.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4., 2.);
+            ui.add_space(7.);
+            let name = RichText::new(title).size(14.).color(tone.ink);
+            ui.add(egui::Label::new(name).truncate().selectable(false));
+            ui.horizontal(|ui| rule = self.revamp_suggestion_why(ui, row));
+        });
+        let arrow = egui::Rect::from_center_size(
+            egui::pos2(middle - 4., rect.center().y),
+            Vec2::splat(12.),
+        );
+        icons::paint_icon(ui.painter(), arrow, Icon::ChevronRight, tone.faint);
+        // The view's own kind of place first.
+        let mut right = part(ui, middle + 8., rect.right() - 10., "places");
+        right.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.;
+            let both = row.folder != Proposal::None && row.project != Proposal::None;
+            ui.add_space((SUGGESTION - if both { 48. } else { 24. }) * 0.5);
+            let line = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), 24.),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    add,
+                );
+            };
+            let folder = |f: &usize| self.catalog_folder_path(*f);
+            let place = |p: &ProjectLocation| self.revamp_place_name(*p);
+            let mut folders = |ui: &mut egui::Ui| {
+                line(ui, &mut |ui| {
+                    proposal(ui, Icon::Folder, "폴더", &mut row.folder, &folder)
+                });
+            };
+            if self.revamp_tab() == FOLDER_TAB {
+                folders(ui);
+            }
+            line(ui, &mut |ui| {
+                proposal(ui, Icon::Grid, "프로젝트", &mut row.project, &place)
+            });
+            if self.revamp_tab() != FOLDER_TAB {
+                folders(ui);
+            }
+        });
+        // Just decided: it goes along.
+        if !ready && row.ready() {
+            row.selected = true;
+        }
+        rule
+    }
+
+    /// Why a memo goes there, in small letters. A rule's name leads to it.
+    fn revamp_suggestion_why(&self, ui: &mut egui::Ui, row: &Suggestion) -> Option<u64> {
+        // Each reason with the name it is about.
+        let mut why = row
+            .project
+            .named(&|p| self.revamp_place_name(ProjectLocation::root(p.project)));
+        why.extend(
+            row.folder
+                .named(&|f| self.catalog.folders[*f].title.clone()),
+        );
+        let muted = ui::t(ui).muted;
+        let text = |s: &str| RichText::new(s).size(11.5).color(muted);
+        let mut clicked = None;
+        let mut told: Vec<String> = Vec::new();
+        for (reason, name) in why {
+            let name = shorten(&name, 14);
+            let line = match reason {
+                Why::Title => format!("제목에 ‘{name}’"),
+                Why::Text => format!("내용에 ‘{name}’"),
+                Why::Rule(id) => match self.catalog.m5.rule(id) {
+                    Some(rule) => format!("규칙 ‘{}’", shorten(&rule.name, 14)),
+                    None => continue,
+                },
+            };
+            if told.contains(&line) {
+                continue;
+            }
+            if !told.is_empty() {
+                ui.label(text("·"));
+            }
+            match reason {
+                Why::Rule(id) => {
+                    let what = self.catalog.m5.rule(id).map(|r| self.revamp_rule_line(r));
+                    let tip = format!("{} · 눌러서 고치기", what.unwrap_or_default());
+                    if ui.link(text(&line)).on_hover_text(tip).clicked() {
+                        clicked = Some(id);
+                    }
+                }
+                _ => {
+                    let label = egui::Label::new(text(&line)).truncate();
+                    ui.add(label.selectable(false));
+                }
+            }
+            told.push(line);
+        }
+        clicked
+    }
+}
+
+/// Height of a suggestion.
+const SUGGESTION: f32 = 54.;
+
+/// What was asked for about the rules.
+#[derive(Clone, Copy)]
+enum RuleAct {
+    New,
+    Edit(u64),
+    All,
+}
+
+/// Where a memo goes on one side: the place, or a choice of several.
+fn proposal<T: Clone + PartialEq>(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    kind: &str,
+    proposal: &mut Proposal<T>,
+    name: &dyn Fn(&T) -> String,
+) {
+    if *proposal == Proposal::None {
+        return;
+    }
+    let tone = ui::t(ui);
+    let (at, r) = ui.allocate_exact_size(Vec2::splat(16.), Sense::hover());
+    icons::paint_icon(ui.painter(), at, icon, tone.muted);
+    r.on_hover_text(kind);
+    match proposal {
+        Proposal::None => {}
+        Proposal::One(to, _) => {
+            let text = RichText::new(name(to)).size(13.5).color(tone.ink);
+            ui.add(egui::Label::new(text).truncate().selectable(false));
+        }
+        Proposal::Conflict(list, choice) => {
+            let chosen = choice.and_then(|k| list.get(k));
+            let text = chosen.map_or_else(|| "어디로 보낼까요?".to_string(), |(to, _)| name(to));
+            egui::ComboBox::from_id_salt(kind)
+                .width(ui.available_width() - 6.)
+                .truncate()
+                .selected_text(text)
+                .show_ui(ui, |ui| {
+                    for (k, (to, _)) in list.iter().enumerate() {
+                        ui.selectable_value(choice, Some(k), name(to));
+                    }
+                    ui.selectable_value(choice, None, "그대로 두기");
+                });
         }
     }
 }
@@ -1454,8 +1793,8 @@ impl App {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at));
         icons::small_icon(
             &mut child,
-            Icon::CircleCheck,
-            "분류 추천 — 규칙에 맞는 미분류 메모의 분류를 제안해요 (적용 전에는 바뀌지 않음)",
+            Icon::AutoSort,
+            "자동분류 — 미분류 메모가 갈 곳을 찾아 줘요",
         )
         .clicked()
     }
@@ -1464,6 +1803,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::super::appearance::tests::app;
+    use super::super::batch::Action as BatchAction;
     use super::*;
 
     fn rule(app: &mut App, name: &str, conditions: Vec<Condition>, target: Target) -> u64 {
@@ -1557,13 +1897,13 @@ mod tests {
         let rec = crate::storage::note_record(&a.data.notes[5]);
         assert!(a.revamp_stamp_content(5, &rec));
         a.catalog.m5.set_cards(|c| c.width = 320);
-        a.revamp_run_changed_rules();
+        a.revamp_run_changed_rules(&[]);
         assert_eq!(a.catalog.assignments.get(&5), Some(&1));
         assert_eq!(a.catalog.revamp.rules.log.len(), 1);
         a.catalog_history(false);
         let rec = crate::storage::note_record(&a.data.notes[5]);
         assert!(!a.revamp_stamp_content(5, &rec));
-        a.revamp_run_changed_rules();
+        a.revamp_run_changed_rules(&[]);
         assert!(!a.catalog.assignments.contains_key(&5));
         let saved = a.snapshot(&std::env::temp_dir());
         let mut b = app();
@@ -1583,19 +1923,22 @@ mod tests {
             r.mode = RunMode::Auto;
         }
         a.revamp_queue_rule_check(5);
-        a.revamp_run_changed_rules();
-        let preview = a.catalog.revamp.rules.preview.take().unwrap();
+        a.revamp_run_changed_rules(&[]);
+        assert!(a.catalog.revamp.rules.preview.is_none(), "no window");
+        assert_eq!(a.catalog.revamp.rules.suggested, [5]);
+        let preview = a.triggered_preview(a.triggered_rows(&[5]));
         assert!(!preview.rows[0].ready());
         assert!(!a.catalog.assignments.contains_key(&5));
         a.catalog.m5.rules[1].mode = RunMode::Manual;
         a.catalog.m5.rules[0].mode = RunMode::Suggest;
         a.revamp_queue_rule_check(5);
-        a.revamp_run_changed_rules();
+        a.revamp_run_changed_rules(&[]);
         assert_eq!(a.catalog.revamp.rules.suggested, [5]);
         a.catalog.m5.rules[0].mode = RunMode::Confirm;
         a.revamp_queue_rule_check(5);
-        a.revamp_run_changed_rules();
-        let preview = a.catalog.revamp.rules.preview.take().unwrap();
+        a.revamp_run_changed_rules(&[]);
+        assert_eq!(a.catalog.revamp.rules.suggested, [5]);
+        let preview = a.triggered_preview(a.triggered_rows(&[5]));
         assert!(preview.rows[0].ready());
         a.data.notes[5].title = "확정".into();
         assert!(!a.revamp_apply_suggestions(&preview));
@@ -1673,7 +2016,7 @@ mod tests {
         let preview = app.revamp_suggest(FOLDER_TAB, Range::All);
         assert_eq!(ids(&preview), m);
         let b = &preview.rows[1];
-        assert_eq!(b.folder, Proposal::One(3, vec![1]));
+        assert_eq!(b.folder, Proposal::One(3, vec![Why::Rule(1)]));
         assert_eq!(b.project, Proposal::None, "its project stays");
         // Project view: memos without a project (memo 0 has one).
         let preview = app.revamp_suggest(PROJECT_TAB, Range::All);
@@ -1731,7 +2074,10 @@ mod tests {
         let preview = app.revamp_suggest(FOLDER_TAB, Range::All);
         let rows: Vec<_> = preview.rows.iter().filter(|r| r.id == m[0]).collect();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].folder, Proposal::One(4, vec![a, b]));
+        assert_eq!(
+            rows[0].folder,
+            Proposal::One(4, vec![Why::Rule(a), Why::Rule(b)])
+        );
         assert!(rows[0].selected);
     }
 
@@ -1894,30 +2240,148 @@ mod tests {
     }
 
     #[test]
-    fn the_unfiled_rows_suggestion_icon_opens_rules_then_suggestions_and_applies() {
+    fn sorting_is_one_click_from_the_tools_and_needs_no_rule() {
+        let mut app = app();
+        // No rule: "D" is the name of a folder, "알파" of a project.
+        let m = memos(&mut app, &["D 정리", "점심", "주간 보고"]);
+        app.data.notes[m[2]].body = "알파 하위 일정과 알파 예산".into();
+        app.catalog.nav.views[PROJECT_TAB].layout = super::super::nav::LAYOUT_CARDS;
+        for tab in [FOLDER_TAB, PROJECT_TAB] {
+            app.catalog.tab = tab;
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            run(&mut app, &ctx, vec![]);
+            let out = run(&mut app, &ctx, vec![]);
+            let tool = button(&out, "자동분류 — 미분류 메모가 갈 프로").expect("in the toolbar");
+            let select = button(&out, "여러 개 선택").unwrap();
+            assert!((tool.x - select.x - 32.).abs() < 1., "right beside it");
+            click(&mut app, &ctx, tool);
+            let preview = app.catalog.revamp.rules.preview.as_ref().unwrap();
+            assert_eq!(ids(preview), [m[0], m[2]]);
+            assert!(preview.rows.iter().all(|r| r.selected));
+            assert_eq!(preview.rows[0].folder, Proposal::One(4, vec![Why::Title]));
+            let inner = ProjectLocation {
+                project: Some(0),
+                folder: Some(0),
+            };
+            assert_eq!(
+                preview.rows[1].project,
+                Proposal::One(inner, vec![Why::Text])
+            );
+            let before = state(&app);
+            run(&mut app, &ctx, vec![]);
+            let out = run(&mut app, &ctx, vec![]);
+            click(&mut app, &ctx, button(&out, "2개 옮기기").unwrap());
+            assert_eq!(app.catalog.assignments.get(&m[0]), Some(&4));
+            assert_eq!(app.project_note_location(m[2]), inner);
+            assert_eq!(app.catalog_toast_button(), Some("되돌리기"));
+            app.catalog_toast_press();
+            assert_eq!(state(&app), before, "one undo");
+        }
+    }
+
+    #[test]
+    fn a_rule_comes_before_a_name_and_hidden_or_finished_places_are_no_places() {
+        let mut app = app();
+        let m = memos(&mut app, &["D 회의", "베타 회의"]);
+        rule(&mut app, "회의", vec![title("회의")], to_folder(3));
+        let preview = app.revamp_suggest(FOLDER_TAB, Range::All);
+        let why = vec![Why::Rule(1)];
+        assert_eq!(preview.rows[0].folder, Proposal::One(3, why.clone()));
+        assert_eq!(preview.rows[1].folder, Proposal::One(3, why));
+        assert_eq!(
+            preview.rows[1].project,
+            Proposal::One(ProjectLocation::root(Some(1)), vec![Why::Title])
+        );
+        app.catalog.m5.remove_rule(1);
+        app.revamp_hide_folders(&[4]);
+        app.catalog
+            .nav
+            .set_status(1, super::super::nav::ProjectStatus::Archived);
+        assert!(app.revamp_suggest(FOLDER_TAB, Range::All).rows.is_empty());
+        // The deepest of folders within each other; two places are a choice.
+        app.data.notes[m[0]].title = "A의 B1과 C".into();
+        let preview = app.revamp_suggest(FOLDER_TAB, Range::All);
+        let row = &preview.rows[0];
+        let Proposal::Conflict(places, None) = &row.folder else {
+            panic!("{row:?}");
+        };
+        assert_eq!(places.iter().map(|p| p.0).collect::<Vec<_>>(), [2, 3]);
+        assert!(!row.selected);
+    }
+
+    #[test]
+    fn a_rule_made_from_the_suggestions_shows_in_them_at_once() {
+        let mut app = app();
+        let m = memos(&mut app, &["장보기", "D 정리"]);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.revamp_open_suggestions();
+        let preview = app.catalog.revamp.rules.preview.as_mut().unwrap();
+        assert_eq!(ids(preview), [m[1]]);
+        preview.rows[0].selected = false;
+        run(&mut app, &ctx, vec![]);
+        let out = run(&mut app, &ctx, vec![]);
+        click(&mut app, &ctx, button(&out, "새 규칙").unwrap());
+        let mut editor = app.catalog.revamp.rules.editor.take().unwrap();
+        editor.query.draft.query.conditions = vec![title("장보기")];
+        editor.target = to_folder(3);
+        assert!(app.revamp_save_rule(&editor));
+        assert_eq!(app.catalog.m5.rules[0].name, "장보기", "named by its word");
+        run(&mut app, &ctx, vec![]);
+        let preview = app.catalog.revamp.rules.preview.as_ref().unwrap();
+        assert_eq!(ids(preview), m);
+        assert!(preview.rows[0].selected && !preview.rows[1].selected);
+    }
+
+    /// Thousands of memos and names are looked through at once.
+    #[test]
+    fn names_are_looked_for_quickly() {
+        let mut app = app();
+        let titles: Vec<String> = (0..3000).map(|k| format!("작업 {k}번 정리")).collect();
+        let refs: Vec<&str> = titles.iter().map(String::as_str).collect();
+        for id in memos(&mut app, &refs) {
+            app.data.notes[id].body = "오늘 할 일을 적어 두는 글이에요. ".repeat(20);
+        }
+        for k in 0..500 {
+            app.data.projects.push(format!("작업 {k}번"));
+        }
+        let start = std::time::Instant::now();
+        let preview = app.revamp_suggest(PROJECT_TAB, Range::All);
+        assert_eq!(preview.rows.len(), 500);
+        assert!(start.elapsed().as_secs_f64() < 5., "(debug build)");
+        println!("{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn the_unfiled_rows_suggestion_icon_opens_the_suggestions_and_applies() {
         let mut app = app();
         let m = memos(&mut app, &["회의 메모"]);
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         run(&mut app, &ctx, vec![]);
         let out = run(&mut app, &ctx, vec![]);
-        // No rule yet: the rules open.
-        let icon = button(&out, "분류 추천").expect("the suggestion icon");
+        // Nothing to go by yet: it says so and offers to make a rule.
+        let icon = button(&out, "자동분류 — 미분류 메모가 갈 곳").expect("the icon");
         click(&mut app, &ctx, icon);
-        assert!(app.catalog.revamp.rules.manager);
-        assert!(app.catalog.revamp.rules.preview.is_none());
-        app.catalog.revamp.rules.manager = false;
+        assert!(app.catalog.revamp.rules.preview.is_some());
+        run(&mut app, &ctx, vec![]);
+        let out = run(&mut app, &ctx, vec![]);
+        click(&mut app, &ctx, button(&out, "규칙 만들기").unwrap());
+        assert!(app.catalog.revamp.rules.editor.is_some());
+        app.catalog.revamp.rules = Default::default();
         rule(&mut app, "회의", vec![title("회의")], to_folder(3));
         run(&mut app, &ctx, vec![]);
         let out = run(&mut app, &ctx, vec![]);
-        click(&mut app, &ctx, button(&out, "분류 추천").unwrap());
+        let icon = button(&out, "자동분류 — 미분류 메모가 갈 곳").unwrap();
+        click(&mut app, &ctx, icon);
         assert!(app.catalog.revamp.rules.preview.is_some());
         run(&mut app, &ctx, vec![]);
         let out = run(&mut app, &ctx, vec![]);
         click(
             &mut app,
             &ctx,
-            button(&out, "적용 —").expect("the apply icon"),
+            button(&out, "1개 옮기기").expect("the apply button"),
         );
         assert!(app.catalog.revamp.rules.preview.is_none());
         assert_eq!(app.catalog.assignments.get(&m[0]), Some(&3));
@@ -1978,5 +2442,259 @@ mod tests {
         let again = app.revamp_suggest(FOLDER_TAB, Range::All);
         assert_eq!(again.rows.len(), preview.rows.len() - chosen);
         assert!(again.rows.iter().all(|r| r.folder.conflict()));
+    }
+
+    /// The rightmost text that reads so: the preview is right of the list.
+    fn in_preview(out: &egui::FullOutput, text: &str) -> egui::Pos2 {
+        super::super::appearance::tests::texts(out)
+            .into_iter()
+            .filter(|(t, _)| t == text)
+            .map(|(_, r)| r.center())
+            .max_by(|a, b| a.x.total_cmp(&b.x))
+            .unwrap_or_else(|| panic!("no ‘{text}’"))
+    }
+
+    fn at_time(app: &mut App, ctx: &egui::Context, time: f64) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(1200., 800.),
+            )),
+            time: Some(time),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.catalog_ui(ui));
+        });
+    }
+
+    fn saved(app: &mut App, id: usize) {
+        let rec = crate::storage::note_record(&app.data.notes[id]);
+        app.revamp_stamp_content(id, &rec);
+    }
+
+    fn typed(app: &mut App, ctx: &egui::Context, text: &str) {
+        run(app, ctx, vec![egui::Event::Text(text.into())]);
+        run(app, ctx, vec![]);
+    }
+
+    #[test]
+    fn a_memo_is_filed_by_a_rule_only_once_it_is_not_written_in_any_more() {
+        let mut a = app();
+        let other = memos(&mut a, &["다른 메모"])[0];
+        a.revamp_activity_loaded();
+        rule(&mut a, "회의", vec![title("회의")], to_folder(3));
+        a.catalog.m5.rules[0].mode = RunMode::Auto;
+        a.catalog.selected = Some(5);
+        let ctx = egui::Context::default();
+        run(&mut a, &ctx, vec![]);
+        let out = run(&mut a, &ctx, vec![]);
+        let field = in_preview(&out, "메모 5");
+        click(&mut a, &ctx, field);
+        let end = egui::Event::Key {
+            key: egui::Key::End,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        run(&mut a, &ctx, vec![end]);
+        typed(&mut a, &ctx, " 회의");
+        assert_eq!(a.data.notes[5].title, "메모 5 회의");
+        saved(&mut a, 5);
+        run(&mut a, &ctx, vec![]);
+        run(&mut a, &ctx, vec![]);
+        typed(&mut a, &ctx, "록");
+        assert_eq!(a.data.notes[5].title, "메모 5 회의록");
+        assert_eq!(
+            a.data.notes[other].title, "다른 메모",
+            "not in another memo"
+        );
+        assert_eq!(a.catalog.selected, Some(5));
+        assert!(!a.catalog.assignments.contains_key(&5), "still written in");
+        // The keyboard goes elsewhere: now it is filed.
+        ctx.memory_mut(|m| m.request_focus(catalog_list_focus()));
+        run(&mut a, &ctx, vec![]);
+        at_time(&mut a, &ctx, 60.);
+        at_time(&mut a, &ctx, 61.);
+        assert_eq!(a.catalog.assignments.get(&5), Some(&3));
+    }
+
+    /// Whatever memo comes next, the letters meant for one never reach it.
+    #[test]
+    fn the_title_field_of_the_preview_belongs_to_its_memo() {
+        let mut a = app();
+        let other = memos(&mut a, &["다른 메모"])[0];
+        a.catalog.selected = Some(5);
+        let ctx = egui::Context::default();
+        run(&mut a, &ctx, vec![]);
+        let out = run(&mut a, &ctx, vec![]);
+        let field = in_preview(&out, "메모 5");
+        click(&mut a, &ctx, field);
+        assert!(ctx.memory(|m| m.focused().is_some()));
+        a.catalog.selected = Some(other);
+        run(&mut a, &ctx, vec![]);
+        typed(&mut a, &ctx, "가");
+        assert_eq!(a.data.notes[other].title, "다른 메모");
+    }
+
+    #[test]
+    fn a_rule_that_asks_waits_in_the_bar_and_never_opens_by_itself() {
+        let mut a = app();
+        a.revamp_activity_loaded();
+        rule(&mut a, "회의", vec![title("회의")], to_folder(3));
+        a.catalog.m5.rules[0].mode = RunMode::Confirm;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        run(&mut a, &ctx, vec![]);
+        let edit = |a: &mut App, text: &str| {
+            a.data.notes[5].title = text.into();
+            saved(a, 5);
+            run(a, &ctx, vec![]);
+            run(a, &ctx, vec![])
+        };
+        let out = edit(&mut a, "회의");
+        assert!(a.catalog.revamp.rules.preview.is_none(), "no window");
+        let see = button(&out, "분류 추천 1건 보기").expect("told above the list");
+        click(&mut a, &ctx, see);
+        let rows = &a.catalog.revamp.rules.preview.as_ref().unwrap().rows;
+        assert!(rows.len() == 1 && rows[0].selected);
+        // Closed without moving it: it is not asked about again...
+        run(&mut a, &ctx, vec![]);
+        let out = run(&mut a, &ctx, vec![]);
+        let close = button(&out, "닫기").expect("the way out");
+        click(&mut a, &ctx, close);
+        assert!(a.catalog.revamp.rules.preview.is_none());
+        let out = edit(&mut a, "회의 둘");
+        assert!(button(&out, "분류 추천 1건").is_none());
+        // ...until a rule changes.
+        a.catalog.m5.rules[0].name = "다른 이름".into();
+        let out = edit(&mut a, "회의 셋");
+        assert!(button(&out, "분류 추천 1건 보기").is_some());
+    }
+
+    #[test]
+    fn what_was_taken_back_or_out_is_left_alone_until_the_rules_change() {
+        for by_undo in [true, false] {
+            let mut a = app();
+            a.revamp_activity_loaded();
+            rule(&mut a, "회의", vec![title("회의")], to_folder(3));
+            a.catalog.m5.rules[0].mode = RunMode::Auto;
+            let ctx = egui::Context::default();
+            run(&mut a, &ctx, vec![]);
+            let edit = |a: &mut App, text: &str| {
+                a.data.notes[5].title = text.into();
+                saved(a, 5);
+                run(a, &ctx, vec![]);
+                a.catalog.assignments.get(&5).copied()
+            };
+            assert_eq!(edit(&mut a, "회의"), Some(3));
+            if by_undo {
+                a.catalog_history(false);
+            } else {
+                a.catalog_batch_action(vec![5], BatchAction::Folder(None));
+            }
+            assert!(!a.catalog.assignments.contains_key(&5));
+            assert_eq!(edit(&mut a, "회의 둘"), None, "undo: {by_undo}");
+            a.catalog.m5.rules[0].name = "다른 이름".into();
+            assert_eq!(edit(&mut a, "회의 셋"), Some(3), "undo: {by_undo}");
+        }
+    }
+
+    /// A workspace with memos that have a place to go.
+    fn office(dark: bool) -> App {
+        let mut a = app();
+        a.start_fresh();
+        a.dark = dark;
+        a.page = 4;
+        a.data.notes = Vec::new().into();
+        a.catalog.assignments.clear();
+        a.catalog.project_assignments.clear();
+        a.catalog.project_folders.clear();
+        a.data.projects = ["신제품 출시", "홈페이지 개편", "채용"]
+            .map(String::from)
+            .into();
+        a.catalog.folders = ["회의록", "아이디어", "영수증"]
+            .map(|t| Folder {
+                title: t.into(),
+                parent: None,
+                open: true,
+                deleted: false,
+            })
+            .into();
+        let today = Local::now().date_naive();
+        for (k, (title, body, project)) in [
+            ("신제품 출시 일정 정리", "마케팅팀과 공유", None),
+            ("월요일 회의록", "채용 면접 질문도 함께 정리", None),
+            ("면접 질문 모음", "채용 담당자에게 전달", None),
+            ("점심 메뉴", "", None),
+            ("홈페이지 개편 아이디어", "첫 화면을 단순하게", None),
+            ("시안 검토", "2안으로 결정", Some(1)),
+            ("포장 디자인", "", Some(0)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut n = Note::new(title, None, k);
+            n.body = body.into();
+            n.project = project;
+            n.color = crate::PALETTE[k % 10];
+            n.created = today.and_hms_opt(9, 0, 0).unwrap();
+            a.data.notes.push(n);
+        }
+        a.catalog.project_expanded = (0..3)
+            .map(ProjectBranch::Project)
+            .chain([ProjectBranch::Unfiled])
+            .collect();
+        a.catalog.tab = PROJECT_TAB;
+        a
+    }
+
+    fn picture(cam: &mut crate::picture::Camera, a: &mut App, window: &str, file: &str) {
+        for _ in 0..4 {
+            cam.frame(vec![], |ctx| {
+                a.theme(ctx);
+                a.main_ui(ctx);
+            });
+        }
+        cam.save(window, file);
+    }
+
+    #[test]
+    #[ignore]
+    fn sorting_pictures() {
+        for dark in [false, true] {
+            let mut a = office(dark);
+            let name = |s: &str| format!("list_{s}{}", if dark { "_dark" } else { "" });
+            let mut cam = crate::picture::Camera::new(egui::vec2(1240., 760.));
+            a.catalog.tab = FOLDER_TAB;
+            let mut small = crate::picture::Camera::new(egui::vec2(700., 520.));
+            picture(&mut small, &mut a, "", &name("small"));
+            a.catalog.tab = PROJECT_TAB;
+            a.catalog.revamp.rules.suggested = vec![0, 1];
+            picture(&mut cam, &mut a, "", &name("view"));
+            a.revamp_open_suggestions();
+            picture(&mut cam, &mut a, "자동분류", &name("sort"));
+            a.data.notes[0].title = "신제품 출시와 채용 일정".into();
+            a.data.notes[1].title = "월요일 회의".into();
+            rule(&mut a, "회의", vec![title("회의")], to_folder(0));
+            a.revamp_open_suggestions();
+            picture(&mut cam, &mut a, "자동분류", &name("sort_rule"));
+            a.catalog.m5.rules.clear();
+            for n in a.data.notes.iter_mut() {
+                n.title = "장보기".into();
+                n.body.clear();
+            }
+            a.revamp_open_suggestions();
+            picture(&mut cam, &mut a, "자동분류", &name("sort_none"));
+            a.catalog.revamp.rules.preview = None;
+            rule(&mut a, "회의", vec![title("회의")], to_folder(0));
+            rule(&mut a, "면접", vec![title("면접")], to_project(2, None));
+            a.catalog.revamp.rules.manager = true;
+            picture(&mut cam, &mut a, "분류 규칙", &name("rules"));
+            a.catalog.revamp.rules.manager = false;
+            a.catalog.revamp.rules.editor = Some(RuleEditor::new(None));
+            picture(&mut cam, &mut a, "새 분류 규칙", &name("rule"));
+        }
     }
 }

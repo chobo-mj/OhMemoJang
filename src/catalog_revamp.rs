@@ -222,6 +222,50 @@ pub(super) struct HostView<'a> {
     /// Groups whose memos have their own order (M5-2; none: every group
     /// follows the view).
     pub sorts: Option<&'a HashMap<Location, super::sort::Effective>>,
+    /// By memo ID, whether the search is in it, when that is known already
+    /// (none: looked for here).
+    pub found: Option<&'a [bool]>,
+}
+
+/// The memos a search of titles and texts finds. Only those that may have
+/// changed are read again: the memo in the preview is handed out for writing
+/// in every frame.
+#[derive(Default)]
+pub(super) struct Found {
+    query: String,
+    revision: u64,
+    pub hits: Vec<bool>,
+    /// Counts every change of `hits`.
+    stamp: u64,
+}
+
+impl Found {
+    /// Looks again where needed; `query` is lowercase and trimmed.
+    pub(super) fn refresh(&mut self, notes: &crate::model::Notes, query: &str) -> u64 {
+        let mut changed = self.query != query || self.hits.len() > notes.len();
+        if changed {
+            self.hits.clear();
+            self.query = query.into();
+        } else if self.revision == notes.revision() && self.hits.len() == notes.len() {
+            return self.stamp;
+        }
+        let pattern = super::picker::Pattern::new(query);
+        for (i, note) in notes.iter().enumerate() {
+            let known = self.hits.get(i).copied();
+            if known.is_some() && !notes.changed_since(i, self.revision) {
+                continue;
+            }
+            let hit = pattern.matches_note(note, true);
+            match known {
+                Some(_) => self.hits[i] = hit,
+                None => self.hits.push(hit),
+            }
+            changed |= known != Some(hit);
+        }
+        self.revision = notes.revision();
+        self.stamp += u64::from(changed);
+        self.stamp
+    }
 }
 
 pub(super) type CardProjection = (Rc<super::cards::Grid>, Rc<Projection>);
@@ -443,7 +487,10 @@ impl<'a> Builder<'a> {
                         self.pass[id] = false;
                     }
                     if !query.is_empty() {
-                        self.hit[id] = pattern.matches_note(note, self.nav.body_search);
+                        self.hit[id] = match self.local.found {
+                            Some(found) => found.get(id) == Some(&true),
+                            None => pattern.matches_note(note, self.nav.body_search),
+                        };
                         self.p.search_hits += usize::from(self.hit[id]);
                     }
                 }
@@ -1192,6 +1239,8 @@ pub(super) struct ViewState {
     /// `index::schedule_fingerprint` at a note revision, activity stamp
     /// count (M5-4) and note count.
     schedules: Option<((u64, u64, usize), u64)>,
+    /// What the search of titles and texts found.
+    pub(super) found: Found,
     /// The hidden-folder dialog while it is open (folder view only).
     pub(super) hidden_dialog: Option<super::hidden::Dialog>,
     /// This frame's fonts, density and color display of the current view.
@@ -1210,6 +1259,11 @@ pub(super) struct ViewState {
     /// and the projection it was last seen in: a memo classified, completed
     /// or trashed out of the list hands the preview to the next one.
     preview_key: Option<(usize, u64)>,
+    /// The memo last seen in the list, and what that list was about.
+    listed: Option<(usize, u64)>,
+    /// The memo written in within the preview, its field, and when the
+    /// keyboard was last in it.
+    wrote: Option<(usize, egui::Id, f64)>,
     last_projection: Option<Rc<Projection>>,
     /// The folder deletion waiting for its confirmation.
     pub(super) delete_dialog: Option<super::panes::DeleteDialog>,
@@ -1276,6 +1330,39 @@ pub(super) struct ViewState {
 }
 
 impl ViewState {
+    /// The fingerprint of every memo title. Hashed again only when a memo
+    /// was borrowed for writing (the preview's editor does so every frame
+    /// without changing titles).
+    pub(super) fn title_print(&mut self, notes: &crate::model::Notes) -> u64 {
+        let revision = (notes.revision(), notes.len());
+        match self.titles {
+            Some((at, hash)) if at == revision => hash,
+            _ => {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                for note in notes.iter() {
+                    std::hash::Hash::hash(&note.title, &mut h);
+                }
+                let hash = std::hash::Hasher::finish(&h);
+                self.titles = Some((revision, hash));
+                hash
+            }
+        }
+    }
+
+    /// `index::schedule_fingerprint`, worked out again when it may differ.
+    /// `activity`: activity stamps do not count as list changes (M5-4).
+    pub(super) fn schedule_print(&mut self, notes: &crate::model::Notes, activity: u64) -> u64 {
+        let revision = (notes.revision(), activity, notes.len());
+        match self.schedules {
+            Some((at, hash)) if at == revision => hash,
+            _ => {
+                let hash = index::schedule_fingerprint(notes);
+                self.schedules = Some((revision, hash));
+                hash
+            }
+        }
+    }
+
     pub(super) fn index_epoch(&self) -> u64 {
         self.index.epoch
     }
@@ -1316,6 +1403,7 @@ impl Default for ViewState {
             titles: None,
             ranks: None,
             schedules: None,
+            found: Found::default(),
             hidden_dialog: None,
             look: Rc::default(),
             folder_colors: None,
@@ -1324,6 +1412,8 @@ impl Default for ViewState {
             settings_view: FOLDER_TAB,
             drawing: false,
             preview_key: None,
+            listed: None,
+            wrote: None,
             last_projection: None,
             delete_dialog: None,
             auto_selected: None,
@@ -1505,24 +1595,11 @@ impl App {
         let sorts = self.revamp_sorts(tab);
         let sort_reads = self.revamp_sort_reads(&sorts, scope);
         // Titles are not in the index: searching and name order follow them
-        // here. Hashed again only when a memo was borrowed for writing (the
-        // preview's editor does so every frame without changing titles).
+        // here.
         let titles = (!query.is_empty() || nav.sort == 2 || mine_reads.titles || sort_reads.0)
-            .then(|| {
-                let revision = (self.data.notes.revision(), self.data.notes.len());
-                match state.titles {
-                    Some((at, hash)) if at == revision => hash,
-                    _ => {
-                        let mut h = std::collections::hash_map::DefaultHasher::new();
-                        for note in self.data.notes.iter() {
-                            std::hash::Hash::hash(&note.title, &mut h);
-                        }
-                        let hash = std::hash::Hasher::finish(&h);
-                        state.titles = Some((revision, hash));
-                        hash
-                    }
-                }
-            });
+            .then(|| state.title_print(&self.data.notes));
+        let found = (nav.body_search && !query.is_empty())
+            .then(|| state.found.refresh(&self.data.notes, &query));
         // Importance and schedules matter only to smart groups, the
         // schedule and importance filters and the schedule order.
         let schedules = ((nav.smart && !nav.fold_smart)
@@ -1533,22 +1610,7 @@ impl App {
             || mine_reads.schedules
             || mine_reads.activity
             || sort_reads.1)
-            .then(|| {
-                // Activity stamps do not count as list changes (M5-4).
-                let revision = (
-                    self.data.notes.revision(),
-                    self.catalog.activity.revision,
-                    self.data.notes.len(),
-                );
-                match state.schedules {
-                    Some((at, hash)) if at == revision => hash,
-                    _ => {
-                        let hash = index::schedule_fingerprint(&self.data.notes);
-                        state.schedules = Some((revision, hash));
-                        hash
-                    }
-                }
-            });
+            .then(|| state.schedule_print(&self.data.notes, self.catalog.activity.revision));
         let mine = self.revamp_mine(
             &mut state.mine_cache,
             &nav,
@@ -1615,8 +1677,7 @@ impl App {
                         nav.skip_archive,
                         nav.descendants,
                         nav.body_search,
-                        (nav.body_search && !state.query[tab].trim().is_empty())
-                            .then(|| self.data.notes.revision()),
+                        found,
                     ),
                     &nav.fold_status,
                     &nav.favorites,
@@ -1683,6 +1744,7 @@ impl App {
                     ranks: Some(&ranks),
                     mine: &mine,
                     sorts: Some(&sorts),
+                    found: found.map(|_| state.found.hits.as_slice()),
                 };
                 let projection = Rc::new(Projection::build(
                     self,
@@ -1723,15 +1785,67 @@ impl App {
         ))
     }
 
+    /// What the list is about, whatever its search and filters.
+    fn revamp_list_key(&self) -> u64 {
+        let tab = self.revamp_tab();
+        let three = self.catalog.revamp.three[tab];
+        crate::lists::key((
+            (tab, three, self.revamp_cards_shown()),
+            three.then(|| self.revamp_scope()),
+            self.catalog.nav.views[tab].descendants,
+            &self.catalog.hidden_folders,
+        ))
+    }
+
+    /// Whether only the search or a filter leaves the open memo out: it was
+    /// listed before, and it may still be written in.
+    pub(super) fn revamp_filtered_out(&self, id: usize) -> bool {
+        (self.revamp_searching() || self.catalog.nav.views[self.revamp_tab()].filtering())
+            && self.catalog.revamp.listed == Some((id, self.revamp_list_key()))
+            && self.catalog_actionable(id)
+    }
+
+    /// Notes that the keyboard is in a text of memo `i`, shown in `area`.
+    pub(crate) fn revamp_note_writing(&mut self, ui: &egui::Ui, i: usize, area: egui::Rect) {
+        let ctx = ui.ctx();
+        let Some(field) = ctx.memory(|m| m.focused()) else {
+            return;
+        };
+        let text = egui::TextEdit::load_state(ctx, field).is_some();
+        let here = |r: egui::Response| area.intersects(r.rect);
+        if text && ctx.read_response(field).is_some_and(here) {
+            self.catalog.revamp.wrote = Some((i, field, ctx.input(|i| i.time)));
+        }
+    }
+
+    /// The memo being written in within the preview, or that was a moment
+    /// ago: on the way from the title to the text no field has the keyboard.
+    pub(super) fn revamp_written_in(&mut self, ctx: &egui::Context) -> Option<usize> {
+        let (id, field, at) = self.catalog.revamp.wrote.as_mut()?;
+        let now = ctx.input(|i| i.time);
+        if ctx.memory(|m| m.focused()) == Some(*field) {
+            *at = now;
+        }
+        (now - *at < 1. && self.catalog.selected == Some(*id)).then_some(*id)
+    }
+
     pub(super) fn revamp_retain_visible(&mut self, projection: &Rc<Projection>) {
+        if let Some(id) = self.catalog.selected {
+            if projection.order.contains(&id) {
+                self.catalog.revamp.listed = Some((id, self.revamp_list_key()));
+                if self.revamp_cards_shown() {
+                    self.catalog.revamp.card_preview = Some(id);
+                }
+            }
+        }
         if let Some(id) = self
             .catalog
             .selected
             .filter(|id| !projection.order.contains(id))
         {
             // Classified, completed or trashed away: the next memo of the
-            // list before takes the preview (M4.5 R03). A collapse, a hide
-            // or a filter closes it as before.
+            // list before takes the preview (M4.5 R03). A hide or another
+            // group closes it.
             let moved = self
                 .catalog
                 .revamp
@@ -1753,6 +1867,8 @@ impl App {
             } else if !moved && self.revamp_folded_away(id) {
                 // Folded away (M4.5 R06): still being read; only its row
                 // and its highlight are gone.
+            } else if !moved && self.revamp_filtered_out(id) {
+                // Maybe by the very word that is being corrected in it.
             } else {
                 self.catalog.selected_day = None;
                 self.catalog.find_selection = None;
@@ -2404,6 +2520,7 @@ mod tests {
                 ranks: None,
                 mine: &[],
                 sorts: None,
+                found: None,
             },
             &BTreeSet::from([f]),
             today(),
@@ -2765,6 +2882,88 @@ mod tests {
             assert_eq!(app.catalog.selection_order, [0, 1]);
             assert!(app.data.notes[1].done);
             assert!(app.data.notes[2].wiki);
+        }
+    }
+
+    fn view_frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(1200., 800.),
+            )),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.catalog_ui(ui));
+        });
+    }
+
+    #[test]
+    fn the_open_memo_stays_while_only_the_search_or_a_filter_leaves_it_out() {
+        for tab in [FOLDER_TAB, PROJECT_TAB] {
+            for three in [false, true] {
+                let mut app = app(3);
+                app.catalog.tab = tab;
+                app.catalog.project_expanded.insert(ProjectBranch::Unfiled);
+                app.catalog.nav.views[tab].body_search = true;
+                app.catalog.nav.views[tab].layout = u8::from(three);
+                app.catalog.revamp.query[tab] = "오타".into();
+                app.data.notes[1].body = "오타 하나".into();
+                app.data.notes[2].body = "오타 둘".into();
+                app.catalog.selected = Some(1);
+                let ctx = egui::Context::default();
+                view_frame(&mut app, &ctx, vec![]);
+                assert_eq!(app.catalog.selected, Some(1));
+                app.data.notes[1].body = "고친 말".into();
+                view_frame(&mut app, &ctx, vec![]);
+                view_frame(&mut app, &ctx, vec![]);
+                assert!(!app.catalog.revamp.shown_order().contains(&1));
+                assert_eq!(app.catalog.selected, Some(1), "{tab} {three}");
+                app.catalog.revamp.query[tab].clear();
+                app.catalog.nav.views[tab].starred = true;
+                view_frame(&mut app, &ctx, vec![]);
+                assert_eq!(app.catalog.selected, Some(1), "a filter");
+                // Gone for another reason: closed as before.
+                app.trash_note(1);
+                view_frame(&mut app, &ctx, vec![]);
+                assert_eq!(app.catalog.selected, None);
+            }
+        }
+    }
+
+    #[test]
+    fn a_body_search_is_worked_out_again_only_when_what_it_found_changes() {
+        for layout in [0, super::super::nav::LAYOUT_CARDS] {
+            let mut app = app(40);
+            for id in 0..40 {
+                app.data.notes[id].project = Some(id % 2);
+            }
+            app.data.projects = vec!["알파".into(), "베타".into()];
+            app.catalog.tab = PROJECT_TAB;
+            app.catalog.nav.views[PROJECT_TAB].layout = layout;
+            app.catalog.nav.views[PROJECT_TAB].body_search = true;
+            app.catalog.revamp.query[PROJECT_TAB] = "찾는말".into();
+            app.data.notes[3].body = "여기 찾는말".into();
+            app.catalog.selected = Some(3);
+            let ctx = egui::Context::default();
+            for _ in 0..3 {
+                view_frame(&mut app, &ctx, vec![]);
+            }
+            let seen = |app: &App| {
+                let v = &app.catalog.revamp;
+                let cards = v.cards.as_ref().map(|(_, g)| Rc::as_ptr(g) as usize);
+                (v.projection_builds, cards)
+            };
+            let before = seen(&app);
+            for k in 0..5 {
+                app.data.notes[3].body = format!("여기 찾는말 {k}");
+                view_frame(&mut app, &ctx, vec![]);
+            }
+            assert_eq!(seen(&app), before, "layout {layout}: typing elsewhere");
+            app.data.notes[5].body = "찾는말 또".into();
+            let (_, p) = app.revamp_view_projection(Local::now().date_naive());
+            assert!(p.order.contains(&5), "layout {layout}: found now");
         }
     }
 }

@@ -164,6 +164,8 @@ pub(super) enum Tool {
     View,
     Presets,
     Select,
+    /// 자동분류: where the unfiled memos could go.
+    AutoSort,
     Count,
     /// 이동…: the move dialog for the selected memos (M5.6).
     MoveFolder,
@@ -214,7 +216,8 @@ impl Spec {
             | Tool::Sort
             | Tool::Filter
             | Tool::View
-            | Tool::Select => true,
+            | Tool::Select
+            | Tool::AutoSort => true,
             // Only when there is something to undo.
             Tool::Undo => self.enabled,
             _ => false,
@@ -676,7 +679,7 @@ impl App {
     fn revamp_filter_summary(&self, nav: &super::nav::NavPrefs) -> String {
         use super::nav::*;
         let mut parts = Vec::new();
-        if nav.status != 0 && !self.revamp_cards_shown() {
+        if nav.status != 0 {
             parts.push(STATUS_FILTERS[nav.status as usize]);
         }
         if nav.period != 0 {
@@ -943,6 +946,14 @@ impl App {
             )
             .kind(Kind::Toggle(selecting)),
         );
+        if !selecting {
+            tools.push(Spec::new(
+                Tool::AutoSort,
+                Icon::AutoSort,
+                "자동분류",
+                "자동분류 — 미분류 메모가 갈 프로젝트나 폴더를 찾아 옮겨요",
+            ));
+        }
         if selecting {
             tools.push(
                 Spec::new(Tool::Count, Icon::SelectMulti, format!("{n}개 선택"), "")
@@ -1741,9 +1752,7 @@ impl App {
                     }
                 });
                 if icons::menu_item(ui, Icon::CircleCheck, "분류 규칙…", None)
-                    .on_hover_text(
-                        "미분류 메모의 분류를 제안할 규칙 — 추천 아이콘을 눌러야 제안돼요",
-                    )
+                    .on_hover_text("어떤 메모를 어디로 보낼지 정해요")
                     .clicked()
                 {
                     act = Some(Act::Nav(NavAct::Rules));
@@ -1852,6 +1861,9 @@ impl App {
                 };
                 let undo = self.revamp_preset_undo();
                 preset.apply(self.revamp_nav_mut());
+                if preset.both_unfiled {
+                    self.revamp_show_unfiled();
+                }
                 if let Some(density) = preset
                     .density
                     .filter(|&d| (d as usize) < style::PRESETS.len())
@@ -1978,14 +1990,7 @@ impl App {
                     _ => {}
                 }
                 if matches!(other, NavAct::BothUnfiled) && nav.both_unfiled {
-                    let node = if self.revamp_tab() == FOLDER_TAB {
-                        super::index::Location::Folder(None)
-                    } else {
-                        super::index::Location::Project(ProjectBranch::Unfiled)
-                    };
-                    self.revamp_select(node, true);
-                    self.catalog.revamp.folder_unfiled_open = true;
-                    self.catalog.project_expanded.insert(ProjectBranch::Unfiled);
+                    self.revamp_show_unfiled();
                 }
                 if matches!(other, NavAct::Layout(_) | NavAct::Kanban) {
                     self.catalog.revamp.peek = false;
@@ -1995,6 +2000,18 @@ impl App {
         }
         self.catalog.dragging = None;
         self.saving.request();
+    }
+
+    /// Selects the view's unfiled memos and opens their group.
+    fn revamp_show_unfiled(&mut self) {
+        let node = if self.revamp_tab() == FOLDER_TAB {
+            super::index::Location::Folder(None)
+        } else {
+            super::index::Location::Project(ProjectBranch::Unfiled)
+        };
+        self.revamp_select(node, true);
+        self.catalog.revamp.folder_unfiled_open = true;
+        self.catalog.project_expanded.insert(ProjectBranch::Unfiled);
     }
 
     pub(super) fn revamp_tool(&mut self, tool: Tool) {
@@ -2060,6 +2077,7 @@ impl App {
                     self.catalog.selection.active = true;
                 }
             }
+            Tool::AutoSort => self.revamp_open_suggestions(),
             Tool::MoveFolder => self.revamp_open_picker(self.catalog_batch_ids()),
             Tool::Colors => self.revamp_open_color_apply(self.catalog_batch_ids()),
             Tool::Unlink => {
@@ -2083,19 +2101,14 @@ impl App {
         }
     }
 
-    /// "새 메모" of the project view: made in the selected location; a
-    /// project with a color gives the new memo that color when the view's
-    /// option is on. Existing memos keep theirs.
+    /// "새 메모" of the project view: made in the selected location, in the
+    /// color of its project. Existing memos keep theirs.
     /// A new memo at `location` with the project color policy: what every
     /// host shares (M5-6). Selecting and opening it is the host's own.
     pub(super) fn revamp_create_project_memo(&mut self, location: ProjectLocation) -> usize {
         let id = self.add_note(None);
         self.place_project_note(id, location);
-        if self.catalog.styles.views[PROJECT_TAB].project_color_new_memos {
-            if let Some(color) = location.project.and_then(|p| self.catalog.project_color(p)) {
-                self.data.notes[id].color = style::rgb(color);
-            }
-        }
+        self.take_project_color(id);
         id
     }
 
@@ -2111,12 +2124,9 @@ impl App {
         let mut note = Note::new(title, None, id);
         note.body.clear();
         self.data.notes.push(note);
+        self.note_new_color(id);
         self.place_project_note(id, location);
-        if self.catalog.styles.views[PROJECT_TAB].project_color_new_memos {
-            if let Some(color) = location.project.and_then(|p| self.catalog.project_color(p)) {
-                self.data.notes[id].color = style::rgb(color);
-            }
-        }
+        self.take_project_color(id);
         self.saving.request();
         id
     }

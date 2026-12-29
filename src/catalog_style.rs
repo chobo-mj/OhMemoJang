@@ -107,6 +107,33 @@ pub(crate) fn readable(fg: Color32, bg: Color32) -> Color32 {
         .unwrap_or(target)
 }
 
+/// `color` as the paper of a memo, light enough for its dark letters.
+pub(crate) fn paper(color: Rgb) -> Rgb {
+    let light = (0..=20).map(|k| crate::ui::lerp_color(rgb(color), Color32::WHITE, k as f32 / 20.));
+    let read = |c: &Color32| contrast(crate::INK, *c) >= MIN_CONTRAST;
+    let c = light.into_iter().find(read).unwrap_or(Color32::WHITE);
+    [c.r(), c.g(), c.b()]
+}
+
+/// `color` as a mark on `bg`: the pale colors of memos would not be seen on
+/// a light window, so they are drawn deeper there.
+pub(crate) fn mark(color: Color32, bg: Color32) -> Color32 {
+    const SEEN: f32 = 1.7;
+    let color = Color32::from_rgb(color.r(), color.g(), color.b());
+    let deeper = |k: i32| {
+        if luminance(bg) < 0.2 {
+            return crate::ui::lerp_color(color, Color32::WHITE, k as f32 / 12.);
+        }
+        let power = 1. + k as f32 * 0.5;
+        let deep = |c: u8| ((c as f32 / 255.).powf(power) * 255.).round() as u8;
+        Color32::from_rgb(deep(color.r()), deep(color.g()), deep(color.b()))
+    };
+    let seen = |c: &Color32| contrast(*c, bg) >= SEEN;
+    let tint = (0..=12).map(deeper).find(seen);
+    // White has no deeper shade of its own.
+    tint.unwrap_or_else(|| crate::ui::lerp_color(color, on_color(bg), 0.3))
+}
+
 /// The light wash of `color` used as a row background.
 pub(crate) fn soft(bg: Color32, color: Color32) -> Color32 {
     crate::ui::lerp_color(bg, Color32::from_rgb(color.r(), color.g(), color.b()), 0.24)
@@ -186,7 +213,8 @@ pub(crate) struct ViewStyle {
     /// Project view: done/total beside each project.
     pub progress: bool,
     pub dividers: bool,
-    /// Project view: a memo made in a project with a color takes it.
+    /// Once a choice, now always so: a memo made in a project with a color
+    /// takes it. Kept for older versions that read it.
     pub project_color_new_memos: bool,
     /// Fields a later version wrote: kept as they are.
     #[serde(flatten)]
@@ -494,7 +522,6 @@ pub(crate) trait ProjectColors {
 }
 
 /// Changing a project color through the provider. Returns the color it had.
-#[cfg_attr(not(feature = "catalog-revamp"), allow(dead_code))]
 pub(crate) trait ProjectColorCommands: ProjectColors {
     fn set_project_color(&mut self, id: usize, color: Option<Rgb>) -> Option<Rgb>;
 }
@@ -584,9 +611,10 @@ pub(crate) fn paint_group(ui: &Ui, rect: Rect, row: &GroupRow, look: &GroupLook)
             None => tone.ink,
         },
     };
+    let seen = |c: Color32| mark(c, behind);
     let icon_color = match (color, look.mode) {
         _ if title_bg => title_color,
-        (Some(c), ColorMode::Bar | ColorMode::Icon) => c,
+        (Some(c), ColorMode::Bar | ColorMode::Icon) => seen(c),
         _ if row.selected => accent,
         _ => tone.muted,
     };
@@ -598,7 +626,7 @@ pub(crate) fn paint_group(ui: &Ui, rect: Rect, row: &GroupRow, look: &GroupLook)
                 egui::pos2(rect.left() + 5., rect.bottom() - 4.),
             ),
             2.,
-            c,
+            seen(c),
         );
     }
     let chevron = Rect::from_center_size(egui::pos2(rect.left() + 13., cy), Vec2::splat(18.));
@@ -623,7 +651,7 @@ pub(crate) fn paint_group(ui: &Ui, rect: Rect, row: &GroupRow, look: &GroupLook)
     );
     let mut x = icon_x + look.icon / 2. + 6.5;
     if let (Some(c), ColorMode::Dot) = (color, look.mode) {
-        painter.circle_filled(egui::pos2(x + 4., cy), 4., c);
+        painter.circle_filled(egui::pos2(x + 4., cy), 4., seen(c));
         x += 13.;
     }
     let mut right = rect.right() - 10. - row.reserve;

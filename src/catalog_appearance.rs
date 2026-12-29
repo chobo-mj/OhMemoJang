@@ -3,9 +3,7 @@
 //! the development project and folder views.
 use super::batch::Edit;
 use super::render::Look;
-use super::style::{
-    self, GroupRow, GroupStyle, ProjectColorCommands, ProjectColors, Rgb, ViewStyle, PALETTE,
-};
+use super::style::{self, GroupRow, GroupStyle, ProjectColors, Rgb, ViewStyle, PALETTE};
 use super::visibility::Topology;
 use super::*;
 use crate::icons::{self, Icon};
@@ -115,29 +113,23 @@ impl StyleDialog {
         ui::hint(
             ui,
             if self.project {
-                "프로젝트 목록 표시에 쓰이고, 보기 설정에 따라 이 프로젝트에서 새로 만드는 메모의 기본 색이 돼요. 기존 메모 색은 바뀌지 않아요."
+                "이 프로젝트의 메모가 모두 같은 색이 되고, 새 메모도 이 색으로 시작해요."
             } else {
                 "폴더 목록 표시에만 쓰여요. 메모 색·프로젝트 색·위키 색은 바뀌지 않아요."
             },
         );
         ui.add_space(8.);
-        ui::caption(ui, "색");
+        if !self.project {
+            ui::caption(ui, "색");
+        }
         let mut choice = self.choice();
-        ui.horizontal_wrapped(|ui| {
-            if !self.project {
+        if !self.project {
+            ui.horizontal_wrapped(|ui| {
                 ui.radio_value(&mut choice, ColorChoice::Inherit, "상위 폴더 색 따르기");
-            }
-            ui.radio_value(&mut choice, ColorChoice::Own, "색 지정");
-            ui.radio_value(
-                &mut choice,
-                ColorChoice::None,
-                if self.project {
-                    "색 없음 (테마 기본)"
-                } else {
-                    "색 없음"
-                },
-            );
-        });
+                ui.radio_value(&mut choice, ColorChoice::Own, "색 지정");
+                ui.radio_value(&mut choice, ColorChoice::None, "색 없음");
+            });
+        }
         if choice != self.choice() {
             self.set_choice(choice, view.inherited);
         }
@@ -150,9 +142,15 @@ impl StyleDialog {
                 },
             );
         }
-        if let Some(c) = swatches(ui, "style_swatches", self.color()) {
-            self.set_color(Some(c));
-            self.hex = style::hex(c);
+        let picked = if self.project {
+            let colors = |ui: &mut egui::Ui| super::colors::project_colors(ui, self.color);
+            ui.scope(colors).inner
+        } else {
+            swatches(ui, "style_swatches", self.color()).map(Some)
+        };
+        if let Some(c) = picked {
+            self.set_color(c);
+            self.hex = c.map(style::hex).unwrap_or_default();
         }
         ui.horizontal(|ui| {
             ui.label("HEX");
@@ -163,8 +161,12 @@ impl StyleDialog {
             );
             if r.changed() {
                 if let Some(c) = style::parse_hex(&self.hex) {
-                    self.set_color(Some(c));
+                    self.set_color(Some(if self.project { style::paper(c) } else { c }));
                 }
+            }
+            let typed = style::parse_hex(&self.hex).filter(|_| self.project);
+            if typed.is_some_and(|c| style::paper(c) != c) {
+                ui::hint(ui, "글자가 잘 보이게 조금 밝게 써요");
             }
             if !self.hex_ok() {
                 ui.colored_label(
@@ -399,7 +401,7 @@ impl App {
     }
 
     /// Store a dialog's draft against the folders and projects as they are
-    /// now. Memo colors are never touched.
+    /// now. A new project color goes to its memos too; a folder's never does.
     pub(super) fn revamp_apply_style(&mut self, dialog: &StyleDialog) -> bool {
         if self.catalog.view_read_only() {
             self.toast = READ_ONLY.into();
@@ -415,7 +417,7 @@ impl App {
             own.no_inherit = false;
             self.catalog.set_group_style(true, dialog.id, own);
             if self.catalog.project_color(dialog.id) != dialog.color {
-                self.catalog.set_project_color(dialog.id, dialog.color);
+                self.color_project(dialog.id, dialog.color);
             }
         } else {
             if !self
@@ -468,8 +470,10 @@ impl App {
                 .filter(|&p| self.catalog_valid_project(Some(p)))
                 .and_then(|p| self.catalog.project_color(p))
             {
-                Some(color) if note.color == style::rgb(color) => plan.same += 1,
-                Some(color) => plan.changes.push((id, note.color, style::rgb(color))),
+                Some(color) => match style::rgb(style::paper(color)) {
+                    color if note.color == color => plan.same += 1,
+                    color => plan.changes.push((id, note.color, color)),
+                },
                 None => plan.without += 1,
             }
         }
@@ -834,14 +838,6 @@ fn view_editor(
             "구분선",
             "최상위 그룹 사이에 선을 그어요",
         );
-        if project {
-            ui::toggle_row(
-                ui,
-                &mut view.project_color_new_memos,
-                "새 메모에 프로젝트 색",
-                "색이 지정된 프로젝트에서 ‘새 메모’로 만든 메모가 그 색을 가져요. 기존 메모는 바뀌지 않아요",
-            );
-        }
     });
     if *view != before {
         let sizes_changed = (
@@ -940,6 +936,7 @@ const PALETTE_PREVIEW: [Color32; 2] = [
 pub(super) mod tests {
     use super::super::projects::ProjectLocation;
     use super::super::render::{branch_color, folder_colors};
+    use super::super::style::ProjectColorCommands;
     use super::*;
     use std::cell::RefCell;
 
@@ -1082,7 +1079,7 @@ pub(super) mod tests {
             .extend([ProjectBranch::Project(0), ProjectBranch::Project(1)]);
         let ctx = egui::Context::default();
         let memos = memo_state(&app);
-        let (red, blue) = (PALETTE[0], PALETTE[11]);
+        let (red, blue) = (PALETTE[0], PALETTE[10]);
         for color in [Some(red), Some(blue), None] {
             app.catalog.project_branch = Some(ProjectBranch::Project(0));
             let mut dialog = open_dialog(&mut app);
@@ -1106,7 +1103,11 @@ pub(super) mod tests {
             for other in [red, blue].into_iter().filter(|&c| Some(c) != color) {
                 assert_eq!(filled(&out, style::rgb(other)), 0, "{other:?} is gone");
             }
-            assert_eq!(memo_state(&app), memos, "memo colors untouched");
+            // Its memos take the color; without one they keep what they have.
+            let last = style::rgb(color.unwrap_or(blue));
+            let now = memo_state(&app);
+            assert!(now[..2].iter().all(|m| m.0 == last), "{now:?}");
+            assert_eq!(now[2..], memos[2..], "other memos untouched");
         }
         assert_eq!(app.catalog.view_record(), None, "reset leaves nothing");
     }
@@ -1135,12 +1136,6 @@ pub(super) mod tests {
             made.push(id);
         }
         assert_eq!(app.data.notes[made[1]].project, Some(0));
-        let mut view = app.catalog.styles.views[PROJECT_TAB].clone();
-        view.project_color_new_memos = false;
-        assert!(app.catalog.set_view_style(PROJECT_TAB, view));
-        app.catalog.project_branch = Some(ProjectBranch::Project(0));
-        let off = app.revamp_new_project_memo();
-        assert_eq!(app.data.notes[off].color, Note::new("", None, off).color);
         assert_eq!(
             memo_state(&app)[..memos.len()],
             memos[..],

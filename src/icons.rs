@@ -62,6 +62,8 @@ pub enum Icon {
     Sort,
     /// Two ticked boxes: the multiple-selection mode (not completion).
     SelectMulti,
+    /// Memos that find their places by themselves.
+    AutoSort,
     /// A folder with an arrow: move to a folder.
     MoveFolder,
     Undo,
@@ -757,6 +759,14 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             path(&[(5.6, 16.7), (7.2, 18.3), (9.7, 15.1)]);
             line((14.5, 7.5), (20.5, 7.5));
             line((14.5, 16.5), (20.5, 16.5));
+        }
+        Icon::AutoSort => {
+            // A wand and what it does.
+            line((4.5, 19.5), (13.5, 10.5));
+            for (x, y, r) in [(16.5, 7., 3.2), (8.5, 6., 2.1), (19., 15., 2.1)] {
+                line((x - r, y), (x + r, y));
+                line((x, y - r), (x, y + r));
+            }
         }
         Icon::MoveFolder => {
             closed(&[

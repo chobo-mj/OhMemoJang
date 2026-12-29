@@ -470,22 +470,37 @@ pub struct Notes {
     revision: u64,
     /// Any memo may have changed (the whole list was borrowed for writing).
     all: bool,
+    /// The revision at which each memo was last handed out for changing, and
+    /// the one at which the whole list was.
+    #[cfg(feature = "catalog-revamp")]
+    lent: (std::collections::HashMap<usize, u64>, u64),
 }
 impl Notes {
     pub fn revision(&self) -> u64 {
         self.revision
     }
+    /// Whether memo `i` may have changed since the list was at `revision`:
+    /// for what is worked out memo by memo.
+    #[cfg(feature = "catalog-revamp")]
+    pub fn changed_since(&self, i: usize, revision: u64) -> bool {
+        let (each, all) = &self.lent;
+        revision < *all || each.get(&i).is_some_and(|at| *at > revision)
+    }
     fn changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
-    pub fn push(&mut self, n: Note) {
+    fn lend(&mut self, i: usize) {
         self.changed();
-        self.touched.insert(self.items.len());
+        self.touched.insert(i);
+        #[cfg(feature = "catalog-revamp")]
+        self.lent.0.insert(i, self.revision);
+    }
+    pub fn push(&mut self, n: Note) {
+        self.lend(self.items.len());
         self.items.push(n);
     }
     pub fn get_mut(&mut self, i: usize) -> Option<&mut Note> {
-        self.changed();
-        self.touched.insert(i);
+        self.lend(i);
         self.items.get_mut(i)
     }
     /// The memos for a change that is not part of what is saved (such as
@@ -517,11 +532,14 @@ impl From<Vec<Note>> for Notes {
         // for another one (before a backup was restored) never passes for
         // what belongs to this one.
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let revision = NEXT.fetch_add(1 << 32, std::sync::atomic::Ordering::Relaxed);
         Self {
             items,
             touched: Default::default(),
-            revision: NEXT.fetch_add(1 << 32, std::sync::atomic::Ordering::Relaxed),
+            revision,
             all: true,
+            #[cfg(feature = "catalog-revamp")]
+            lent: (Default::default(), revision),
         }
     }
 }
@@ -535,6 +553,10 @@ impl std::ops::DerefMut for Notes {
     fn deref_mut(&mut self) -> &mut [Note] {
         self.changed();
         self.all = true;
+        #[cfg(feature = "catalog-revamp")]
+        {
+            self.lent = (Default::default(), self.revision);
+        }
         &mut self.items
     }
 }
@@ -546,8 +568,7 @@ impl std::ops::Index<usize> for Notes {
 }
 impl std::ops::IndexMut<usize> for Notes {
     fn index_mut(&mut self, i: usize) -> &mut Note {
-        self.changed();
-        self.touched.insert(i);
+        self.lend(i);
         &mut self.items[i]
     }
 }
