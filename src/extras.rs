@@ -133,6 +133,10 @@ pub struct Extra {
     pub tutorial_notes: Vec<usize>,
     /// The user's own days off (shown like holidays in the calendar).
     pub my_holidays: Vec<crate::holidays::MyHoliday>,
+    /// "내 기념일": days told in the calendar, with reminders.
+    pub my_days: Vec<crate::anniversary::MyDay>,
+    pub day_form: crate::anniversary::Form,
+    pub vacations: crate::vacation::Vacations,
     /// The "내 휴일" form: date text, name, every year.
     pub holiday_form: (String, String, bool),
     /// Width of the wiki's left tree/unfiled column, in pixels. `0.` keeps
@@ -222,6 +226,9 @@ impl Default for Extra {
             tutorial: 0,
             tutorial_notes: vec![],
             my_holidays: vec![],
+            my_days: crate::anniversary::ready_made(),
+            day_form: Default::default(),
+            vacations: Default::default(),
             holiday_form: (String::new(), String::new(), false),
             wiki_left_width: 0.,
             wiki_detail_width: 0.,

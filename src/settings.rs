@@ -610,6 +610,7 @@ impl App {
             }
         });
         self.my_holidays_settings(ui);
+        self.my_days_settings(ui);
     }
 
     /// The user's own days off: shown red in the calendar, like holidays.
@@ -631,8 +632,12 @@ impl App {
                 });
             }
             if let Some(k) = remove {
-                self.extra.my_holidays.remove(k);
-                crate::holidays::set_mine(&self.extra.my_holidays);
+                let day = self.extra.my_holidays.remove(k);
+                self.own_days_changed();
+                self.say_undoable(
+                    format!("‘{}’ 휴일을 지웠어요", crate::shorten(&day.name, 20)),
+                    crate::message::Undo::DayOff(day),
+                );
             }
             let (date, name, yearly) = &mut self.extra.holiday_form;
             let mut add = false;
@@ -652,19 +657,20 @@ impl App {
                 add |= ui.button("추가").clicked();
             });
             if add {
-                match chrono::NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d") {
-                    Ok(d) if !name.trim().is_empty() => {
+                let today = Local::now().date_naive();
+                match crate::anniversary::read_date(date, !*yearly, today) {
+                    Some(d) if !name.trim().is_empty() => {
                         self.extra.my_holidays.push(crate::holidays::MyHoliday {
                             date: d,
                             name: name.trim().to_owned(),
                             yearly: *yearly,
                         });
                         self.extra.my_holidays.sort_by_key(|h| h.date);
-                        crate::holidays::set_mine(&self.extra.my_holidays);
+                        self.own_days_changed();
                         self.extra.holiday_form = (String::new(), String::new(), false);
                     }
-                    Ok(_) => self.desktop.last_action = "휴일 이름을 적어 주세요".into(),
-                    Err(_) => self.desktop.last_action = "날짜는 2026-12-31처럼 적어 주세요".into(),
+                    Some(_) => self.desktop.last_action = "휴일 이름을 적어 주세요".into(),
+                    None => self.desktop.last_action = "날짜는 2026-12-31처럼 적어 주세요".into(),
                 }
             }
         });

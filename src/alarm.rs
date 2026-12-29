@@ -66,7 +66,36 @@ pub struct Alarms {
     pub kind: HashMap<usize, Kind>,
     /// Due alarms shown as Windows notifications (not in the popup).
     pub toasted: Vec<usize>,
+    /// Reminders of "내 기념일" that are showing.
+    days: Vec<DayAlarm>,
     checked: f64,
+}
+
+struct DayAlarm {
+    /// [`crate::anniversary::MyDay::id`].
+    id: u32,
+    name: String,
+    day: NaiveDate,
+    toasted: bool,
+}
+
+/// In notifications the numbers from here on are those of 내 기념일, with
+/// this letter; below are the memos.
+const DAYS: usize = 1 << 31;
+const DAY: char = 'd';
+
+/// A line of the popup.
+#[derive(Clone, Copy)]
+enum Row {
+    Memo(usize),
+    Day(u32),
+}
+
+impl Alarms {
+    /// Some wait for an answer in the program's own popup.
+    pub fn waiting(&self) -> bool {
+        self.due.iter().any(|i| !self.toasted.contains(i)) || self.days.iter().any(|d| !d.toasted)
+    }
 }
 
 /// The next time of a repeating alarm after `now` (`rule` as `REPEATS`).
@@ -172,6 +201,7 @@ impl App {
                     .chain(early.map(|at| at - chrono::Duration::minutes(i64::from(n.alarm_lead))))
                     .chain(n.alarm_more.iter().copied())
             })
+            .chain(self.extra.my_days.iter().filter_map(|d| d.next(now)))
             .map(|t| (t - now).num_milliseconds() as f64 / 1000. + 0.05)
             .filter(|s| *s > 0.)
             .reduce(f64::min)
@@ -273,13 +303,96 @@ impl App {
             }
         }
     }
+    /// As [`Self::answer_alarm`], for one of 내 기념일 and the day it told of.
+    fn answer_day(&mut self, ctx: &egui::Context, id: u32, what: u8, day: NaiveDate) {
+        self.alarms.days.retain(|d| d.id != id);
+        crate::toast::remove(DAYS + id as usize);
+        crate::storage::INPUT.store(true, std::sync::atomic::Ordering::Relaxed);
+        if what == 1 {
+            let later = Local::now().naive_local() + chrono::Duration::minutes(5);
+            if let Some(d) = self.extra.my_days.iter_mut().find(|d| d.id == id) {
+                d.again = Some((later, day));
+            }
+        }
+        if what == 0 {
+            self.day = day;
+            self.month = day.with_day(1).unwrap_or(day);
+            self.settings = false;
+            self.page = 5;
+            self.main_open = true;
+            for wish in [
+                egui::ViewportCommand::Minimized(false),
+                egui::ViewportCommand::Focus,
+            ] {
+                ctx.send_viewport_cmd_to(main_viewport(), wish);
+            }
+        }
+    }
+    /// The reminders of 내 기념일 that have come due, each marked as told.
+    /// Returns whether one waits in the popup.
+    fn ring_days(&mut self, now: NaiveDateTime) -> bool {
+        let days = &self.extra.my_days;
+        self.alarms.days.retain(|a| {
+            let there = days.iter().any(|d| d.id == a.id && !d.off);
+            if !there {
+                crate::toast::remove(DAYS + a.id as usize);
+            }
+            there
+        });
+        if self.desktop.mute {
+            return false;
+        }
+        let mut waits = false;
+        for d in &mut self.extra.my_days {
+            let Some((day, at)) = d.due(now) else {
+                continue;
+            };
+            if d.again.is_some_and(|a| a.0 <= now) {
+                d.again = None;
+            } else {
+                d.told = Some(at);
+            }
+            // Written down before anything else can happen: it is not told
+            // again after the next start.
+            crate::storage::INPUT.store(true, std::sync::atomic::Ordering::Relaxed);
+            let token = format!(
+                "{}{DAY}{}000000",
+                DAYS + d.id as usize,
+                day.format("%Y%m%d")
+            );
+            let text = crate::anniversary::day_text(day, now.date());
+            let (note, sound) = (DAYS + d.id as usize, self.desktop.sound);
+            let toasted = self.desktop.toast_center
+                && crate::toast::show(note, &token, &d.name, &text, sound).is_ok();
+            waits |= !toasted;
+            self.alarms.days.retain(|a| a.id != d.id);
+            self.alarms.days.push(DayAlarm {
+                id: d.id,
+                name: d.name.clone(),
+                day,
+                toasted,
+            });
+        }
+        waits
+    }
     /// Run about once a second from `update`.
     pub fn check_alarms(&mut self, ctx: &egui::Context) {
-        for a in crate::toast::take_answers() {
-            match a {
-                crate::toast::Answer::Open(i, k) => self.answer_alarm(i, 0, k),
-                crate::toast::Answer::Snooze(i, k) => self.answer_alarm(i, 1, k),
-                crate::toast::Answer::Done(i, k) => self.answer_alarm(i, 2, k),
+        self.alarms_frame(ctx, crate::toast::take_answers());
+    }
+    fn alarms_frame(&mut self, ctx: &egui::Context, answers: Vec<crate::toast::Answer>) {
+        for a in answers {
+            let (i, what, which) = match a {
+                crate::toast::Answer::Open(i, k) => (i, 0, k),
+                crate::toast::Answer::Snooze(i, k) => (i, 1, k),
+                crate::toast::Answer::Done(i, k) => (i, 2, k),
+            };
+            match which {
+                Some((DAY, day)) => {
+                    if let (Some(id), Some(day)) = (i.checked_sub(DAYS), day) {
+                        self.answer_day(ctx, id as u32, what, day.date());
+                    }
+                }
+                _ => self.answer_alarm(i, what, which),
             }
         }
         let t = ctx.input(|i| i.time);
@@ -315,8 +428,8 @@ impl App {
             }
             // While all alarms are off nothing fires; turning them back on
             // shows the alarms that came due meanwhile.
+            let mut new = self.ring_days(now);
             if !self.desktop.mute {
-                let mut new = false;
                 for (i, kind) in due_now(&self.data.notes, now) {
                     // Another alarm of the same memo rings too: the main one
                     // after its early reminder, tomorrow's after today's.
@@ -339,18 +452,13 @@ impl App {
                         new = true;
                     }
                 }
-                if new && self.desktop.sound {
-                    crate::system::alert_sound();
-                }
+            }
+            if new && self.desktop.sound {
+                crate::system::alert_sound();
             }
         }
         // Alarms on screen as notifications wait for their answer there.
-        if self
-            .alarms
-            .due
-            .iter()
-            .all(|i| self.alarms.toasted.contains(i))
-        {
+        if !self.alarms.waiting() {
             return;
         }
         // An alarm nobody would see is shown whatever the setting says.
@@ -358,12 +466,16 @@ impl App {
             self.alarm_popup(ctx);
         } else {
             // Without the popup, the alarm is a notice in the main window.
-            let titles: Vec<String> = self
-                .alarms
-                .due
-                .iter()
-                .map(|&i| self.data.notes[i].title.clone())
-                .collect();
+            let due = self.alarms.due.iter();
+            let mut titles: Vec<String> = due.map(|&i| self.data.notes[i].title.clone()).collect();
+            let today = Local::now().date_naive();
+            self.alarms.days.retain(|a| {
+                if !a.toasted {
+                    let when = crate::anniversary::day_text(a.day, today);
+                    titles.push(format!("{} ({when})", a.name));
+                }
+                a.toasted
+            });
             self.toast = format!("알람 · {}", titles.join(", "));
             for i in self.alarms.due.clone() {
                 if !self.alarms.toasted.contains(&i) {
@@ -373,12 +485,11 @@ impl App {
         }
     }
     fn alarm_popup(&mut self, ctx: &egui::Context) {
-        let shown: Vec<usize> = self
-            .alarms
-            .due
-            .iter()
-            .copied()
+        let days = self.alarms.days.iter().filter(|d| !d.toasted);
+        let shown: Vec<Row> = (self.alarms.due.iter())
             .filter(|i| !self.alarms.toasted.contains(i))
+            .map(|&i| Row::Memo(i))
+            .chain(days.map(|d| Row::Day(d.id)))
             .collect();
         let rows = shown.len().min(5);
         let size = Vec2::new(360., 58. + rows as f32 * 66.);
@@ -393,7 +504,7 @@ impl App {
             .with_taskbar(false)
             .with_transparent(true)
             .with_window_level(egui::WindowLevel::AlwaysOnTop);
-        let mut action: Option<(usize, u8)> = None;
+        let mut action: Option<(Row, u8)> = None;
         let mut all = false;
         let now = Local::now().naive_local();
         ctx.show_viewport_immediate(id, builder, |ctx, _| {
@@ -428,8 +539,9 @@ impl App {
                         });
                     });
                     ui.add_space(6.);
-                    for &i in shown.iter().take(5) {
-                        let n = &self.data.notes[i];
+                    ui.spacing_mut().item_spacing.y = 0.;
+                    for &row in shown.iter().take(5) {
+                        let (title, color, text, late) = self.alarm_row(ui, row, now);
                         let (rect, _) = ui.allocate_exact_size(
                             Vec2::new(ui.available_width(), 60.),
                             Sense::hover(),
@@ -438,25 +550,16 @@ impl App {
                         ui.painter().rect_filled(
                             Rect::from_min_size(rect.min + Vec2::new(6., 10.), Vec2::new(4., 40.)),
                             2.,
-                            n.color,
+                            color,
                         );
-                        let kind = self.alarms.kind.get(&i).copied();
-                        let kind = kind.unwrap_or(Kind::Main(now));
-                        let when = match kind {
-                            Kind::Extra(t) => t,
-                            Kind::Early(_) => now,
-                            Kind::Main(t) => t,
-                        };
-                        let late = now - when > chrono::Duration::minutes(1);
-                        let text = self.alarm_text(i, kind);
                         ui.painter().text(
                             rect.min + Vec2::new(18., 10.),
                             egui::Align2::LEFT_TOP,
                             crate::shorten(
-                                if n.title.trim().is_empty() {
+                                if title.trim().is_empty() {
                                     "제목 없음"
                                 } else {
-                                    &n.title
+                                    &title
                                 },
                                 18,
                             ),
@@ -471,20 +574,22 @@ impl App {
                             if late { ui::accent(ui) } else { tone.muted },
                         );
                         let buttons = Rect::from_min_max(
-                            rect.right_top() + Vec2::new(-150., 16.),
+                            rect.right_top() + Vec2::new(-162., 16.),
                             rect.right_bottom() - Vec2::new(6., 16.),
                         );
-                        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(buttons), |ui| {
+                        // A child of its own: the next row begins below this one.
+                        let mut side = ui.new_child(egui::UiBuilder::new().max_rect(buttons));
+                        side.scope(|ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.;
                                 if ui.small_button("열기").clicked() {
-                                    action = Some((i, 0));
+                                    action = Some((row, 0));
                                 }
                                 if ui.small_button("5분 뒤").clicked() {
-                                    action = Some((i, 1));
+                                    action = Some((row, 1));
                                 }
                                 if ui.small_button("확인").clicked() {
-                                    action = Some((i, 2));
+                                    action = Some((row, 2));
                                 }
                             });
                         });
@@ -493,12 +598,52 @@ impl App {
                 });
         });
         if all {
-            for i in shown {
-                self.answer_alarm(i, 2, None);
+            for row in shown {
+                self.answer_row(ctx, row, 2);
             }
         }
-        if let Some((i, what)) = action {
-            self.answer_alarm(i, what, None);
+        if let Some((row, what)) = action {
+            self.answer_row(ctx, row, what);
+        }
+    }
+    /// Title, colour, what is said below, and whether it comes too late.
+    fn alarm_row(
+        &self,
+        ui: &egui::Ui,
+        row: Row,
+        now: NaiveDateTime,
+    ) -> (String, Color32, String, bool) {
+        match row {
+            Row::Memo(i) => {
+                let n = &self.data.notes[i];
+                let kind = self.alarms.kind.get(&i).copied();
+                let kind = kind.unwrap_or(Kind::Main(now));
+                let when = match kind {
+                    Kind::Extra(t) => t,
+                    Kind::Early(_) => now,
+                    Kind::Main(t) => t,
+                };
+                let late = now - when > chrono::Duration::minutes(1);
+                (n.title.clone(), n.color, self.alarm_text(i, kind), late)
+            }
+            Row::Day(id) => {
+                let day = self.alarms.days.iter().find(|d| d.id == id);
+                let (name, text) = day.map_or(Default::default(), |d| {
+                    let text = crate::anniversary::day_text(d.day, now.date());
+                    (d.name.clone(), text)
+                });
+                (name, ui::blue(ui), text, false)
+            }
+        }
+    }
+    fn answer_row(&mut self, ctx: &egui::Context, row: Row, what: u8) {
+        match row {
+            Row::Memo(i) => self.answer_alarm(i, what, None),
+            Row::Day(id) => {
+                if let Some(day) = self.alarms.days.iter().find(|d| d.id == id) {
+                    self.answer_day(ctx, id, what, day.day);
+                }
+            }
         }
     }
 }
@@ -612,6 +757,92 @@ mod tests {
         let main = at_time(chrono::Duration::minutes(10));
         assert_ne!(early, main);
         assert_eq!(main, vec![(0, Kind::Main(at("2026-05-04", 10, 0)))]);
+    }
+    /// One of 내 기념일 rings like a memo's alarm: once, also after a
+    /// restart, and again only when it is asked to.
+    #[test]
+    fn a_day_reminds_once_also_after_a_restart() {
+        let now = Local::now().naive_local();
+        let today = now.date();
+        let mut a = App::sample(today);
+        a.desktop.toast_center = false;
+        a.desktop.popup = true;
+        a.desktop.sound = false;
+        for n in a.data.notes.iter_mut() {
+            n.reminder = None;
+        }
+        a.extra.my_days.push(crate::anniversary::MyDay {
+            id: 100,
+            name: "어머니 생신".into(),
+            date: today + chrono::Duration::days(3),
+            lead: vec![7],
+            ..Default::default()
+        });
+        let mut cam = crate::picture::Camera::new(egui::vec2(100., 100.));
+        let mut frames = |a: &mut App, n: usize| {
+            // The clock of the frames: a check a second.
+            for _ in 0..n {
+                a.alarms.checked = -9.;
+                cam.frame(vec![], |ctx| a.alarms_frame(ctx, vec![]));
+            }
+        };
+        frames(&mut a, 3);
+        assert!(a.alarms.waiting() && a.alarms.days.len() == 1);
+        assert!(a.extra.my_days[5].told.is_some_and(|t| t <= now));
+        // Restarted without an answer: it was shown.
+        let saved = serde_json::to_string(&a.extra.my_days).unwrap();
+        let mut b = App::sample(today);
+        b.desktop.toast_center = false;
+        for n in b.data.notes.iter_mut() {
+            n.reminder = None;
+        }
+        b.extra.my_days =
+            crate::anniversary::loaded(&serde_json::from_str::<Vec<_>>(&saved).unwrap());
+        frames(&mut b, 2);
+        assert!(!b.alarms.waiting());
+        // In five minutes: the program wakes for it.
+        let ctx = egui::Context::default();
+        a.answer_row(&ctx, Row::Day(100), 1);
+        assert!(!a.alarms.waiting());
+        let wait = a.next_alarm_in(Local::now().naive_local()).unwrap();
+        assert!((wait - 300.).abs() < 5., "{wait}");
+        // Opened, the calendar shows the day.
+        a.alarms.days.push(DayAlarm {
+            id: 100,
+            name: String::new(),
+            day: today + chrono::Duration::days(3),
+            toasted: false,
+        });
+        a.answer_row(&ctx, Row::Day(100), 0);
+        assert_eq!((a.page, a.day), (5, today + chrono::Duration::days(3)));
+        // The buttons of its notification: later, although the alarm was not
+        // showing any more (the program was started for the answer).
+        a.extra.my_days[5].again = None;
+        let which = Some((DAY, today.and_hms_opt(0, 0, 0)));
+        let answer = crate::toast::Answer::Snooze(DAYS + 100, which);
+        a.alarms_frame(&ctx, vec![answer]);
+        assert_eq!(a.extra.my_days[5].again.map(|x| x.1), Some(today));
+        a.desktop.mute = true;
+        assert_eq!(a.next_alarm_in(now), None);
+    }
+    #[test]
+    #[ignore]
+    fn popup_picture() {
+        let today = Local::now().date_naive();
+        let mut a = App::sample(today);
+        a.data.notes[0].reminder = Some(Local::now().naive_local());
+        a.alarms.due.push(0);
+        a.alarms.days.push(DayAlarm {
+            id: 100,
+            name: "어머니 생신".into(),
+            day: today + chrono::Duration::days(1),
+            toasted: false,
+        });
+        let mut cam = crate::picture::Camera::new(egui::vec2(100., 100.));
+        for _ in 0..3 {
+            cam.frame(vec![], |ctx| a.alarm_popup(ctx));
+        }
+        cam.save("OhMemoJang · 알람", "alarm_popup");
     }
     #[test]
     fn the_program_sleeps_until_the_next_alarm_that_is_still_ahead() {

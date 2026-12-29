@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod alarm;
+mod anniversary;
 mod app_icon;
 mod calendar_dock;
 mod catalog;
@@ -10,6 +11,7 @@ mod clipboard_html;
 mod clipboard_sticker;
 mod composer;
 mod content_collections;
+mod date_line;
 mod desktop;
 mod dragging;
 mod extras;
@@ -52,6 +54,7 @@ mod trash_groups;
 mod tray;
 mod tutorial;
 mod ui;
+mod vacation;
 mod views;
 mod wake;
 mod wiki_tabs;
@@ -80,13 +83,8 @@ pub use ui::main_viewport;
 #[derive(Clone)]
 struct NoteDrag;
 /// A calendar band's end being dragged: the window, the memo, the day that
-/// stays put, and the memo's days before the drag.
-type BandResize = (
-    egui::ViewportId,
-    usize,
-    NaiveDate,
-    Option<(NaiveDate, NaiveDate)>,
-);
+/// stays put, and the memo's schedule before the drag.
+type BandResize = (egui::ViewportId, usize, NaiveDate, Box<message::Schedule>);
 struct App {
     desktop: desktop::Desktop,
     catalog: catalog::Catalog,
@@ -312,7 +310,7 @@ impl App {
         Ok(a)
     }
     fn sample(today: NaiveDate) -> Self {
-        Self {
+        let app = Self {
             desktop: desktop::Desktop::default(),
             catalog: catalog::Catalog::default(),
             content_selection: Default::default(),
@@ -400,7 +398,9 @@ impl App {
             search_from: None,
             today,
             hotkey_status: String::new(),
-        }
+        };
+        app.own_days_changed();
+        app
     }
     fn theme(&self, ctx: &egui::Context) {
         self.look().apply(ctx);
