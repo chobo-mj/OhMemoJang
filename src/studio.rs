@@ -1758,7 +1758,8 @@ impl App {
                                 // end's buttons is always kept, so neither they
                                 // nor the title move when they appear on hover.
                                 let mut done = self.data.notes[i].done_on(w.occurrence);
-                                if crate::ui::round_check(ui, &mut done, None).changed() {
+                                let ring = Some(INK.gamma_multiply(0.45));
+                                if crate::ui::round_check(ui, &mut done, ring).changed() {
                                     self.done_at(i, w.occurrence, done);
                                     self.extra.scope_owner = ctx.viewport_id();
                                 }
@@ -2588,11 +2589,20 @@ fn paint_sticker_edge(ctx: &egui::Context, paper: Color32, radius: u8) {
     }
 }
 
+/// Letters, hints and the caret on a memo of any color, in every theme.
+pub(crate) fn paper_ink(ui: &mut egui::Ui, paper: Color32) {
+    let v = ui.visuals_mut();
+    v.override_text_color = Some(INK);
+    v.text_cursor.stroke.color = INK;
+    // Hints are halfway between the letters and this.
+    v.widgets.noninteractive.weak_bg_fill = paper.to_opaque();
+}
+
 /// The look of what lies on a memo's paper, which is light in every theme.
 pub(crate) fn paper_style(ui: &mut egui::Ui, paper: Color32) {
+    paper_ink(ui, paper);
     let v = ui.visuals_mut();
     v.dark_mode = false;
-    v.override_text_color = Some(INK);
     v.window_fill = Color32::from_rgb(255, 254, 250);
     v.panel_fill = paper;
     v.extreme_bg_color = paper;

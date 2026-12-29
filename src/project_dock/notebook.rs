@@ -605,7 +605,7 @@ impl App {
         let mut titled = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
-            if look::round_check(ui, &mut done, None)
+            if look::round_check(ui, &mut done, Some(crate::INK.gamma_multiply(0.45)))
                 .on_hover_text("완료")
                 .changed()
             {

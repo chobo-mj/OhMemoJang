@@ -350,7 +350,7 @@ impl App {
             .corner_radius(18.)
             .inner_margin(20.)
             .show(ui, |ui| {
-                ui.visuals_mut().override_text_color = Some(INK);
+                crate::studio::paper_ink(ui, fill);
                 let n = &mut self.data.notes[i];
                 ui.horizontal_top(|ui| {
                     if n.starred {
@@ -371,7 +371,7 @@ impl App {
                     ui.add_space((ui.available_width() - 24.).max(0.));
                     done_changed = ui
                         .add_enabled(completion_enabled, |ui: &mut egui::Ui| {
-                            ui::round_check(ui, &mut done, None)
+                            ui::round_check(ui, &mut done, Some(INK.gamma_multiply(0.45)))
                         })
                         .on_hover_text("완료")
                         .changed();
