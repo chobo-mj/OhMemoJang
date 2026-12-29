@@ -990,6 +990,36 @@ pub(super) mod tests {
         assert_eq!(texts(&d)[0][0], "다");
     }
 
+    /// In a frame that took long, letters come together with the click after
+    /// them: the clicked cell was opened for them and lost what was in it.
+    #[test]
+    fn what_was_typed_before_a_click_does_not_empty_the_clicked_cell() {
+        for writing in [false, true] {
+            let mut t = Table::new(2, 2);
+            t.cells[0][1].text = "있던 글".into();
+            let mut d = Desk::new("앞\n\n\n", t, "", Vec2::new(420., 420.));
+            d.click(d.cell(0, 0));
+            if writing {
+                d.text("가");
+            }
+            // Two clicks at once would be a double click.
+            (0..8).for_each(|_| d.frame(vec![]));
+            let pos = d.cell(0, 1);
+            let press = egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            };
+            let typed = egui::Event::Text("7".into());
+            d.frame(vec![typed, egui::Event::PointerMoved(pos), press]);
+            d.button(pos, false);
+            d.frame(vec![]);
+            assert_eq!(d.head(), Some(((0, 1), false)));
+            assert_eq!(texts(&d)[0][1], "있던 글", "{writing}");
+        }
+    }
+
     /// Windows goes on composing when the mouse leaves a field in the middle
     /// of a syllable. That emptied the clicked cell, or wrote it there.
     #[test]

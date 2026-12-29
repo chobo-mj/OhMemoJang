@@ -5818,6 +5818,15 @@ fn table_widget(
                             if let Some(s) = sel.as_mut() {
                                 s.drag = true;
                             }
+                            // What was typed before the click in a frame that
+                            // took long is not for this cell.
+                            ui.input_mut(|i| {
+                                let press = |e: &egui::Event| {
+                                    matches!(e, egui::Event::PointerButton { pressed: true, .. })
+                                };
+                                let at = i.events.iter().rposition(press).unwrap_or(0);
+                                i.events.drain(..at);
+                            });
                             give_keys(&ctx, gid);
                         }
                     }
