@@ -92,6 +92,12 @@ struct Rec {
     rules: Vec<serde_json::Value>,
     #[serde(skip_serializing_if = "is_zero")]
     next_rule_id: u64,
+    /// `[memo, folder, project]`: sides of memos the rules leave alone, and
+    /// the rules it was decided under.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    settled: Vec<(usize, bool, bool)>,
+    #[serde(skip_serializing_if = "is_zero")]
+    settled_rules: u64,
     /// Which 최근 작업 groups show, and their periods (M5-4).
     #[serde(skip_serializing_if = "Option::is_none")]
     recent: Option<super::activity::Recent>,
@@ -126,6 +132,12 @@ pub(crate) struct M5Store {
     pub(super) rules: Vec<RuleDef>,
     raw_rules: Vec<serde_json::Value>,
     next_rule: u64,
+    /// Memos whose folder or project the rules decided, or the user did: a
+    /// move taken back, a memo taken out, a suggestion declined. The rules
+    /// leave that side of them alone until a rule changes.
+    pub(super) settled: BTreeMap<usize, [bool; 2]>,
+    /// `rules_revision` of the rules `settled` belongs to.
+    pub(super) settled_rules: u64,
     /// The 최근 작업 groups' settings (M5-4).
     pub(super) recent: super::activity::Recent,
     /// The project cards' settings (M5-5).
@@ -192,6 +204,9 @@ impl M5Store {
         }
         let highest = store.rules.iter().map(|r| r.id + 1).max().unwrap_or(1);
         store.next_rule = rec.next_rule_id.max(highest).max(1);
+        let settled = rec.settled.into_iter();
+        store.settled = settled.map(|(id, f, p)| (id, [f, p])).collect();
+        store.settled_rules = rec.settled_rules;
         store.recent = rec.recent.unwrap_or_default();
         store.cards = rec.cards.unwrap_or_default().sanitized();
         store.summary = rec.summary;
@@ -249,6 +264,14 @@ impl M5Store {
             } else {
                 0
             },
+            settled: (self.settled.iter())
+                .map(|(&id, &[f, p])| (id, f, p))
+                .collect(),
+            settled_rules: if self.settled.is_empty() {
+                0
+            } else {
+                self.settled_rules
+            },
             recent: (self.recent != Default::default()).then_some(self.recent),
             cards: (self.cards != Default::default()).then_some(self.cards),
             summary: self.summary,
@@ -271,6 +294,7 @@ impl M5Store {
             && self.rules.is_empty()
             && self.raw_rules.is_empty()
             && self.next_rule <= 1
+            && self.settled.is_empty()
             && self.recent == super::activity::Recent::default()
             && self.cards == super::cards::CardSettings::default()
             && !self.summary

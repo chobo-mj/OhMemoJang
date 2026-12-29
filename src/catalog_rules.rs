@@ -469,7 +469,7 @@ impl App {
     fn revamp_match_rules(&self, candidates: &[usize], automatic: bool) -> Vec<Suggestion> {
         let today = Local::now().date_naive();
         let open: Vec<usize> = self.studio.open_windows();
-        let settled = &self.catalog.revamp.rules.settled;
+        let settled = &self.catalog.m5.settled;
         let mut rows: Vec<Suggestion> = Vec::new();
         let mut at: HashMap<usize, usize> = HashMap::new();
         for rule in self
@@ -668,12 +668,6 @@ pub(super) struct RuleDialogs {
     pending: std::collections::BTreeSet<usize>,
     queued_rules: Option<(u64, u64)>,
     suggested: Vec<usize>,
-    /// Memos whose folder or project the rules decided, or the user did: a
-    /// move taken back, a memo taken out, a suggestion declined. The rules
-    /// leave that side of them alone until a rule changes.
-    settled: HashMap<usize, [bool; 2]>,
-    /// The rules `settled` belongs to.
-    settled_rules: u64,
     /// The bar above the list is there.
     told: bool,
     log: std::collections::VecDeque<String>,
@@ -879,7 +873,7 @@ impl App {
             return;
         }
         self.revamp_settled_rules();
-        let settled = &mut self.catalog.revamp.rules.settled;
+        let settled = &mut self.catalog.m5.settled;
         for (id, [folder, project]) in memos {
             let sides = settled.entry(id).or_default();
             *sides = [sides[0] || folder, sides[1] || project];
@@ -889,9 +883,9 @@ impl App {
     /// Forgets what was settled under other rules.
     fn revamp_settled_rules(&mut self) {
         let now = self.catalog.m5.rules_revision();
-        let rules = &mut self.catalog.revamp.rules;
-        if std::mem::replace(&mut rules.settled_rules, now) != now {
-            rules.settled.clear();
+        let m5 = &mut self.catalog.m5;
+        if std::mem::replace(&mut m5.settled_rules, now) != now {
+            m5.settled.clear();
         }
     }
 
@@ -2698,6 +2692,11 @@ mod tests {
             }
             assert!(!a.catalog.assignments.contains_key(&5));
             assert_eq!(edit(&mut a, "회의 둘"), None, "undo: {by_undo}");
+            // Also after a new start.
+            let kept = a.snapshot(&std::env::temp_dir());
+            a.restore(&serde_json::from_str(&serde_json::to_string(&kept).unwrap()).unwrap());
+            a.catalog.tab = FOLDER_TAB;
+            assert_eq!(edit(&mut a, "회의 두울"), None, "undo: {by_undo}");
             a.catalog.m5.rules[0].name = "다른 이름".into();
             assert_eq!(edit(&mut a, "회의 셋"), Some(3), "undo: {by_undo}");
         }
