@@ -2280,6 +2280,7 @@ fn content_impl(
     output.state.store(ui.ctx(), text_id);
     let shown = output.text_clip_rect.intersect(ui.clip_rect());
     let shown = shown.translate(-output.galley_pos.to_vec2()).y_range();
+    let line = ui.fonts(|f| f.row_height(&font));
     for (idx, ch) in flow::checks(&output.galley, shown) {
         let caret = output
             .galley
@@ -2289,7 +2290,9 @@ fn content_impl(
                 prefer_next_row: true,
             })
             .translate(output.galley_pos.to_vec2());
-        let rect = egui::Rect::from_min_size(caret.min, Vec2::splat((font.size * 1.1).max(13.)));
+        // It stands on the bottom of its row, which a picture can make high.
+        let at = egui::pos2(caret.min.x, caret.max.y - line.min(caret.height()));
+        let rect = egui::Rect::from_min_size(at, Vec2::splat((font.size * 1.1).max(13.)));
         if output.text_clip_rect.contains_rect(rect)
             && ui
                 .interact(
