@@ -192,7 +192,7 @@ impl Cell {
 pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 8. ..=64.;
 /// The cell's fill and the color its text is drawn in: its own text color,
 /// else black or white for contrast against its fill, else the theme's.
-fn cell_colors(cell: &Cell, theme_text: Color32) -> (Option<Color32>, Color32) {
+pub(crate) fn cell_colors(cell: &Cell, theme_text: Color32) -> (Option<Color32>, Color32) {
     let luma = |c: Color32| {
         (299 * u32::from(c.r()) + 587 * u32::from(c.g()) + 114 * u32::from(c.b())) / 1000
     };

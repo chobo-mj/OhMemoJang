@@ -6,6 +6,7 @@
 //! Row/column edits go through the logical cells so a merge grows, shrinks or
 //! moves instead of being cleared.
 use crate::composer::{Cell, CellAlign, Format, Table, FONT_SIZES};
+use eframe::egui::Color32;
 use std::collections::HashMap;
 
 pub const MAX_ROWS: usize = 100;
@@ -256,8 +257,11 @@ fn cell_css(cell: &Cell) -> String {
     if let Some(f) = cell.fill {
         st.push_str(&format!("background:{};mso-pattern:black none;", hex(f)));
     }
-    if let Some(c) = cell.text_color {
-        st.push_str(&format!("color:{};", hex(c)));
+    // The letters as they are seen: white on a dark fill, and not white on
+    // the white paper of the other program.
+    let (_, ink) = crate::composer::cell_colors(cell, Color32::BLACK);
+    if cell.text_color.is_some() || ink != Color32::BLACK {
+        st.push_str(&format!("color:{};", hex([ink.r(), ink.g(), ink.b()])));
     }
     match cell.align {
         CellAlign::Left => st.push_str("text-align:left;"),
@@ -1949,6 +1953,24 @@ mod tests {
     }
 
     #[test]
+    fn letters_can_be_read_in_other_programs_as_they_can_here() {
+        let css = |fill, text_color| {
+            cell_css(&Cell {
+                fill,
+                text_color,
+                ..Cell::plain()
+            })
+        };
+        let blue = Some([35, 100, 210]);
+        assert!(css(blue, None).contains(";color:#FFFFFF;"));
+        assert!(css(blue, Some([255, 0, 0])).contains(";color:#FF0000;"));
+        assert!(css(Some([255, 236, 100]), None).ends_with("none;"));
+        // White without a fill is drawn in the memo's ink.
+        assert!(css(None, Some([255, 255, 255])).contains(";color:#000000;"));
+        assert_eq!(css(None, None), "border:.5pt solid black;");
+    }
+
+    #[test]
     fn merge_keeps_the_owner_cells_look_and_paste_copies_it() {
         let mut t = Table::new(2, 2);
         t.cells[0][0].fill = Some([1, 2, 3]);
@@ -2108,7 +2130,13 @@ mod tests {
                 (b.row_span, b.col_span, b.covered)
             );
             assert_eq!((a.fill, &a.format, a.align), (b.fill, &b.format, b.align));
-            assert_eq!(a.text_color.filter(|c| *c != [0, 0, 0]), b.text_color);
+            // The letters look the same, also where they follow the fill.
+            // Black is what every cell of Excel says: on a fill the memo's
+            // own choice between black and white counts then.
+            let ink = |c: &Cell| crate::composer::cell_colors(c, Color32::BLACK).1;
+            if a.fill.is_none() || a.text_color != Some([0, 0, 0]) {
+                assert_eq!(ink(a), ink(b));
+            }
             assert_eq!(
                 a.size.map(|s| (s * 10.).round()),
                 b.size.map(|s| (s * 10.).round())
