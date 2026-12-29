@@ -44,7 +44,8 @@ OhMemoJang(이전 이름 MEMONOKING)은 Windows용 개인 메모·일정 작업 
 
 | 모듈 | 책임 |
 |---|---|
-| `main.rs` | `App` 상태, 시작(글꼴·설정 불러오기·단축키), 프레임 순서, 메뉴창(사이드바)·페이지 전환, 전역 대화상자 |
+| `main.rs` | `App` 상태, 시작(글꼴·설정 불러오기·단축키), 프레임 순서, 메인 창과 페이지 전환, 전역 대화상자 |
+| `sidebar.rs` | 왼쪽 메뉴. 폭과 상관없이 배치 하나를 쓴다: 아이콘은 제자리에 있고 이름은 폭을 따라 드러난다. 가장자리를 놓으면 아이콘 폭과 이름 폭 가운데 가까운 쪽으로 미끄러진다 |
 | `model.rs` | `Note`, `Notes`(수정용으로 꺼내 준 메모 번호를 기억하는 목록), `Workspace`. 일정·기간·반복 발생(`occurs`), 날짜별 완료, 연결(parents) DAG |
 | `repeat.rs` | 반복 규칙(매주·격주·매월 n째 주 …)과 설명 문자열 |
 | `storage.rs`, `storage/` | 데이터 저장·불러오기(SQLite `data.db`, 메모별 행), 그림 파일·지연 읽기·썸네일, 입력 기반 자동 저장, 열린 메모 창 복원, 백업, 비밀번호 해시, 시작(`load_or_start`). `writer.rs`는 쓰는 스레드, `place.rs`는 폴더 잠금과 저널 방식, `start.rs`는 열 수 없을 때의 화면·폴더 옮기기·구조본 |
@@ -57,19 +58,27 @@ OhMemoJang(이전 이름 MEMONOKING)은 Windows용 개인 메모·일정 작업 
 | `session.rs` | Windows 잠금(Win+L) 알림 받기 → 비밀번호 메모 잠그기 |
 | `chrome.rs`, `float.rs` | 테두리 없는 창의 옮기는 자리·단추 / 창 밖으로 나오는 메뉴 |
 | `clipboard_history/` | 클립보드 기록: 듣는 스레드(`win.rs`), 저장 스레드(`worker.rs`, `store.rs`), 화면(`view.rs`), 클립보이(`clipboy.rs`) |
-| `alarm.rs` | 알람 확인과 오른쪽 아래 알림 창 |
+| `clipboard_sticker.rs` | 기록 하나를 새 스티커로 만들기. 저장 스레드가 원본 형식을 읽어 주면(`Cmd::Take`) 표는 표로, 그림은 그림으로 넣는다 |
+| `alarm.rs` | 메모 알람과 내 기념일 알림의 확인, 오른쪽 아래 알림 창 |
 | `system.rs` | Windows 자동 실행(Run 키, `--tray`로 트레이에서 시작), 알림 소리 |
 | `prefs.rs` | 재시작 후에도 남는 설정(첫 화면, 숨긴 메뉴, 캘린더 옵션)의 저장·불러오기 |
 | `ui.rs` | 색·톤(`Tone`), 공용 위젯(pill, segmented, toggle_row, 검색창, 시간 입력·달력), 대화상자 창, 배너 |
 | `icons.rs` | 벡터 아이콘 그리기와 아이콘 버튼 |
 | `studio.rs`, `studio/` | 스티커 창: 모드(스티커/편집/제목/색상상자), 머리·바닥 도구, 정렬(arrange), 매일 메모. `menu.rs` 메모 메뉴, `find.rs` 메모 안 찾기·바꾸기, `edge*` 화면 끝에 숨기기 |
-| `composer.rs` | 메모 본문 편집기: 탭, 서식, 표, 그림, 도구막대 |
+| `studio/edge.rs`, `studio/edge/auto.rs` | 화면 끝의 탭 / 탭에서 나온 메모와 접은 메모가 저절로 숨기 ([edge-auto-hide.md](edge-auto-hide.md)) |
+| `composer.rs`, `composer/` | 메모 본문 편집기: 탭, 서식, 표, 그림, 도구막대. `links.rs` 글 안의 주소 열기, `table_bar.rs` 표 위에 뜨는 도구, `cell_look.rs` 칸의 색과 글자 모양 |
 | `schedule.rs` | 일정 대화상자(시작·끝·반복) |
 | `views.rs` | 내 작업실·오늘/다음 할 일 목록, 할 일 행, 캘린더(월/1주/2주, 연속 일정 색띠), 메모 편집 보조 |
+| `date_line.rs` | 캘린더 칸의 맨 윗줄: 주차, 날짜, 휴일과 기념일 이름, 휴가 상자, [휴]·+ 단추 |
+| `holidays.rs` | 공휴일을 규칙으로 계산(음력은 해와 달의 위치에서), 대체공휴일·선거일, 쉬는 날이면 앞 평일(`working_day`), 패데 금요일 |
+| `anniversary.rs` | 내 기념일: 준비된 날(월급·연차수당·OPI·TAI·패데)의 규칙과 사용자가 넣은 날, 미리 알림 |
+| `vacation.rs` | 휴가: 만들고 빼기, 끝을 끌어 늘리기, 옮기기, 이름 고치기 |
 | `calendar_dock.rs` | 캘린더 분리창, 캘린더 상자, 스탠딩 캘린더, 캘린더 테마 |
 | `project_dock/` | 프로젝트 수첩. `mod.rs` 저장하는 값(`Preferences`)과 고르기·열기, `window.rs` 창·자리·바탕화면 고정, `notebook.rs` 목록과 그 안의 편집기 |
-| `catalog.rs` | 전체 메모 목록·폴더, 휴지통, 찾아 바꾸기 |
-| `refinements.rs` | 기간 일정 완료 범위, 위키(탭·트리·미분류·두 영역), 프로젝트 필터 도우미 |
+| `catalog.rs`, `catalog_*.rs` | 전체 메모: 프로젝트·폴더·목록·카드, 휴지통, 찾아 바꾸기. `catalog_rules.rs`와 `catalog_names.rs`는 자동분류(규칙 / 프로젝트·폴더 이름), `catalog_colors.rs`는 프로젝트 색(바꾸는 길은 `color_project` 하나) |
+| `refinements.rs` | 기간 일정 완료 범위, 위키(트리·미분류·두 영역), 프로젝트 필터 도우미 |
+| `wiki_tabs.rs` | 위키 탭 줄: 순서, 숨기기. 탭 번호는 바뀌지 않고 순서와 숨김만 따로 둔다 |
+| `journal_export.rs` | 업무일지를 마크다운 문서로 내보내기 |
 | `extras.rs` | 부가 상태(`Extra`), 댓글, 일지, 날짜 선택기, 프로젝트 관리, 모아보기 |
 | `desktop.rs` | 앱 안 미리보기 편집(`inline_note`), 잠금·알람 대화상자, 휴지통 이동 |
 | `dragging.rs` | 창을 넘나드는 메모 끌어놓기(날짜·연결·위키 분류) |
@@ -180,7 +189,8 @@ App
 
 ## 8. 테스트와 검증
 
-- **단위 테스트(`cargo test`, 710여 개):** 일정·반복·완료, 끌어놓기, 찾아 바꾸기, 저장·복원·잠금, 알람, 클립보드 저장소, 목록, 창 순서, 화면 배치를 다룬다. `cargo test --no-default-features`는 예전 목록 화면을 검사한다.
+- **화면 그림(`picture.rs`):** 창을 띄우지 않고 프로그램의 화면을 실제 글꼴과 그리기로 `target/pictures`에 PNG로 남긴다. `cargo test main_screens -- --ignored`. 화면을 고친 테스트마다 이런 그림 테스트(`#[ignore]`)를 둔다.
+- **단위 테스트(`cargo test`, 800여 개):** 일정·반복·완료, 끌어놓기, 찾아 바꾸기, 저장·복원·잠금, 알람, 클립보드 저장소, 목록, 창 순서, 화면 배치를 다룬다. `cargo test --no-default-features`는 예전 목록 화면을 검사한다.
 - **정적 검사:** `cargo clippy --all-targets -- -D warnings`와 `cargo fmt --all --check`. 릴리즈 작업도 같은 검사를 한다.
 - **수동 검증:** 실제 Windows PC에서 확인하고 결과를 `docs/WORKLOG-*.md`에 남긴다. `OHMEMOJANG_SANDBOX=1`과 별도 `APPDATA`·`LOCALAPPDATA`로 시작하면 사용자의 데이터·레지스트리·시작 메뉴·전역 단축키를 건드리지 않는 시험용 복사본이 뜬다.
 - **테스트 시계:** `OMNIMEMOJANG_TEST_NOW="YYYY-MM-DD HH:MM:SS"`로 매일 메모의 시계를 지정할 수 있다.
