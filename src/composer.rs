@@ -1965,10 +1965,14 @@ fn content_impl(
         let paste = paste
             .filter(|t| t.len() < 1024 * 1024)
             .filter(|_| !paste_tables_as_text());
-        let html = paste.as_ref().and_then(|_| clipboard_html_source());
         // A sheet larger than a memo's table is pasted as its text, whole.
+        // Its markup is not even asked for: Excel makes that only then, and
+        // for thousands of rows it takes seconds.
         let sheet = paste.clone().unwrap_or_default();
         let part = |t: &Table| crate::table_edit::cut_off(t, &sheet);
+        let html = (paste.as_ref())
+            .filter(|text| !crate::table_edit::large_sheet(text))
+            .and_then(|_| clipboard_html_source());
         // Text around a table (a web page, a document) keeps its order:
         // text, then the table, then text.
         let pieces = html
@@ -8078,6 +8082,14 @@ mod inline_table_tests {
         let row = |r: usize| format!("<tr><td>{r}</td><td>값 {r}</td></tr>");
         let html = (0..150).map(row).collect::<String>();
         CLIPBOARD_HTML.with(|h| *h.borrow_mut() = Some(format!("<table>{html}</table>")));
+        let paste = vec![egui::Event::Paste(sheet(150))];
+        ui_frame(&ctx, &mut doc, &mut body, paste, 0.4);
+        CLIPBOARD_HTML.with(|h| *h.borrow_mut() = None);
+        assert_eq!((tables_in(&doc), &doc.tabs[0].body), (0, &sheet(150)));
+        // The markup of such a sheet is not even read.
+        let (ctx, mut doc, mut body) = focused_memo("");
+        let other = "<table><tr><td>a</td><td>b</td></tr></table>";
+        CLIPBOARD_HTML.with(|h| *h.borrow_mut() = Some(other.into()));
         let paste = vec![egui::Event::Paste(sheet(150))];
         ui_frame(&ctx, &mut doc, &mut body, paste, 0.4);
         CLIPBOARD_HTML.with(|h| *h.borrow_mut() = None);

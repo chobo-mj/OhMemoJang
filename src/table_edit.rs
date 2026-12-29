@@ -764,19 +764,8 @@ pub fn table_from_html(html: &str) -> Option<Table> {
     let tr_sel = Selector::parse("tr").ok()?;
     let col_sel = Selector::parse("col").ok()?;
     let cell_sel = Selector::parse("td, th").ok()?;
-    let nearest_table = |e: ElementRef| {
-        e.ancestors()
-            .filter_map(ElementRef::wrap)
-            .find(|a| a.value().name() == "table")
-            .map(|a| a.id())
-    };
     // The table with the most cells of its own (first one on a tie).
-    let mut own: HashMap<_, usize> = HashMap::new();
-    for cell in doc.select(&cell_sel) {
-        if let Some(t) = nearest_table(cell) {
-            *own.entry(t).or_default() += 1;
-        }
-    }
+    let own = own_cells(doc.select(&cell_sel));
     let mut table_el = None;
     let mut best = 0;
     for t in doc.select(&table_sel) {
@@ -854,6 +843,34 @@ pub fn table_from_html(html: &str) -> Option<Table> {
     Some(whole_from(table_el, &t).unwrap_or(t))
 }
 
+fn nearest_table(e: scraper::ElementRef) -> Option<ego_tree::NodeId> {
+    e.ancestors()
+        .filter_map(scraper::ElementRef::wrap)
+        .find(|a| a.value().name() == "table")
+        .map(|a| a.id())
+}
+/// How many of these cells each table has, not counting those of tables in
+/// it.
+fn own_cells<'a>(
+    cells: impl Iterator<Item = scraper::ElementRef<'a>>,
+) -> HashMap<ego_tree::NodeId, usize> {
+    let mut own = HashMap::new();
+    for cell in cells {
+        if let Some(t) = nearest_table(cell) {
+            *own.entry(t).or_default() += 1;
+        }
+    }
+    own
+}
+/// Whether a table only puts what is in it in its place, as in many mails: a
+/// table in it has more cells.
+fn lays_out(table: scraper::ElementRef) -> bool {
+    let cells = scraper::Selector::parse("td, th").expect("a selector");
+    let own = own_cells(table.select(&cells));
+    let mine = own.get(&table.id()).copied().unwrap_or(0);
+    own.values().any(|n| *n > mine)
+}
+
 /// Places the cells of the rows on the grid. `first_offset` is where the
 /// first row starts (assumed, uncopied cells before it).
 fn layout_rows(trs: &[scraper::ElementRef], css: &Css, first_offset: usize) -> (Vec<Lc>, usize) {
@@ -925,9 +942,9 @@ impl std::fmt::Debug for Piece {
 }
 
 /// Clipboard HTML that holds text around its tables (a web page or a
-/// document with "text, table, text"), split in order. `None` when there is
-/// no text outside the tables, or no table of more than one cell: such a
-/// paste is a plain table or plain text.
+/// document with "text, table, text"), or several of them, split in order.
+/// `None` for one table with no text outside, or no table of more than one
+/// cell: such a paste is a plain table or plain text.
 pub fn pieces_from_html(html: &str) -> Option<Vec<Piece>> {
     use scraper::{node::Node, ElementRef, Html};
     let lower = html.to_ascii_lowercase();
@@ -1003,14 +1020,17 @@ pub fn pieces_from_html(html: &str) -> Option<Vec<Piece>> {
                             let Some(el) = ElementRef::wrap(node) else {
                                 return;
                             };
-                            let table = table_from_html(&format!("{}{}", self.style, el.html()))
+                            let table = (!lays_out(el))
+                                .then(|| table_from_html(&format!("{}{}", self.style, el.html())))
+                                .flatten()
                                 .filter(|t| t.cells.len() > 1 || t.cells[0].len() > 1);
                             match table {
                                 Some(t) => {
                                     self.flush();
                                     self.pieces.push(Piece::Table(t));
                                 }
-                                // A one-cell (layout) table is only a box of text.
+                                // A one-cell (layout) table is only a box of
+                                // what is in it.
                                 None => node.children().for_each(|c| self.visit(c)),
                             }
                         }
@@ -1034,6 +1054,8 @@ pub fn pieces_from_html(html: &str) -> Option<Vec<Piece>> {
                                     | "header"
                                     | "footer"
                                     | "tr"
+                                    | "td"
+                                    | "th"
                                     | "hr"
                             );
                             if block {
@@ -1059,8 +1081,7 @@ pub fn pieces_from_html(html: &str) -> Option<Vec<Piece>> {
     walk.visit(doc.tree.root());
     walk.flush();
     let has_table = walk.pieces.iter().any(|p| matches!(p, Piece::Table(_)));
-    let has_text = walk.pieces.iter().any(|p| matches!(p, Piece::Text(_)));
-    if !(has_table && has_text) {
+    if !has_table || walk.pieces.len() < 2 {
         return None;
     }
     // Tidy the text: no spaces at line ends, at most one blank line, and a
@@ -1141,10 +1162,16 @@ pub fn parse_tsv(text: &str) -> Vec<Vec<String>> {
 /// `text`: a memo's table has its limits.
 pub fn cut_off(table: &Table, text: &str) -> bool {
     let full = table.cells.len() >= MAX_ROWS || table.cells[0].len() >= MAX_COLS;
-    full && {
-        let rows = parse_tsv(text.trim_end_matches(['\r', '\n']));
-        rows.len() > MAX_ROWS || rows.iter().any(|r| r.len() > MAX_COLS)
-    }
+    full && beyond(&parse_tsv(text.trim_end_matches(['\r', '\n'])))
+}
+fn beyond(rows: &[Vec<String>]) -> bool {
+    rows.len() > MAX_ROWS || rows.iter().any(|r| r.len() > MAX_COLS)
+}
+/// Whether `text` is nothing but a sheet that is too large for a table.
+pub fn large_sheet(text: &str) -> bool {
+    let rows = parse_tsv(text.trim_end_matches(['\r', '\n']));
+    let wide = rows.first().map_or(0, Vec::len);
+    wide > 1 && rows.iter().all(|r| r.len() == wide) && beyond(&rows)
 }
 pub fn table_from_grid(grid: Vec<Vec<String>>) -> Table {
     let grid: Vec<Vec<String>> = grid.into_iter().take(MAX_ROWS).collect();
@@ -1518,6 +1545,53 @@ mod piece_tests {
         assert!(matches!(&p[1], Piece::Table(t) if t.cells.len() == 2 && t.cells[0].len() == 2));
         assert!(matches!(&p[2], Piece::Text(t) if t == "\n뒤\n글"), "{p:?}");
     }
+    /// What was pasted, tables as the text of their cells.
+    fn split(html: &str) -> Vec<String> {
+        let one = |piece: Piece| match piece {
+            Piece::Text(text) => text,
+            Piece::Table(t) => table_tsv(&t).replace("\r\n", "|"),
+        };
+        let pieces = pieces_from_html(html).unwrap();
+        pieces.into_iter().map(one).collect()
+    }
+
+    #[test]
+    fn several_tables_all_arrive() {
+        let mut tables = [Table::new(2, 2), Table::new(3, 1)];
+        tables[0].cells[0][0].text = "가".into();
+        tables[1].cells[2][0].text = "나".into();
+        tables[1].cells[2][0].fill = Some([1, 2, 3]);
+        // As 모아보기 › 표 copies those that were ticked.
+        let html = tables.each_ref().map(table_html).join("\n");
+        assert_eq!(split(&html), ["가\t|\t|", "||나|"]);
+        let pieces = pieces_from_html(&html).unwrap();
+        for (piece, table) in pieces.iter().zip(&tables) {
+            assert!(matches!(piece, Piece::Table(t) if t.cells == table.cells));
+        }
+    }
+
+    #[test]
+    fn a_table_that_only_lays_out_loses_nothing_that_is_in_it() {
+        let data = |a: &str| format!("<table><tr><td>{a}1</td><td>{a}2</td></tr></table>");
+        let mail = format!(
+            "<table><tr><td><p>안녕하세요</p>{}<p>끝</p>{}</td></tr></table>",
+            data("a"),
+            data("b")
+        );
+        assert_eq!(
+            split(&mail),
+            ["안녕하세요\n", "a1\ta2|", "\n끝\n", "b1\tb2|"]
+        );
+        let side = "<table><tr><td>메뉴</td><td>제목<table><tr><td>1</td><td>2</td><td>3</td></tr></table></td></tr></table>";
+        assert_eq!(split(side), ["메뉴\n제목\n", "1\t2\t3|"]);
+        // The table itself is what counts here.
+        let inside = format!(
+            "<table><tr><td>가</td><td>나</td><td>{}</td></tr></table>",
+            data("a")
+        );
+        assert!(pieces_from_html(&inside).is_none());
+    }
+
     #[test]
     fn a_plain_table_or_plain_text_is_not_split() {
         assert!(pieces_from_html("<table><tr><td>a</td><td>b</td></tr></table>").is_none());
@@ -2172,6 +2246,26 @@ mod tests {
         let html = "<table><col width=64 span=3><tr><td>a</td><td colspan=2>b</td></tr></table>";
         let t = table_from_html(html).unwrap();
         assert_eq!((cols(&t), t.cells[0][1].col_span), (3, 2));
+    }
+
+    #[test]
+    fn a_large_sheet_is_told_by_its_text() {
+        let sheet = |rows: usize, cols: usize| {
+            let row = vec!["1"; cols].join("\t") + "\r\n";
+            row.repeat(rows)
+        };
+        for (rows, cols, large) in [
+            (100, 20, false),
+            (101, 2, true),
+            (3, 21, true),
+            // One column may be the lines of a text.
+            (300, 1, false),
+        ] {
+            assert_eq!(large_sheet(&sheet(rows, cols)), large, "{rows} x {cols}");
+        }
+        // A page with a table somewhere in it.
+        let page = "글\r\n".repeat(200) + &sheet(3, 4) + "끝";
+        assert!(!large_sheet(&page) && !large_sheet(""));
     }
 
     #[test]
