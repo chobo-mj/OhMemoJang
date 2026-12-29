@@ -1567,8 +1567,9 @@ pub fn show(
     show_with(ui, legacy_body, doc, id, 0.)
 }
 /// Like [`show`] for panes inside the main window: no window-opacity tool,
-/// and `trailing_space` kept free at the right of the tool row for the
-/// caller's own buttons.
+/// and `trailing_space` kept free at the right of the lowest row for the
+/// caller's own buttons. That is the last row of the tools if it leaves them
+/// room, else the tabs, else an empty one.
 pub fn show_with(
     ui: &mut egui::Ui,
     legacy_body: &mut String,
@@ -1591,7 +1592,22 @@ pub fn show_with(
             .max_rect(bounds)
             .layout(egui::Layout::bottom_up(egui::Align::Min)),
     );
-    render_footer(&mut footer_ui, doc, id, trailing_space, true, true, false);
+    let room = width - trailing_space;
+    let beside_tools = doc.toolbar_visible && last_tools_width(width, TOOLS.len() - 1) <= room;
+    let beside_tabs = tabs_least_width(ui, doc) <= room;
+    let tools_first = beside_tools || !beside_tabs || !doc.toolbar_visible;
+    if trailing_space > 0. && !beside_tools && !beside_tabs {
+        footer_ui.add_space(28.);
+    }
+    render_footer(
+        &mut footer_ui,
+        doc,
+        id,
+        trailing_space,
+        tools_first,
+        true,
+        false,
+    );
     let content_bottom =
         (footer_ui.min_rect().top() - ui.spacing().item_spacing.y).max(bounds.top());
     let content_rect =
@@ -3054,12 +3070,14 @@ fn expire_status(ui: &egui::Ui, doc: &mut Document, id: Id) {
             .request_repaint_after(std::time::Duration::from_secs_f64(left));
     }
 }
+/// `tools_first`: they come before the tabs in the direction of `ui`, which
+/// is upwards in a pane.
 fn render_footer(
     ui: &mut egui::Ui,
     doc: &mut Document,
     id: Id,
     trailing_space: f32,
-    bottom_up: bool,
+    tools_first: bool,
     divider: bool,
     opacity: bool,
 ) -> egui::Response {
@@ -3099,21 +3117,18 @@ fn render_footer(
                 ui.add_space(1.);
             }
         };
-        if bottom_up {
+        if tools_first {
             if doc.toolbar_visible {
                 tools(ui, doc);
                 line(ui);
             }
             tab_row(ui, doc);
-            status(ui, doc);
         } else {
-            status(ui, doc);
             tab_row(ui, doc);
-            if doc.toolbar_visible {
-                line(ui);
-                tools(ui, doc);
-            }
+            line(ui);
+            tools(ui, doc);
         }
+        status(ui, doc);
     })
     .response
 }
@@ -3144,10 +3159,17 @@ const TOOLS: [Tool; 8] = [
 pub fn footer_tools_height(width: f32) -> f32 {
     toolbar_height(width, TOOLS.len())
 }
+fn tool_columns(width: f32, count: usize) -> usize {
+    (((width.max(28.) + 2.) / 30.).floor() as usize).clamp(1, count)
+}
 fn toolbar_height(width: f32, count: usize) -> f32 {
-    let columns = (((width.max(28.) + 2.) / 30.).floor() as usize).clamp(1, count);
-    let rows = count.div_ceil(columns);
+    let rows = count.div_ceil(tool_columns(width, count));
     rows as f32 * 28. + rows.saturating_sub(1) as f32 * 2.
+}
+/// How wide the last row of the tools is, with the space after it.
+fn last_tools_width(width: f32, count: usize) -> f32 {
+    let last = (count - 1) % tool_columns(width, count) + 1;
+    last as f32 * 30.
 }
 fn toolbar(ui: &mut egui::Ui, doc: &mut Document, id: Id, opacity: bool) -> egui::Response {
     // While cells are selected the tools are for them.
@@ -3627,19 +3649,27 @@ fn paint_tool(painter: &egui::Painter, rect: egui::Rect, tool: Tool, color: Colo
     }
 }
 
+fn tab_name(ui: &egui::Ui, text: &str, ink: Color32) -> std::sync::Arc<egui::Galley> {
+    let font = FontId::proportional(12.5);
+    ui.painter().layout_no_wrap(text.into(), font, ink)
+}
+/// The least room the row of tabs takes: one of them, and the icons beside it.
+fn tabs_least_width(ui: &egui::Ui, doc: &Document) -> f32 {
+    let mut count = 0;
+    let mut widest = 0_f32;
+    for tab in doc.tabs.iter().filter(|t| !t.hidden) {
+        let name = tab_name(ui, &short(&tab.title, 10), Color32::BLACK);
+        widest = widest.max(name.size().x + 16.);
+        count += 1;
+    }
+    widest + if count > 1 { 3. } else { 1. } * (22. + 3.)
+}
 /// A compact tab chip: the selected one is lifted, the rest are plain text.
 /// A document tab: plain text, the selected one carries an underline.
 fn tab_chip(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
     let ink = ui.visuals().text_color();
-    let galley = ui.painter().layout_no_wrap(
-        text.into(),
-        FontId::proportional(12.5),
-        if selected {
-            ink
-        } else {
-            ink.gamma_multiply(0.55)
-        },
-    );
+    let faint = ink.gamma_multiply(0.55);
+    let galley = tab_name(ui, text, if selected { ink } else { faint });
     let (rect, r) =
         ui.allocate_exact_size(Vec2::new(galley.size().x + 16., 24.), egui::Sense::click());
     if r.hovered() && !selected {

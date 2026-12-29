@@ -1409,6 +1409,50 @@ mod tests {
         }
     }
 
+    /// The wiki shows two memos side by side, each less than 250 points wide
+    /// in a small window: the buttons for the text and those for the memo lay
+    /// on one another.
+    #[test]
+    fn no_button_of_a_preview_lies_on_another() {
+        let cases = (200..=460).step_by(10).flat_map(|w| [(w, 1), (w, 2), (w, 4)]);
+        for (width, tabs) in cases {
+            let mut a = App::sample(Local::now().date_naive());
+            for _ in 1..tabs {
+                a.data.notes[0].document.add_tab();
+            }
+            let ctx = egui::Context::default();
+            for _ in 0..3 {
+                let size = Vec2::new(width as f32, 420.);
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ctx, |ui| a.inline_note(ui, 0));
+                });
+            }
+            let buttons: Vec<egui::Rect> = ctx.viewport(|v| {
+                let all = v.prev_pass.widgets.layers().flat_map(|(_, w)| w.iter());
+                all.filter(|w| w.sense.senses_click() && w.rect.width() < 100.)
+                    .map(|w| w.rect)
+                    .filter(|r| r.top() > 260. && r.is_positive())
+                    .collect()
+            });
+            // Seven for the text, four for the memo, a tab and a new one.
+            assert!(buttons.len() >= 13, "{} at {width}", buttons.len());
+            for (k, a) in buttons.iter().enumerate() {
+                assert!(a.right() <= width as f32, "{a:?} at {width}, {tabs}");
+                for b in &buttons[..k] {
+                    let both = a.intersect(*b);
+                    let apart = both.width() < 0.5 || both.height() < 0.5;
+                    assert!(apart, "{a:?} and {b:?} at {width}, {tabs}");
+                }
+            }
+        }
+    }
+
     fn purge_key(key: egui::Key) -> egui::Event {
         egui::Event::Key {
             key,
