@@ -1244,6 +1244,34 @@ mod standing_tests {
         assert!(beside.is_sorted() && !beside[0] && beside[9..].iter().all(|&b| b));
     }
 
+    /// The row with the month is as long as its letters are large: what the
+    /// calendar shows goes below it before it lies on "오늘".
+    #[test]
+    fn the_row_of_the_month_has_room_for_large_letters() {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        for (look, letters) in (0..3).flat_map(|l| [10., 13., 16.].map(|s| (l, s))) {
+            for width in (480..=640).step_by(16) {
+                let mut app = App::sample(day);
+                app.light_theme = look;
+                app.desktop.font_size = letters;
+                app.cal.state = DockState::Window;
+                let ctx = egui::Context::default();
+                ctx.set_fonts(crate::program_fonts());
+                let size = Vec2::new(width as f32, 600.);
+                let texts = crate::ui::tests::window_with_texts(&ctx, size, |ctx| {
+                    app.theme(ctx);
+                    app.calendar_dock(ctx);
+                });
+                let find = |s: &str| texts.iter().find(|t| t.0 == s).unwrap().1;
+                let (today, first) = (find("오늘"), find("작성일"));
+                let below = first.top() > today.bottom();
+                let room = first.left() - today.right();
+                assert!(below || room > 16., "{room} at {width}, {look}, {letters}");
+                assert!(below || letters < 16. || width > 500, "{width}, {look}");
+            }
+        }
+    }
+
     /// The options of the calendar, 내 기념일 among them, open over its own
     /// window: nobody has to leave it for the main one.
     #[test]
