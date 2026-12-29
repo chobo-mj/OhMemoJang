@@ -224,6 +224,9 @@ fn guide_pictures() {
     let rules = (a.data.notes.iter()).position(|n| n.title == "업무 규칙");
     let minutes = (a.data.notes.iter()).position(|n| n.title == "11월 회의록");
     a.extra.wiki_panes = [rules, minutes];
+    if let Some(i) = rules {
+        a.data.notes[i].color = PALETTE[4];
+    }
     shoot(&mut a, &mut cam, "wiki");
     a.page = 7;
     a.clipboard = clipboard_history::ClipboardHistory::showing(&[
