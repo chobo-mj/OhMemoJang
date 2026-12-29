@@ -282,6 +282,8 @@ pub struct CellRec {
     pub text_color: Option<[u8; 3]>,
     #[serde(default)]
     pub align: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f32>,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
@@ -840,31 +842,7 @@ fn tab_rec(t: &Tab) -> TabRec {
             .blocks
             .iter()
             .map(|b| match b {
-                Block::Table(t) => BlockRec::TableV2 {
-                    id: t.id,
-                    cells: t
-                        .cells
-                        .iter()
-                        .map(|row| {
-                            row.iter()
-                                .map(|c| CellRec {
-                                    text: c.text.clone(),
-                                    format: format_bits(&c.format),
-                                    col_span: c.col_span,
-                                    row_span: c.row_span,
-                                    covered: c.covered,
-                                    fill: c.fill,
-                                    text_color: c.text_color,
-                                    align: c.align.to_u8(),
-                                })
-                                .collect()
-                        })
-                        .collect(),
-                    col_widths: t.col_widths.clone(),
-                    row_height: t.row_height,
-                    positioned: t.positioned,
-                    row_manual: t.row_manual.clone(),
-                },
+                Block::Table(t) => table_rec(t),
                 Block::Picture(p) => BlockRec::Picture {
                     id: p.id,
                     name: p.name.clone(),
@@ -879,8 +857,109 @@ fn tab_rec(t: &Tab) -> TabRec {
     }
 }
 
+/// All that is kept of a table, also on the clipboard.
+pub(crate) fn table_rec(t: &Table) -> BlockRec {
+    BlockRec::TableV2 {
+        id: t.id,
+        cells: t
+            .cells
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|c| CellRec {
+                        text: c.text.clone(),
+                        format: format_bits(&c.format),
+                        col_span: c.col_span,
+                        row_span: c.row_span,
+                        covered: c.covered,
+                        fill: c.fill,
+                        text_color: c.text_color,
+                        align: c.align.to_u8(),
+                        size: c.size,
+                    })
+                    .collect()
+            })
+            .collect(),
+        col_widths: t.col_widths.clone(),
+        row_height: t.row_height,
+        positioned: t.positioned,
+        row_manual: t.row_manual.clone(),
+    }
+}
+
+/// The table of a record, whole whatever the record says.
+pub(crate) fn table_from(rec: &BlockRec) -> Table {
+    let table = match rec {
+        // Legacy shape: migrate into the current one, unpositioned
+        // (it always rendered below the text) and with one width
+        // applied to every column.
+        BlockRec::Table {
+            cells,
+            width,
+            row_height,
+        } => Table {
+            instance: crate::composer::new_block_instance(),
+            id: 0,
+            cells: cells
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|(text, f)| Cell {
+                            text: text.clone(),
+                            format: bits_format(*f),
+                            ..Cell::plain()
+                        })
+                        .collect()
+                })
+                .collect(),
+            col_widths: vec![*width; cells.first().map_or(1, Vec::len)],
+            row_height: *row_height,
+            row_manual: vec![0.; cells.len()],
+            positioned: false,
+        },
+        BlockRec::TableV2 {
+            id,
+            cells,
+            col_widths,
+            row_height,
+            positioned,
+            row_manual,
+        } => Table {
+            instance: crate::composer::new_block_instance(),
+            id: *id,
+            cells: cells
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|c| Cell {
+                            text: c.text.clone(),
+                            format: bits_format(c.format),
+                            col_span: c.col_span,
+                            row_span: c.row_span,
+                            covered: c.covered,
+                            fill: c.fill,
+                            text_color: c.text_color,
+                            align: crate::composer::CellAlign::from_u8(c.align),
+                            size: c.size,
+                        })
+                        .collect()
+                })
+                .collect(),
+            col_widths: col_widths.clone(),
+            row_height: *row_height,
+            row_manual: {
+                let mut m = row_manual.clone();
+                m.resize(cells.len(), 0.);
+                m
+            },
+            positioned: *positioned,
+        },
+        BlockRec::Picture { .. } => Table::new(1, 1),
+    };
+    table.made_whole()
+}
+
 fn tab_from(r: &TabRec) -> Tab {
-    let whole = |t: Table| Block::Table(t.made_whole());
     Tab {
         id: r.id,
         title: r.title.clone(),
@@ -906,69 +985,6 @@ fn tab_from(r: &TabRec) -> Tab {
             .blocks
             .iter()
             .map(|b| match b {
-                // Legacy shape: migrate into the current one, unpositioned
-                // (it always rendered below the text) and with one width
-                // applied to every column.
-                BlockRec::Table {
-                    cells,
-                    width,
-                    row_height,
-                } => whole(Table {
-                    instance: crate::composer::new_block_instance(),
-                    id: 0,
-                    cells: cells
-                        .iter()
-                        .map(|row| {
-                            row.iter()
-                                .map(|(text, f)| Cell {
-                                    text: text.clone(),
-                                    format: bits_format(*f),
-                                    ..Cell::plain()
-                                })
-                                .collect()
-                        })
-                        .collect(),
-                    col_widths: vec![*width; cells.first().map_or(1, Vec::len)],
-                    row_height: *row_height,
-                    row_manual: vec![0.; cells.len()],
-                    positioned: false,
-                }),
-                BlockRec::TableV2 {
-                    id,
-                    cells,
-                    col_widths,
-                    row_height,
-                    positioned,
-                    row_manual,
-                } => whole(Table {
-                    instance: crate::composer::new_block_instance(),
-                    id: *id,
-                    cells: cells
-                        .iter()
-                        .map(|row| {
-                            row.iter()
-                                .map(|c| Cell {
-                                    text: c.text.clone(),
-                                    format: bits_format(c.format),
-                                    col_span: c.col_span,
-                                    row_span: c.row_span,
-                                    covered: c.covered,
-                                    fill: c.fill,
-                                    text_color: c.text_color,
-                                    align: crate::composer::CellAlign::from_u8(c.align),
-                                })
-                                .collect()
-                        })
-                        .collect(),
-                    col_widths: col_widths.clone(),
-                    row_height: *row_height,
-                    row_manual: {
-                        let mut m = row_manual.clone();
-                        m.resize(cells.len(), 0.);
-                        m
-                    },
-                    positioned: *positioned,
-                }),
                 BlockRec::Picture {
                     id,
                     name,
@@ -985,6 +1001,7 @@ fn tab_from(r: &TabRec) -> Tab {
                     *scale,
                     *fit,
                 )),
+                table => Block::Table(table_from(table)),
             })
             .collect(),
     }

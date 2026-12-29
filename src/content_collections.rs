@@ -423,31 +423,7 @@ impl App {
                         egui::ScrollArea::horizontal()
                             .id_salt(("content_table_scroll", key))
                             .show(ui, |ui| {
-                                egui::Grid::new(("content_table_cells", key))
-                                    .striped(true)
-                                    .min_col_width(110.)
-                                    .max_col_width(260.)
-                                    .show(ui, |ui| {
-                                        for row in &table.cells {
-                                            for cell in row {
-                                                let mut text = RichText::new(&cell.text);
-                                                if cell.format.bold {
-                                                    text = text.strong();
-                                                }
-                                                if cell.format.italic {
-                                                    text = text.italics();
-                                                }
-                                                if cell.format.underline {
-                                                    text = text.underline();
-                                                }
-                                                if cell.format.strike {
-                                                    text = text.strikethrough();
-                                                }
-                                                ui.label(text);
-                                            }
-                                            ui.end_row();
-                                        }
-                                    });
+                                crate::composer::table_view(ui, table, &n.document);
                             });
                     });
                 ui.add_space(12.);
