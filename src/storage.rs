@@ -56,7 +56,9 @@ pub struct Saved {
     /// Wiki tabs deleted (soft) so they stay gone after a restart.
     pub deleted_wiki_tabs: Vec<usize>,
     /// The tabs in the user's order, and those hidden from the bar.
+    #[serde(deserialize_with = "lenient_list")]
     pub wiki_tab_order: Vec<usize>,
+    #[serde(deserialize_with = "lenient_list")]
     pub hidden_wiki_tabs: Vec<usize>,
     /// Version of the usage guide the memos in the guide tab were written for.
     pub guide_version: u32,
@@ -68,7 +70,9 @@ pub struct Saved {
     pub tutorial: u32,
     pub tutorial_notes: Vec<usize>,
     pub my_holidays: Vec<crate::holidays::MyHoliday>,
+    #[serde(deserialize_with = "lenient_list")]
     pub my_days: Vec<crate::anniversary::MyDay>,
+    #[serde(deserialize_with = "lenient_list")]
     pub vacations: Vec<crate::vacation::Vacation>,
     /// Pinned tables / pictures of the collections (memo, tab, block id,
     /// picture).
@@ -205,6 +209,53 @@ fn lenient_time<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<NaiveDa
     Ok(serde_json::from_value(value).ok())
 }
 
+// What was added since 3.0 is read with these: one odd value, from a damaged
+// file or a later version, would make all memos unreadable otherwise.
+
+/// As saved, or the default where that cannot be read.
+pub(crate) fn lenient<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+/// A list without the entries that cannot be read.
+pub(crate) fn lenient_list<'de, D, L>(d: D) -> Result<L, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    L: IntoIterator + FromIterator<<L as IntoIterator>::Item>,
+    L::Item: serde::de::DeserializeOwned,
+{
+    let serde_json::Value::Array(all) = serde_json::Value::deserialize(d)? else {
+        return Ok(std::iter::empty().collect());
+    };
+    let read = all.into_iter().map(serde_json::from_value);
+    Ok(read.filter_map(Result::ok).collect())
+}
+/// A record in which every field that cannot be read has its default.
+pub(crate) fn lenient_fields<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    use serde_json::{Map, Value};
+    let value = Value::deserialize(d)?;
+    if let Ok(whole) = T::deserialize(&value) {
+        return Ok(whole);
+    }
+    let Value::Object(all) = value else {
+        return Ok(T::default());
+    };
+    let good = |(name, field): &(String, Value)| {
+        let alone = Map::from_iter([(name.clone(), field.clone())]);
+        T::deserialize(&Value::Object(alone)).is_ok()
+    };
+    let good: Map<String, Value> = all.into_iter().filter(good).collect();
+    Ok(serde_json::from_value(Value::Object(good)).unwrap_or_default())
+}
+
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
 #[serde(default)]
 pub struct DocRec {
@@ -287,7 +338,11 @@ pub struct CellRec {
     pub text_color: Option<[u8; 3]>,
     #[serde(default)]
     pub align: u8,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub size: Option<f32>,
 }
 
@@ -332,6 +387,7 @@ pub struct CatalogViewRec {
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub struct SettingsRec {
+    #[serde(deserialize_with = "lenient_fields")]
     pub edge: crate::studio::edge::Settings,
     pub(crate) edge_off: crate::studio::edge::SidesOff,
     pub dark: bool,
@@ -405,6 +461,7 @@ pub struct SettingsRec {
     pub cal_split: f32,
     /// The calendar stood on the desktop at quit.
     pub cal_standing: bool,
+    #[serde(deserialize_with = "lenient_fields")]
     pub project_dock: crate::project_dock::Preferences,
 }
 
@@ -3178,6 +3235,113 @@ mod tests {
                 });
             }
         }
+    }
+
+    /// What was added since 3.0 is not worth a memo: where it is damaged, or
+    /// written another way by a later version, everything else is there.
+    #[test]
+    fn a_new_field_that_cannot_be_read_costs_no_memo() {
+        use crate::composer::Table;
+        let day = NaiveDate::from_ymd_opt(2026, 11, 11).unwrap();
+        let mut a = App::sample(day);
+        let mut t = Table::new(2, 2);
+        t.cells[0][0].size = Some(20.);
+        a.data.notes[1].document.tabs[0].insert_table(0..0, t);
+        a.extra.wiki_tabs.push("둘".into());
+        a.extra.wiki_tab_order = vec![1, 0];
+        a.extra.hidden_wiki_tabs.insert(0);
+        a.extra.my_days[0].lead = vec![1];
+        a.extra.my_days[0].told = day.and_hms_opt(9, 0, 0);
+        a.extra.my_days[0].again = Some((day.and_hms_opt(9, 5, 0).unwrap(), day));
+        for first in [day, day + chrono::Duration::days(9)] {
+            a.extra.vacations.list.push(crate::vacation::Vacation {
+                first,
+                last: first,
+                name: "제주도".into(),
+            });
+        }
+        a.put_in_project_dock(0, true);
+        a.project_dock.prefs.at = Some([1., 2., 400., 600.]);
+        a.desktop.edge.enabled = true;
+        a.open_sticker(2, None);
+        let mut whole = serde_json::to_value(a.snapshot(&std::env::temp_dir())).unwrap();
+        whole["session"][0]["dock"] = serde_json::json!({
+            "monitor": "A", "side": "Top", "order": 0, "at": [5, 6], "folded": true,
+        });
+        let parts = [
+            "/wiki_tab_order",
+            "/wiki_tab_order/0",
+            "/hidden_wiki_tabs",
+            "/hidden_wiki_tabs/0",
+            "/my_days",
+            "/my_days/0",
+            "/my_days/0/id",
+            "/my_days/0/name",
+            "/my_days/0/date",
+            "/my_days/0/every",
+            "/my_days/0/off",
+            "/my_days/0/lead",
+            "/my_days/0/lead/0",
+            "/my_days/0/at",
+            "/my_days/0/told",
+            "/my_days/0/again",
+            "/vacations",
+            "/vacations/0",
+            "/vacations/0/first",
+            "/vacations/0/last",
+            "/vacations/0/name",
+            "/settings/project_dock",
+            "/settings/project_dock/open",
+            "/settings/project_dock/inline_edit",
+            "/settings/project_dock/pinned",
+            "/settings/project_dock/projects",
+            "/settings/project_dock/projects/0",
+            "/settings/project_dock/expanded",
+            "/settings/project_dock/expanded/0",
+            "/settings/project_dock/show_completed",
+            "/settings/project_dock/at",
+            "/settings/project_dock/at/0",
+            "/settings/project_dock/split",
+            "/settings/project_dock/split/0",
+            "/settings/edge/auto_hide",
+            "/settings/edge/hide_folded",
+            "/session/0/dock/at",
+            "/session/0/dock/folded",
+            "/notes/1/document/tabs/0/blocks/0/TableV2/cells/0/0/size",
+        ];
+        let odd = serde_json::json!([null, true, -1, 3.5, 1e300, "later", [], [[]], {}, {"a": 1}]);
+        let mut lost = vec![];
+        for part in parts {
+            assert!(whole.pointer(part).is_some(), "{part} is written");
+            for value in odd.as_array().unwrap() {
+                let mut saved = whole.clone();
+                *saved.pointer_mut(part).unwrap() = value.clone();
+                let Ok(read) = serde_json::from_value::<Saved>(saved) else {
+                    lost.push(format!("{part} = {value}"));
+                    continue;
+                };
+                let mut b = App::sample(day);
+                b.restore(&read);
+                assert_eq!(b.data.notes.len(), 6, "{part} = {value}");
+                assert_eq!(b.data.projects, a.data.projects);
+                assert!(b.desktop.edge.enabled, "{part} = {value}");
+                // What stands beside it is there as well.
+                if part.starts_with("/vacations/0") {
+                    let last = &a.extra.vacations.list[1];
+                    assert!(b.extra.vacations.list.contains(last), "{part} = {value}");
+                }
+                if part.starts_with("/settings/project_dock/s") {
+                    assert!(b.in_project_dock(0), "{part} = {value}");
+                }
+                let t = &b.data.notes[1].document.tabs[0].blocks;
+                assert_eq!(t.len(), 1, "{part} = {value}");
+            }
+        }
+        assert!(
+            lost.is_empty(),
+            "nothing at all was read:\n{}",
+            lost.join("\n")
+        );
     }
 
     #[test]

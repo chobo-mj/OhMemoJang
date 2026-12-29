@@ -84,10 +84,18 @@ pub struct Dock {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     home: Option<(String, Side, usize)>,
     /// Where the user dragged it to: it opens there, not beside its tab.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::storage::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
     at: Option<[i32; 2]>,
     /// Hidden because it is folded, not because it was put here.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(
+        default,
+        deserialize_with = "crate::storage::lenient",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
     folded: bool,
 }
 

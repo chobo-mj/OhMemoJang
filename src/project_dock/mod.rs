@@ -24,7 +24,9 @@ pub(crate) struct Preferences {
     /// It stands on the desktop.
     pub pinned: bool,
     /// The projects in it.
+    #[serde(deserialize_with = "crate::storage::lenient_list")]
     pub projects: BTreeSet<usize>,
+    #[serde(deserialize_with = "crate::storage::lenient_list")]
     pub expanded: BTreeSet<ProjectBranch>,
     pub show_completed: bool,
     /// Its place in 2.x: position and size in points of the main monitor.
