@@ -1144,9 +1144,20 @@ impl App {
             let first = |s: &Spec| self.catalog.selection.active || s.at_hand();
             tools.sort_by_key(|s| !first(s));
             let at_hand = tools.iter().filter(|s| first(s)).count();
-            let widths: Vec<f32> = tools.iter().map(|spec| spec.width(ui)).collect();
-            let shown = Self::revamp_tools_fit(&widths, total - eye_w - search_w - TOOL_SPACING)
-                .min(at_hand);
+            let room = total - eye_w - search_w - TOOL_SPACING;
+            let fit = |tools: &[Spec]| {
+                let widths: Vec<f32> = tools.iter().map(|spec| spec.width(ui)).collect();
+                Self::revamp_tools_fit(&widths, room).min(at_hand)
+            };
+            // 자동분류 is looked for by its name, which stands beside its icon
+            // where no other tool has to go for it.
+            if let Some(k) = tools.iter().position(|s| s.tool == Tool::AutoSort) {
+                tools[k].kind = Kind::Labeled;
+                if fit(&tools) < at_hand {
+                    tools[k].kind = Kind::Button;
+                }
+            }
+            let shown = fit(&tools);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = TOOL_SPACING;
                 for spec in &tools[..shown] {

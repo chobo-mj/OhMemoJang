@@ -47,26 +47,27 @@ impl Target {
 pub(super) enum RunMode {
     #[default]
     Manual,
+    /// As [`Self::Confirm`]; older versions had both.
     Suggest,
     Confirm,
     Auto,
 }
 
 impl RunMode {
-    const ALL: [Self; 4] = [Self::Manual, Self::Suggest, Self::Confirm, Self::Auto];
+    const OFFERED: [Self; 3] = [Self::Manual, Self::Confirm, Self::Auto];
     fn label(self) -> &'static str {
         match self {
             Self::Manual => "수동",
-            Self::Suggest => "추천 알림",
-            Self::Confirm => "확인 후 적용",
+            Self::Suggest | Self::Confirm => "확인 후 적용",
             Self::Auto => "자동 적용",
         }
     }
     fn explain(self) -> &'static str {
         match self {
             Self::Manual => "자동분류를 누를 때만 써요",
-            Self::Suggest => "새로 쓰거나 고친 메모가 맞으면 목록 위에 알려 줘요",
-            Self::Confirm => "새로 쓰거나 고친 메모가 맞으면 목록 위에 모아 둬요. 보고 확인하면 옮겨요",
+            Self::Suggest | Self::Confirm => {
+                "새로 쓰거나 고친 메모가 맞으면 목록 위에 모아 둬요. 보고 확인하면 옮겨요"
+            }
             Self::Auto => "새로 쓰거나 고친 메모가 맞으면 다 쓴 다음 옮겨요. 규칙끼리 다르면 목록 위에 알려 줘요",
         }
     }
@@ -1339,10 +1340,11 @@ impl App {
                 }
                 ui.add_space(12.);
                 ui.label(RichText::new("언제").strong());
-                let mut at = RunMode::ALL.iter().position(|m| *m == editor.mode);
-                let at = at.get_or_insert(0);
-                if ui::segmented(ui, at, &RunMode::ALL.map(RunMode::label)) {
-                    editor.mode = RunMode::ALL[*at];
+                let label = editor.mode.label();
+                let at = RunMode::OFFERED.iter().position(|m| m.label() == label);
+                let mut at = at.unwrap_or(0);
+                if ui::segmented(ui, &mut at, &RunMode::OFFERED.map(RunMode::label)) {
+                    editor.mode = RunMode::OFFERED[at];
                 }
                 ui::hint(ui, editor.mode.explain());
                 ui.add_space(12.);
@@ -2752,7 +2754,7 @@ mod tests {
             rule(&mut a, "회의", vec![title("회의")], to_folder(3));
             rule(&mut a, "가", vec![title("가")], to_project(1, None));
             for r in &mut a.catalog.m5.rules {
-                r.mode = RunMode::ALL[1 + rnd(3)];
+                r.mode = [RunMode::Suggest, RunMode::Confirm, RunMode::Auto][rnd(3)];
             }
             a.catalog.tab = [FOLDER_TAB, PROJECT_TAB][round % 2];
             let tab = a.revamp_tab();
