@@ -12,7 +12,9 @@ use crate::{
     output::OutputEvent,
     response, text_selection,
     text_selection::{
-        text_cursor_state::cursor_rect, visuals::paint_text_selection, CCursorRange, CursorRange,
+        text_cursor_state::cursor_rect,
+        visuals::{paint_selection_in_rows, paint_text_selection},
+        CCursorRange, CursorRange,
     },
     vec2, Align, Align2, Color32, Context, CursorIcon, Event, EventFilter, FontSelection, Id,
     ImeEvent, Key, KeyboardShortcut, Margin, Modifiers, NumExt, Response, Sense, Shape, TextBuffer,
@@ -20,6 +22,9 @@ use crate::{
 };
 
 use super::{TextEditOutput, TextEditState};
+
+/// OhMemoJang: see [`TextEdit::painted_rows`].
+pub type PaintedRows<'t> = &'t mut dyn FnMut(emath::Rangef) -> (Arc<Galley>, usize);
 
 /// A text region that the user can edit the contents of.
 ///
@@ -74,6 +79,7 @@ pub struct TextEdit<'t> {
     font_selection: FontSelection,
     text_color: Option<Color32>,
     layouter: Option<&'t mut dyn FnMut(&Ui, &str, f32) -> Arc<Galley>>,
+    painted_rows: Option<PaintedRows<'t>>,
     password: bool,
     frame: bool,
     margin: Margin,
@@ -127,6 +133,7 @@ impl<'t> TextEdit<'t> {
             font_selection: Default::default(),
             text_color: None,
             layouter: None,
+            painted_rows: None,
             password: false,
             frame: true,
             margin: Margin::symmetric(4, 2),
@@ -275,6 +282,15 @@ impl<'t> TextEdit<'t> {
     pub fn layouter(mut self, layouter: &'t mut dyn FnMut(&Ui, &str, f32) -> Arc<Galley>) -> Self {
         self.layouter = Some(layouter);
 
+        self
+    }
+
+    /// OhMemoJang: what is painted in place of the whole layout, for a [`Self::layouter`] whose
+    /// rows have no meshes: the rows between two heights with their meshes, at the places they
+    /// have in the whole, and the number of the first of them.
+    #[inline]
+    pub fn painted_rows(mut self, painted_rows: PaintedRows<'t>) -> Self {
+        self.painted_rows = Some(painted_rows);
         self
     }
 
@@ -482,6 +498,7 @@ impl TextEdit<'_> {
             font_selection,
             text_color,
             layouter,
+            painted_rows,
             password,
             frame: _,
             margin,
@@ -724,10 +741,19 @@ impl TextEdit<'_> {
 
             let has_focus = ui.memory(|mem| mem.has_focus(id));
 
+            let mut painted = painted_rows.map(|rows| {
+                let visible = painter.clip_rect().y_range();
+                let top = galley_pos.y;
+                rows(emath::Rangef::new(visible.min - top, visible.max - top))
+            });
             if has_focus {
                 if let Some(cursor_range) = state.cursor.range(&galley) {
                     // Add text selection rectangles to the galley:
-                    paint_text_selection(&mut galley, ui.visuals(), &cursor_range, None);
+                    if let Some((rows, first)) = &mut painted {
+                        paint_selection_in_rows(rows, *first, &galley, ui.visuals(), &cursor_range);
+                    } else {
+                        paint_text_selection(&mut galley, ui.visuals(), &cursor_range, None);
+                    }
                 }
             }
 
@@ -744,7 +770,8 @@ impl TextEdit<'_> {
                 }
             }
 
-            painter.galley(galley_pos, galley.clone(), text_color);
+            let painted = painted.map_or_else(|| galley.clone(), |(rows, _)| rows);
+            painter.galley(galley_pos, painted, text_color);
 
             if has_focus {
                 if let Some(cursor_range) = state.cursor.range(&galley) {
@@ -916,6 +943,16 @@ fn events(
     };
 
     let mut any_change = false;
+    let no_galley = Arc::new(Galley {
+        job: Default::default(),
+        rows: vec![],
+        elided: false,
+        rect: Rect::ZERO,
+        mesh_bounds: Rect::NOTHING,
+        num_vertices: 0,
+        num_indices: 0,
+        pixels_per_point: galley.pixels_per_point,
+    });
 
     let mut events = ui.input(|i| i.filtered_events(&event_filter));
 
@@ -1101,6 +1138,10 @@ fn events(
 
         if let Some(new_ccursor_range) = did_mutate_text {
             any_change = true;
+
+            // OhMemoJang: a layouter that keeps its layout can change it in place if it is alone
+            // with it.
+            *galley = no_galley.clone();
 
             // Layout again to avoid frame delay, and to keep `text` and `galley` in sync.
             *galley = layouter(ui, text.as_str(), wrap_width);

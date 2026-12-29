@@ -7,7 +7,9 @@ use eframe::egui::{
 };
 use std::{hash::Hash, ops::Range, path::Path};
 
+mod flow;
 mod links;
+pub(crate) use flow::release as release_layouts;
 
 /// Fonts offered throughout the app (the toolbar's font picker, the
 /// settings page's font pills), each mapped from a file under
@@ -510,29 +512,6 @@ impl Tab {
 fn map_removed_chars(map: &[usize], range: &Range<usize>) -> Range<usize> {
     let last = map.len() - 1;
     map[range.start.min(last)]..map[range.end.min(last)]
-}
-// One retained body layout per editor. Compare compact source inputs before
-// constructing or hashing the per-character LayoutJob.
-#[derive(Clone, PartialEq)]
-struct BodyLayoutKey {
-    text: String,
-    spans: Vec<Span>,
-    font: FontId,
-    bold_font: FontId,
-    color: Color32,
-    pictures: Vec<PictureSize>,
-    tables: Vec<TableSize>,
-    spacer: Option<egui::FontFamily>,
-    width: f32,
-    pixels_per_point: f32,
-}
-#[derive(Clone)]
-struct BodyLayoutCache {
-    key: BodyLayoutKey,
-    /// The picture of all letters the galley points into. egui starts a new
-    /// one when it is full or the fonts change; the old places are wrong then.
-    atlas: std::sync::Arc<egui::mutex::Mutex<egui::epaint::TextureAtlas>>,
-    galley: std::sync::Arc<egui::Galley>,
 }
 /// One reversible step. Body text and every table share one ordered list,
 /// so Ctrl+Z walks back through what was done, in the order it was done.
@@ -1870,9 +1849,6 @@ fn content_impl(
     });
     let font = font_id(ui, doc.font_size * doc.zoom, &doc.font_name, false);
     let bold_font = font_id(ui, doc.font_size * doc.zoom, &doc.font_name, true);
-    let spans = doc.tabs[doc.active].spans.clone();
-    let base = Format::default();
-    let color = ui.visuals().text_color();
     let pictures = picture_sizes(&doc.tabs[doc.active], doc.zoom);
     let tables = {
         let (tab_i, key_id) = (doc.active, id);
@@ -1891,54 +1867,21 @@ fn content_impl(
         })
         .max(1.)
         / 100.;
-    let cache_id = id.with("body_layout_cache");
-    let mut cached = ui.data(|d| d.get_temp::<std::sync::Arc<BodyLayoutCache>>(cache_id));
-    let mut layouter = |ui: &egui::Ui, text: &str, width: f32| {
-        if let Some(cache) = &cached {
-            let k = &cache.key;
-            if k.text == text
-                && k.spans == spans
-                && k.font == font
-                && k.bold_font == bold_font
-                && k.color == color
-                && k.pictures == pictures
-                && k.tables == tables
-                && k.spacer == spacer
-                && k.width == width
-                && k.pixels_per_point == ui.ctx().pixels_per_point()
-                && std::sync::Arc::ptr_eq(&cache.atlas, &ui.fonts(|f| f.texture_atlas()))
-            {
-                return cache.galley.clone();
-            }
-        }
-        let mut job = layout(text, &spans, &base, font.clone(), bold_font.clone(), color);
-        inline_pictures(&mut job, &pictures, width, space_ratio);
-        inline_tables(&mut job, &tables, width, space_ratio);
-        if let Some(family) = &spacer {
-            set_spacer_family(&mut job, family);
-        }
-        job.wrap.max_width = width;
-        let galley = ui.fonts(|f| f.layout_job(job));
-        let cache = std::sync::Arc::new(BodyLayoutCache {
-            key: BodyLayoutKey {
-                text: text.to_owned(),
-                spans: spans.clone(),
-                font: font.clone(),
-                bold_font: bold_font.clone(),
-                color,
-                pictures: pictures.clone(),
-                tables: tables.clone(),
-                spacer: spacer.clone(),
-                width,
-                pixels_per_point: ui.ctx().pixels_per_point(),
-            },
-            atlas: ui.fonts(|f| f.texture_atlas()),
-            galley: galley.clone(),
-        });
-        ui.data_mut(|d| d.insert_temp(cache_id, cache.clone()));
-        cached = Some(cache);
-        galley
+    let look = flow::Look {
+        spans: doc.tabs[doc.active].spans.clone(),
+        font: font.clone(),
+        bold_font: bold_font.clone(),
+        color: ui.visuals().text_color(),
+        pictures: pictures.clone(),
+        tables: tables.clone(),
+        spacer,
+        space_ratio,
     };
+    let flow = flow::of(ui.ctx(), id.with(("body_flow", doc.active)));
+    let mut layouter = |ui: &egui::Ui, text: &str, width: f32| {
+        ui.fonts(|f| flow.lock().galley(f, text, &look, width))
+    };
+    let mut painted = |y| flow.lock().painted(y);
     let bottom = ui.ctx().screen_rect().bottom().min(ui.clip_rect().bottom());
     let body_height = ui
         .available_height()
@@ -1970,6 +1913,7 @@ fn content_impl(
                 .lock_focus(true)
                 .hint_text("여기에 메모하세요…")
                 .layouter(&mut layouter)
+                .painted_rows(&mut painted)
                 .show(ui);
             ui.visuals_mut().selection.bg_fill = soft;
             if requested_focus {
@@ -2796,6 +2740,56 @@ fn winning_spans(spans: &[Span], chars: usize) -> Vec<u32> {
     }
     winner
 }
+/// How text of a format looks.
+fn text_format(f: &Format, font: &FontId, bold_font: &FontId, color: Color32) -> TextFormat {
+    let stroke = Stroke::new(1.0_f32, color);
+    let mut format = TextFormat {
+        font_id: if f.bold {
+            bold_font.clone()
+        } else {
+            font.clone()
+        },
+        color,
+        italics: f.italic,
+        extra_letter_spacing: if f.bold { 0.25 } else { 0. },
+        underline: if f.underline { stroke } else { Stroke::NONE },
+        strikethrough: if f.strike { stroke } else { Stroke::NONE },
+        ..Default::default()
+    };
+    if f.color > 0 {
+        if let Some(&(_, c)) = TEXT_COLORS.get(f.color as usize) {
+            format.color = c;
+            format.underline.color = c;
+            format.strikethrough.color = c;
+        }
+    }
+    if f.highlight > 0 {
+        if let Some(&(_, c)) = HIGHLIGHTS.get(f.highlight as usize) {
+            format.background = c;
+            // Readable on the highlighter, whatever the theme.
+            if f.color == 0 {
+                format.color = Color32::from_rgb(30, 30, 30);
+            }
+        }
+    }
+    format
+}
+/// A web address in the text.
+fn link_format(format: &mut TextFormat) {
+    let link = Color32::from_rgb(61, 105, 166);
+    format.color = link;
+    format.underline = Stroke::new(1.0_f32, link);
+}
+/// The space in the text that keeps the place of a picture or a table.
+fn block_format(format: &mut TextFormat, size: Vec2, ratio: f32) {
+    format.font_id = FontId::new(size.x / ratio, format.font_id.family.clone());
+    format.line_height = Some(size.y + 4.);
+    format.color = Color32::TRANSPARENT;
+    format.underline = Stroke::NONE;
+    format.strikethrough = Stroke::NONE;
+    format.italics = false;
+    format.valign = egui::Align::BOTTOM;
+}
 /// One section per character (so no kerning or letter spacing is applied
 /// between characters, and a picture or table placeholder is a section of
 /// its own), in the format of the last span covering it.
@@ -2812,8 +2806,6 @@ fn layout(
     } else {
         winning_spans(spans, text.chars().count())
     };
-    let stroke = Stroke::new(1.0_f32, color);
-    let link = Color32::from_rgb(61, 105, 166);
     let mut job = LayoutJob {
         text: text.to_owned(),
         ..Default::default()
@@ -2826,43 +2818,14 @@ fn layout(
             Some(&k) if k != u32::MAX => &spans[k as usize].format,
             _ => base,
         };
-        let mut format = TextFormat {
-            font_id: if f.bold {
-                bold_font.clone()
-            } else {
-                font.clone()
-            },
-            color,
-            italics: f.italic,
-            extra_letter_spacing: if f.bold { 0.25 } else { 0. },
-            underline: if f.underline { stroke } else { Stroke::NONE },
-            strikethrough: if f.strike { stroke } else { Stroke::NONE },
-            ..Default::default()
-        };
-        if f.color > 0 {
-            if let Some(&(_, c)) = TEXT_COLORS.get(f.color as usize) {
-                format.color = c;
-                format.underline.color = c;
-                format.strikethrough.color = c;
-            }
-        }
-        if f.highlight > 0 {
-            if let Some(&(_, c)) = HIGHLIGHTS.get(f.highlight as usize) {
-                format.background = c;
-                // Readable on the highlighter, whatever the theme.
-                if f.color == 0 {
-                    format.color = Color32::from_rgb(30, 30, 30);
-                }
-            }
-        }
+        let mut format = text_format(f, &font, &bold_font, color);
         let end = byte + ch.len_utf8();
         // Automatic link emphasis uses the URL's exact lexical extent.
         if ch.is_whitespace() {
             let rest = &text[end..];
             token_is_link = rest.starts_with("https://") || rest.starts_with("http://");
         } else if token_is_link {
-            format.color = link;
-            format.underline = Stroke::new(1.0_f32, link);
+            link_format(&mut format);
         }
         job.sections.push(egui::text::LayoutSection {
             leading_space: 0.,
@@ -3728,7 +3691,9 @@ fn picture_sizes(tab: &Tab, zoom: f32) -> Vec<PictureSize> {
         .collect()
 }
 /// Replace each picture placeholder with an invisible full-width space whose
-/// advance and row height equal the picture, so text flows around it.
+/// advance and row height equal the picture, so text flows around it. What
+/// `flow` is compared with.
+#[cfg(test)]
 fn inline_pictures(job: &mut LayoutJob, pictures: &[PictureSize], wrap: f32, ratio: f32) {
     if pictures.is_empty() {
         return;
@@ -3741,14 +3706,7 @@ fn inline_pictures(job: &mut LayoutJob, pictures: &[PictureSize], wrap: f32, rat
         let Some(size) = pictures.iter().find(|p| p.key == c) else {
             continue;
         };
-        let s = size.at(wrap);
-        section.format.font_id = FontId::new(s.x / ratio, section.format.font_id.family.clone());
-        section.format.line_height = Some(s.y + 4.);
-        section.format.color = Color32::TRANSPARENT;
-        section.format.underline = Stroke::NONE;
-        section.format.strikethrough = Stroke::NONE;
-        section.format.italics = false;
-        section.format.valign = egui::Align::BOTTOM;
+        block_format(&mut section.format, size.at(wrap), ratio);
         changed = true;
     }
     if changed {
@@ -3922,6 +3880,7 @@ fn spacer_family(ui: &egui::Ui) -> Option<FontFamily> {
 /// Moves the invisible spaces `inline_pictures` and `inline_tables` made
 /// into the spacer font. They are told from a U+3000 the user typed by
 /// their style: transparent, with a row height of their own.
+#[cfg(test)]
 fn set_spacer_family(job: &mut LayoutJob, family: &FontFamily) {
     for section in &mut job.sections {
         if section.format.color == Color32::TRANSPARENT
@@ -4191,6 +4150,7 @@ fn table_sizes_with(tab: &Tab, zoom: f32, measured: &dyn Fn(u32) -> Option<f32>)
 /// picture size themselves differently (a table never shrinks below its
 /// natural width, it scrolls instead), not because the substitution itself
 /// differs.
+#[cfg(test)]
 fn inline_tables(job: &mut LayoutJob, tables: &[TableSize], wrap: f32, ratio: f32) {
     if tables.is_empty() {
         return;
@@ -4203,14 +4163,7 @@ fn inline_tables(job: &mut LayoutJob, tables: &[TableSize], wrap: f32, ratio: f3
         let Some(size) = tables.iter().find(|t| t.key == c) else {
             continue;
         };
-        let s = size.at(wrap);
-        section.format.font_id = FontId::new(s.x / ratio, section.format.font_id.family.clone());
-        section.format.line_height = Some(s.y + 4.);
-        section.format.color = Color32::TRANSPARENT;
-        section.format.underline = Stroke::NONE;
-        section.format.strikethrough = Stroke::NONE;
-        section.format.italics = false;
-        section.format.valign = egui::Align::BOTTOM;
+        block_format(&mut section.format, size.at(wrap), ratio);
         changed = true;
     }
     if changed {
@@ -9005,6 +8958,8 @@ mod layout_tests {
     }
 }
 
+#[cfg(test)]
+mod flow_tests;
 #[cfg(test)]
 mod resize_bench;
 
