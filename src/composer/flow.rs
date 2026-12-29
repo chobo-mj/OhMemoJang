@@ -41,8 +41,7 @@ pub(super) struct Look {
 
 impl Look {
     fn is_block(&self, c: char) -> bool {
-        picture_id(c).is_some()
-            && (self.pictures.iter().any(|p| p.key == c) || self.tables.iter().any(|t| t.key == c))
+        self.pictures.iter().any(|p| p.key == c) || self.tables.iter().any(|t| t.key == c)
     }
 
     /// Measured letters stay right.
@@ -244,7 +243,7 @@ impl Flow {
             self.text = shown.is_some().then(|| text.to_owned());
             job.text = shown.unwrap_or_else(|| text.to_owned());
         } else {
-            self.measure_resized(text, &resized, &mut old, &mut measure);
+            self.resize_blocks(&resized, &mut old, &mut measure);
         }
         drop(fonts);
         job.sections.clone_from(&self.sections);
@@ -315,7 +314,7 @@ impl Flow {
             }
         }
         if !look.pictures.is_empty() || !look.tables.is_empty() {
-            for (k, c) in text.chars().enumerate() {
+            for (k, _, c) in placeholders(text) {
                 if look.is_block(c) {
                     let style = self.styles[out[k] as usize] | u64::from(c) << 32;
                     out[k] = self.style(style, look);
@@ -408,10 +407,10 @@ impl Flow {
         self.style_at = style_at;
     }
 
-    /// Measures the paragraphs again in which a block has another size.
-    fn measure_resized(
+    /// Pictures and tables got another size, as another width gives them:
+    /// what stands after them in their paragraph moves along.
+    fn resize_blocks(
         &mut self,
-        text: &str,
         resized: &[bool],
         old: &mut Galley,
         measure: &mut dyn FnMut(LayoutJob) -> Galley,
@@ -419,26 +418,51 @@ impl Flow {
         if !resized.contains(&true) {
             return;
         }
-        let mut at = At::default();
-        for k in 0..self.paragraphs.len() {
-            let p = &self.paragraphs[k];
-            let (chars, bytes, rows) = (p.chars, p.bytes, p.rows);
-            let styles = &self.style_at[at.char..][..chars];
-            let mut now = rows;
-            if p.block && styles.iter().any(|&s| resized[s as usize]) {
-                let part = &text[at.byte..][..bytes];
-                let of = at.char..at.char + chars;
-                let (paragraphs, letters, new) = self.measured(part, &self.style_at, of, measure);
-                now = new.len();
-                self.letters.replace(at.char..at.char + chars, letters);
-                let of = at.row..at.row + rows;
-                self.lines.splice(of.clone(), vec![UNPLACED; now]);
-                old.rows.splice(of, new);
-                self.paragraphs.splice(k..=k, paragraphs);
+        let text = "\u{3000}".repeat(resized.len());
+        let sections = (self.sections.iter().enumerate()).map(|(k, s)| LayoutSection {
+            byte_range: 3 * k..3 * k + 3,
+            ..s.clone()
+        });
+        let made = measure(LayoutJob {
+            sections: sections
+                .filter(|s| resized[s.byte_range.start / 3])
+                .collect(),
+            text,
+            ..Default::default()
+        });
+        let mut made = made.rows[0].glyphs.iter();
+        let blocks: Vec<Option<Glyph>> = (resized.iter())
+            .map(|&on| if on { made.next().copied() } else { None })
+            .collect();
+        let per_point = self.pixels_per_point;
+        let (mut row, mut char) = (0, 0);
+        for p in &mut self.paragraphs {
+            let own = row..row + p.rows;
+            let styles = &self.style_at[char..char + p.chars];
+            if p.block && styles.iter().any(|&s| blocks[s as usize].is_some()) {
+                p.fresh = true;
+                self.lines[own.clone()].fill(UNPLACED);
+                let (mut x, mut k) = (0.0_f32, char);
+                for row in &mut old.rows[own.clone()] {
+                    row.rect = Rect::ZERO;
+                    let start = x;
+                    for glyph in &mut row.glyphs {
+                        let style = glyph.section_index;
+                        if let Some(block) = blocks[style as usize] {
+                            *glyph = block;
+                            glyph.section_index = style;
+                        }
+                        self.letters.left[k] = x;
+                        self.letters.right[k] = x + glyph.advance_width;
+                        glyph.pos.x = x - start;
+                        x += glyph.advance_width;
+                        x = (x * per_point).round() / per_point;
+                        k += 1;
+                    }
+                }
             }
-            at.byte += bytes + 1;
-            at.char += chars + 1;
-            at.row += now;
+            row = own.end;
+            char += p.chars + 1;
         }
     }
 
@@ -562,8 +586,11 @@ impl Flow {
         let to_pixel = |x: f32| (x * per_point).round() / per_point;
         let mut rows: Vec<Row> = Vec::with_capacity(old.len());
         let mut lines: Vec<Line> = Vec::with_capacity(old.len());
-        let mut old = old.into_iter().zip(self.lines.drain(..));
+        let mut old = old.into_iter();
+        let mut old_lines = std::mem::take(&mut self.lines).into_iter();
         let mut starts = vec![];
+        // Rows that are no longer there leave their place to new ones.
+        let mut spare = vec![];
         let mut chars = 0;
         let mut top = 0.0_f32;
         let count = self.paragraphs.len();
@@ -572,42 +599,40 @@ impl Flow {
             chars += p.chars + 1;
             let newline = k + 1 < count;
             let first = rows.len();
+            let own = &old.as_slice()[..p.rows];
+            let own_lines = old_lines.by_ref().take(p.rows);
             let cut = p.fresh || new_width;
+            let mut style = None;
             if cut {
-                starts.clear();
-                self.letters.breaks(letters.clone(), wrap, &mut starts);
-            }
-            let whole = starts.is_empty();
-            let taken = old.by_ref().take(p.rows);
-            if !cut {
-                for (row, line) in taken {
-                    rows.push(row);
-                    lines.push(line);
-                }
-            } else {
-                // Rows that begin where they did are left alone.
-                let mut own: Vec<(Row, Line)> = taken.collect();
-                let mut at = 0;
-                let ends = starts.iter().skip(1).copied().chain([p.chars]);
-                let same = own.len() == starts.len().max(1)
-                    && own.iter().zip(ends).all(|((row, _), end)| {
-                        at += row.glyphs.len();
-                        at == end
-                    });
-                if !same {
-                    let from = letters.start;
-                    own = self.letters.recut(own, &starts, from, p.chars);
-                }
-                for (row, line) in own {
-                    rows.push(row);
-                    lines.push(line);
-                }
-                rows[first].section_index_at_start = match letters.start.checked_sub(1) {
-                    _ if !whole => rows[first].glyphs[0].section_index,
+                let whole = self.letters.breaks(letters.clone(), wrap, &mut starts);
+                style = match letters.start.checked_sub(1) {
+                    _ if !whole => None,
                     // Of the line break before.
-                    Some(before) => self.style_at[before],
-                    None => self.style_at.first().copied().unwrap_or(0),
+                    Some(before) => Some(self.style_at[before]),
+                    None => Some(self.style_at.first().copied().unwrap_or(0)),
                 };
+            }
+            // Rows that begin where they did are left alone.
+            let ends = starts.iter().skip(1).copied().chain([p.chars]);
+            let same = own.len() == starts.len()
+                && own
+                    .iter()
+                    .zip(starts.iter().zip(ends))
+                    .all(|(row, (start, end))| row.glyphs.len() == end - start);
+            if !cut || same {
+                rows.extend(old.by_ref().take(p.rows));
+                lines.extend(own_lines);
+            } else {
+                own_lines.for_each(drop);
+                let glyphs = old.by_ref().take(p.rows).map(|row| row.glyphs);
+                let left = &self.letters.left[letters];
+                recut(glyphs, left, &starts, &mut spare, &mut rows);
+                lines.resize(rows.len(), UNPLACED);
+            }
+            if cut {
+                let row = &mut rows[first];
+                let own = || row.glyphs[0].section_index;
+                row.section_index_at_start = style.unwrap_or_else(own);
                 p.rows = rows.len() - first;
                 p.fresh = false;
             }
@@ -634,7 +659,6 @@ impl Flow {
             }
             rows[end - 1].ends_with_newline = newline;
         }
-        drop(old);
         let (mut left, mut right) = (0.0_f32, 0.0_f32);
         for line in &lines {
             left = left.min(line.left);
@@ -724,6 +748,23 @@ pub(crate) fn release(ctx: &egui::Context) {
     }
 }
 
+/// The check boxes on the rows between two heights: which character each is.
+pub(super) fn checks(galley: &Galley, y: Rangef) -> Vec<(usize, char)> {
+    let mut out = vec![];
+    let mut first = 0;
+    for row in &galley.rows {
+        if row.min_y() > y.max {
+            break;
+        }
+        if row.max_y() >= y.min {
+            let chars = row.glyphs.iter().map(|g| g.chr).zip(first..);
+            out.extend((chars.filter(|(c, _)| matches!(c, '☐' | '☑'))).map(|(c, k)| (k, c)));
+        }
+        first += row.char_count_including_newline();
+    }
+    out
+}
+
 /// A place in the text.
 #[derive(Default)]
 struct At {
@@ -748,15 +789,16 @@ impl Letters {
     }
 
     /// Where the rows of a paragraph start, counted from its first letter.
-    /// Nothing: it fits on one.
-    fn breaks(&self, paragraph: Range<usize>, wrap: f32, starts: &mut Vec<usize>) {
+    /// True: it fits on one.
+    fn breaks(&self, paragraph: Range<usize>, wrap: f32, starts: &mut Vec<usize>) -> bool {
         let right = &self.right[paragraph.clone()];
         let left = &self.left[paragraph.clone()];
         let after = &self.after[paragraph];
-        if right.last().is_none_or(|&x| x <= wrap) {
-            return;
-        }
+        starts.clear();
         starts.push(0);
+        if right.last().is_none_or(|&x| x <= wrap) {
+            return true;
+        }
         let (mut start, mut start_x) = (0, 0.);
         // One past the last place of each kind.
         let (mut word, mut dash, mut punctuation) = (0, 0, 0);
@@ -779,41 +821,52 @@ impl Letters {
                 Break::Any => {}
             }
         }
+        false
     }
+}
 
-    /// The same letters in rows that begin at `starts`.
-    fn recut(
-        &self,
-        old: Vec<(Row, Line)>,
-        starts: &[usize],
-        first: usize,
-        chars: usize,
-    ) -> Vec<(Row, Line)> {
-        let mut glyphs = old.iter().flat_map(|(row, _)| &row.glyphs);
-        let whole = [0];
-        let starts = if starts.is_empty() { &whole } else { starts };
-        let rows =
-            starts.iter().enumerate().map(|(k, &start)| {
-                let end = starts.get(k + 1).copied().unwrap_or(chars);
-                let x = self.left[first + start];
-                let mut own = Vec::with_capacity(end - start);
-                own.extend((glyphs.by_ref().take(end - start)).zip(start..end).map(
-                    |(glyph, at)| Glyph {
-                        pos: pos2(self.left[first + at] - x, f32::NAN),
-                        ..*glyph
-                    },
-                ));
-                let row = Row {
-                    section_index_at_start: own[0].section_index,
-                    glyphs: own,
-                    rect: Rect::ZERO,
-                    visuals: RowVisuals::default(),
-                    ends_with_newline: false,
-                };
-                (row, UNPLACED)
-            });
-        rows.collect()
+/// Puts the letters of a paragraph into rows that begin at `starts`. `left`:
+/// where they are when it is one row. `spare`: rows without letters.
+fn recut(
+    mut old: impl Iterator<Item = Vec<Glyph>>,
+    left: &[f32],
+    starts: &[usize],
+    spare: &mut Vec<Vec<Glyph>>,
+    rows: &mut Vec<Row>,
+) {
+    let mut from = vec![];
+    let mut done = 0;
+    for (k, &start) in starts.iter().enumerate() {
+        let left = &left[start..starts.get(k + 1).copied().unwrap_or(left.len())];
+        // Not one that is far too long: it would keep its size.
+        let fits = |own: &Vec<Glyph>| own.capacity() <= 2 * left.len();
+        let mut own = spare.pop().filter(fits).unwrap_or_default();
+        own.reserve_exact(left.len());
+        while own.len() < left.len() {
+            if done == from.len() {
+                let mut last = std::mem::replace(&mut from, old.next().unwrap_or_default());
+                last.clear();
+                spare.push(last);
+                done = 0;
+            }
+            let rest = &left[own.len()..];
+            let some = &from[done..from.len().min(done + rest.len())];
+            done += some.len();
+            own.extend(some.iter().zip(rest).map(|(glyph, x)| Glyph {
+                pos: pos2(x - left[0], f32::NAN),
+                ..*glyph
+            }));
+        }
+        rows.push(Row {
+            section_index_at_start: own[0].section_index,
+            glyphs: own,
+            rect: Rect::ZERO,
+            visuals: RowVisuals::default(),
+            ends_with_newline: false,
+        });
     }
+    from.clear();
+    spare.push(from);
 }
 
 /// Puts letters on the line their row stands on.
@@ -843,12 +896,10 @@ fn set_y(glyphs: &mut [Glyph], line: &Line, to_pixel: impl Fn(f32) -> f32) {
 
 /// The text with a wide space for each picture and table; `None`: the same.
 fn blocks_as_spaces(text: &str, look: &Look) -> Option<String> {
-    if look.pictures.is_empty() && look.tables.is_empty() {
-        return None;
-    }
     let mut out = None;
     let mut done = 0;
-    for (at, c) in text.char_indices().filter(|&(_, c)| look.is_block(c)) {
+    let blocks = placeholders(text).into_iter();
+    for (_, at, c) in blocks.filter(|&(_, _, c)| look.is_block(c)) {
         let out = out.get_or_insert_with(|| String::with_capacity(text.len()));
         out.push_str(&text[done..at]);
         out.push('\u{3000}');

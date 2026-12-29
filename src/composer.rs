@@ -416,6 +416,32 @@ pub const PICTURE_BASE: u32 = 0xE000;
 pub fn placeholder(id: u32) -> char {
     char::from_u32(PICTURE_BASE + id.min(0x18FF)).unwrap_or('\u{E000}')
 }
+/// The places of pictures and tables in a text: the number of the character,
+/// its first byte, and the character.
+fn placeholders(text: &str) -> Vec<(usize, usize, char)> {
+    // Hardly any other letter begins with one of these bytes.
+    let marked = |bytes: &[u8]| (bytes.iter()).fold(false, |any, b| any | matches!(b, 0xEE | 0xEF));
+    let mut out = vec![];
+    let (mut chars, mut counted) = (0, 0);
+    for (n, part) in text.as_bytes().chunks(256).enumerate() {
+        if !marked(part) {
+            continue;
+        }
+        for (k, _) in (part.iter().enumerate()).filter(|(_, b)| marked(&[**b])) {
+            let at = n * 256 + k;
+            if let Some(c) = text[at..]
+                .chars()
+                .next()
+                .filter(|c| picture_id(*c).is_some())
+            {
+                chars += text[counted..at].chars().count();
+                counted = at;
+                out.push((chars, at, c));
+            }
+        }
+    }
+    out
+}
 fn picture_id(c: char) -> Option<u32> {
     let v = c as u32;
     (PICTURE_BASE..=PICTURE_BASE + 0x18FF)
@@ -1867,7 +1893,7 @@ fn content_impl(
         })
         .max(1.)
         / 100.;
-    let look = flow::Look {
+    let mut look = flow::Look {
         spans: doc.tabs[doc.active].spans.clone(),
         font: font.clone(),
         bold_font: bold_font.clone(),
@@ -1878,7 +1904,14 @@ fn content_impl(
         space_ratio,
     };
     let flow = flow::of(ui.ctx(), id.with(("body_flow", doc.active)));
+    let (spans, typing) = (look.spans.clone(), doc.format.clone());
     let mut layouter = |ui: &egui::Ui, text: &str, width: f32| {
+        // The formats go along with the text already in the frame in which
+        // something is typed, as they do below for the frames after it.
+        look.spans.clone_from(&spans);
+        if text != before {
+            transform_spans(&before, text, &mut look.spans, &typing);
+        }
         ui.fonts(|f| flow.lock().galley(f, text, &look, width))
     };
     let mut painted = |y| flow.lock().painted(y);
@@ -2051,16 +2084,16 @@ fn content_impl(
         sticker_selection_popup(ui, doc, id, &mut output, &previous_selection);
     }
     output.state.store(ui.ctx(), text_id);
-    let marks: Vec<_> = doc.tabs[doc.active]
-        .body
-        .chars()
-        .enumerate()
-        .filter(|(_, c)| matches!(c, '☐' | '☑'))
-        .collect();
-    for (idx, ch) in marks {
+    let shown = output.text_clip_rect.intersect(ui.clip_rect());
+    let shown = shown.translate(-output.galley_pos.to_vec2()).y_range();
+    for (idx, ch) in flow::checks(&output.galley, shown) {
         let caret = output
             .galley
-            .pos_from_ccursor(CCursor::new(idx))
+            .pos_from_ccursor(CCursor {
+                index: idx,
+                // At its row's start it is not at the end of the one above.
+                prefer_next_row: true,
+            })
             .translate(output.galley_pos.to_vec2());
         let rect = egui::Rect::from_min_size(caret.min, Vec2::splat((font.size * 1.1).max(13.)));
         if output.text_clip_rect.contains_rect(rect)
@@ -2714,6 +2747,14 @@ fn font_id(ui: &egui::Ui, size: f32, name: &str, bold: bool) -> FontId {
 /// last, and `next[i]` skips the characters already decided.
 fn winning_spans(spans: &[Span], chars: usize) -> Vec<u32> {
     let mut winner = vec![u32::MAX; chars];
+    // Spans that hardly overlap are simply written over each other.
+    if spans.iter().map(|s| s.range.len()).sum::<usize>() <= 2 * chars {
+        for (k, span) in spans.iter().enumerate() {
+            let end = span.range.end.min(chars);
+            winner[span.range.start.min(end)..end].fill(k as u32);
+        }
+        return winner;
+    }
     // `next[i]`: an undecided character at or after `i` (`chars` if none).
     let mut next: Vec<u32> = (0..=chars as u32).collect();
     for (k, span) in spans.iter().enumerate().rev() {
@@ -3926,14 +3967,13 @@ fn paint_pictures(
     }
     let wrap = output.galley.job.wrap.max_width;
     let origin = output.galley_pos.to_vec2();
-    let body: Vec<char> = doc.tabs[doc.active].body.chars().collect();
     let painter = ui.painter().with_clip_rect(output.text_clip_rect);
     let mut clicked_any = false;
-    for (idx, c) in body.iter().enumerate() {
-        let Some(size) = pictures.iter().find(|p| p.key == *c) else {
+    for (idx, _, c) in placeholders(&doc.tabs[doc.active].body) {
+        let Some(size) = pictures.iter().find(|p| p.key == c) else {
             continue;
         };
-        let pid = picture_id(*c).unwrap_or(0);
+        let pid = picture_id(c).unwrap_or(0);
         let rect = picture_rect(&output.galley, idx, size.at(wrap)).translate(origin);
         let Some(Block::Picture(p)) = doc.tabs[doc.active]
             .blocks
@@ -4331,7 +4371,6 @@ fn paint_tables(
     let wrap = output.galley.job.wrap.max_width;
     let origin = output.galley_pos.to_vec2();
     let tab = doc.active;
-    let body: Vec<char> = doc.tabs[tab].body.chars().collect();
     let zoom = doc.zoom;
     let (ime, now) = (doc.ime, ui.input(|i| i.time));
     let mut selected = doc.selected_cell;
@@ -4339,11 +4378,11 @@ fn paint_tables(
     let mut undo = std::mem::take(&mut doc.undo);
     let mut status = String::new();
     let mut delete_key = None;
-    for (idx, c) in body.iter().enumerate() {
-        let Some(size) = tables.iter().find(|t| t.key == *c) else {
+    for (idx, _, c) in placeholders(&doc.tabs[tab].body) {
+        let Some(size) = tables.iter().find(|t| t.key == c) else {
             continue;
         };
-        let tid = picture_id(*c).unwrap_or(0);
+        let tid = picture_id(c).unwrap_or(0);
         let Some(bi) = doc.tabs[tab]
             .blocks
             .iter()
@@ -4390,7 +4429,7 @@ fn paint_tables(
             ui.ctx().request_repaint();
         }
         if removed {
-            delete_key = Some(*c);
+            delete_key = Some(c);
         }
     }
     doc.selected_cell = selected;
@@ -5751,18 +5790,47 @@ fn short(s: &str, n: usize) -> String {
         s.into()
     }
 }
-fn transform_spans(before: &str, after: &str, spans: &mut Vec<Span>, typing: &Format) {
-    let a: Vec<_> = before.chars().collect();
-    let b: Vec<_> = after.chars().collect();
-    let head = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
-    let tail = a[head..]
-        .iter()
-        .rev()
-        .zip(b[head..].iter().rev())
-        .take_while(|(a, b)| a == b)
+/// How many bytes two texts share at the start and, after these, at the end;
+/// only whole characters.
+fn common_ends(a: &str, b: &str) -> (usize, usize) {
+    // Long equal stretches are compared at once.
+    const STEP: usize = 256;
+    let (x, y) = (a.as_bytes(), b.as_bytes());
+    let most = x.len().min(y.len());
+    let mut head = 0;
+    while head + STEP <= most && x[head..head + STEP] == y[head..head + STEP] {
+        head += STEP;
+    }
+    head += (x[head..].iter().zip(&y[head..]))
+        .take_while(|(x, y)| x == y)
         .count();
-    let old_end = a.len() - tail;
-    let new_end = b.len() - tail;
+    while !a.is_char_boundary(head) || !b.is_char_boundary(head) {
+        head -= 1;
+    }
+    let (x, y, most) = (&x[head..], &y[head..], most - head);
+    let end = |of: &[u8], n: usize| of.len() - n;
+    let mut tail = 0;
+    while tail + STEP <= most
+        && x[end(x, tail + STEP)..end(x, tail)] == y[end(y, tail + STEP)..end(y, tail)]
+    {
+        tail += STEP;
+    }
+    tail += (x[..end(x, tail)].iter().rev())
+        .zip(y[..end(y, tail)].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    while !a.is_char_boundary(a.len() - tail) {
+        tail -= 1;
+    }
+    (head, tail)
+}
+fn transform_spans(before: &str, after: &str, spans: &mut Vec<Span>, typing: &Format) {
+    let (from, same) = common_ends(before, after);
+    let chars = |of: &str| of.chars().count();
+    let head = chars(&before[..from]);
+    let old_end = head + chars(&before[from..before.len() - same]);
+    let new_end = head + chars(&after[from..after.len() - same]);
+    let len = new_end + chars(&after[after.len() - same..]);
     let delta = new_end as isize - old_end as isize;
     for s in spans.iter_mut() {
         s.range.start = if s.range.start >= old_end {
@@ -5776,7 +5844,7 @@ fn transform_spans(before: &str, after: &str, spans: &mut Vec<Span>, typing: &Fo
             s.range.end.min(head)
         };
     }
-    spans.retain(|s| s.range.start < s.range.end && s.range.end <= b.len());
+    spans.retain(|s| s.range.start < s.range.end && s.range.end <= len);
     if new_end > head
         && !spans
             .last()
