@@ -894,6 +894,28 @@ pub(super) mod tests {
         assert_eq!((d.head(), d.doc.undo_steps()), (Some(((1, 0), false)), 1));
     }
 
+    #[test]
+    fn ctrl_z_while_writing_brings_no_text_of_an_earlier_time() {
+        let mut d = desk(2, 2, "");
+        let write = |d: &mut Desk, text: &str| {
+            d.text(text);
+            // The field keeps what rested for a second.
+            (0..40).for_each(|_| d.frame(vec![]));
+        };
+        write(&mut d, "가나");
+        d.key(Key::Enter, Modifiers::NONE);
+        d.key(Key::Z, CTRL);
+        d.key(Key::ArrowUp, Modifiers::NONE);
+        write(&mut d, "다");
+        assert_eq!(texts(&d)[0][0], "다");
+        for _ in 0..3 {
+            d.key(Key::Z, CTRL);
+            assert_eq!((d.head(), texts(&d)[0][0]), (Some(((0, 0), true)), ""));
+        }
+        d.key(Key::Y, CTRL);
+        assert_eq!(texts(&d)[0][0], "다");
+    }
+
     /// Windows goes on composing when the mouse leaves a field in the middle
     /// of a syllable. That emptied the clicked cell, or wrote it there.
     #[test]

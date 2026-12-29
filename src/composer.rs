@@ -5261,6 +5261,8 @@ fn tbl_begin_edit(t: &mut Table, s: &mut TSel, replace: bool, ctx: &egui::Contex
         t.cells[r][c].text.clear();
     }
     let mut st = egui::TextEdit::load_state(ctx, edit_id).unwrap_or_default();
+    // Its history is of what was written here before: maybe another cell.
+    st.clear_undoer();
     let end = t.cells[r][c].text.chars().count();
     st.cursor
         .set_char_range(Some(CCursorRange::one(CCursor::new(end))));
