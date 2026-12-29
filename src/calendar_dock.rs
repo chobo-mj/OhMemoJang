@@ -319,6 +319,9 @@ impl App {
         self.cal.focus_requested = true;
     }
     pub fn calendar_dock(&mut self, ctx: &egui::Context) {
+        if self.cal.state != DockState::Window {
+            self.drop_questions(egui::ViewportId::from_hash_of("calendar"));
+        }
         match self.cal.state {
             DockState::Window => self.calendar_window(ctx),
             DockState::Box => self.calendar_box(ctx),
@@ -1058,6 +1061,41 @@ mod standing_tests {
             assert!(ask(&mut app, vec![]).is_empty(), "it is closed");
         }
 
+        // Its window can be open already, while another one has the keyboard.
+        let texts = hand(&mut app, vec![]);
+        let word = texts.iter().find(|t| t.0 == "제주도").unwrap().1.center();
+        for first in [true, false] {
+            hand(
+                &mut app,
+                vec![Event::PointerMoved(word), button(word, true)],
+            );
+            hand(&mut app, vec![button(word, false)]);
+            let raised = [(); 4].map(|_| {
+                let out = dialog.run(Default::default(), |ctx| app.desktop_dialogs(ctx));
+                let mut all = out.viewport_output.values().flat_map(|v| &v.commands);
+                all.any(|c| *c == egui::ViewportCommand::Focus)
+            });
+            assert!(raised.contains(&true), "opened first: {first}");
+            assert!(!raised[3], "once is enough");
+        }
+        // All of it is in sight, also with the largest letters.
+        for letters in [8., 10., 13., 16.] {
+            app.desktop.font_size = letters;
+            let ctx = egui::Context::default();
+            ctx.set_fonts(crate::program_fonts());
+            let windows = crate::ui::tests::windows_with_texts(&ctx, |ctx| {
+                app.theme(ctx);
+                app.desktop_dialogs(ctx);
+            });
+            let [(size, texts)] = &windows[..] else {
+                panic!("one window");
+            };
+            let last = texts.iter().map(|t| t.1.bottom()).fold(0., f32::max);
+            assert!(last < size.y - 12., "{last} of {size:?} at {letters}");
+        }
+        app.desktop.font_size = 10.;
+        app.extra.vacations.rest();
+
         let cell = |app: &App, day| {
             let cells = &app.cal_cells.values().next().unwrap().1;
             cells.iter().find(|c| c.1 == day).unwrap().0
@@ -1071,6 +1109,62 @@ mod standing_tests {
         hand(&mut app, vec![]);
         hand(&mut app, vec![button(to, false)]);
         assert_eq!(list(&app), [(day, later, "제주도".to_owned())]);
+    }
+
+    /// Going on in the calendar keeps the word that is being written in the
+    /// window, as it does with one that is written in its place.
+    #[test]
+    fn a_word_being_written_is_kept_when_one_goes_on_in_the_calendar() {
+        use crate::date_line::tests::grid_frame;
+        use egui::Event;
+        let day = |d| chrono::NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+        for dragged in [false, true] {
+            let mut app = App::sample(day(16));
+            app.data.notes = vec![].into();
+            app.toggle_vacation(day(8));
+            app.toggle_vacation(day(16));
+            app.cal.standing = Some(Standing { hwnd: 0 });
+            app.cal.painting = true;
+            let (ctx, dialog) = (egui::Context::default(), egui::Context::default());
+            let hand = |app: &mut App, events| grid_frame(app, &ctx, Vec2::new(900., 760.), events);
+            let ask = |app: &mut App, events| {
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                let _ = dialog.run(input, |ctx| app.desktop_dialogs(ctx));
+            };
+            hand(&mut app, vec![]);
+            let texts = hand(&mut app, vec![]);
+            let words = texts.iter().filter(|t| t.0 == "휴가");
+            let words: Vec<Pos2> = words.map(|t| t.1.center()).collect();
+            let click = |app: &mut App, at| {
+                for events in crate::picture::Camera::click(at) {
+                    hand(app, events);
+                }
+            };
+            click(&mut app, words[0]);
+            for _ in 0..3 {
+                ask(&mut app, vec![]);
+            }
+            ask(&mut app, vec![Event::Text("제주도".into())]);
+            if dragged {
+                let from = words[0] + Vec2::new(20., 0.);
+                let to = from + Vec2::new(250., 0.);
+                let [press, _] = crate::picture::Camera::click(from);
+                let [carry, release] = crate::picture::Camera::click(to);
+                hand(&mut app, press);
+                hand(&mut app, carry[..1].to_vec());
+                hand(&mut app, vec![]);
+                hand(&mut app, release);
+            } else {
+                click(&mut app, words[1]);
+            }
+            let list = &app.extra.vacations.list;
+            assert_eq!(list[0].name, "제주도", "{list:?}");
+            assert_eq!(list[0].first, day(if dragged { 10 } else { 8 }));
+            assert_eq!((list[1].first, &*list[1].name), (day(16), "휴가"));
+        }
     }
 
     /// The calendar's window can be light in a dark program: schedules were
@@ -1148,6 +1242,34 @@ mod standing_tests {
         }
         // Wide enough for both it is beside the month, as he wants it.
         assert!(beside.is_sorted() && !beside[0] && beside[9..].iter().all(|&b| b));
+    }
+
+    /// The row with the month is as long as its letters are large: what the
+    /// calendar shows goes below it before it lies on "오늘".
+    #[test]
+    fn the_row_of_the_month_has_room_for_large_letters() {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        for (look, letters) in (0..3).flat_map(|l| [10., 13., 16.].map(|s| (l, s))) {
+            for width in (480..=640).step_by(16) {
+                let mut app = App::sample(day);
+                app.light_theme = look;
+                app.desktop.font_size = letters;
+                app.cal.state = DockState::Window;
+                let ctx = egui::Context::default();
+                ctx.set_fonts(crate::program_fonts());
+                let size = Vec2::new(width as f32, 600.);
+                let texts = crate::ui::tests::window_with_texts(&ctx, size, |ctx| {
+                    app.theme(ctx);
+                    app.calendar_dock(ctx);
+                });
+                let find = |s: &str| texts.iter().find(|t| t.0 == s).unwrap().1;
+                let (today, first) = (find("오늘"), find("작성일"));
+                let below = first.top() > today.bottom();
+                let room = first.left() - today.right();
+                assert!(below || room > 16., "{room} at {width}, {look}, {letters}");
+                assert!(below || letters < 16. || width > 500, "{width}, {look}");
+            }
+        }
     }
 
     /// The options of the calendar, 내 기념일 among them, open over its own

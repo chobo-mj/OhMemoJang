@@ -359,7 +359,8 @@ impl App {
                     pressed: true,
                     ..
                 } => {
-                    if !self.settings {
+                    // The settings are a page of the main window only.
+                    if !self.settings || viewport != crate::main_viewport() {
                         if let Some(source) = self
                             .sources
                             .iter()

@@ -849,6 +849,7 @@ impl App {
         if !self.main_open {
             self.studio.main_focused = false;
             self.main_shown = None;
+            self.drop_questions(main_viewport());
             return;
         }
         // Decided once: what changes here later is carried out on the window.

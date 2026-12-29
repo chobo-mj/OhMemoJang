@@ -1184,7 +1184,7 @@ pub fn dialog<R>(
         let keys = ctx.data(|d| d.get_temp::<DialogKeys>(keys_key()));
         DialogShown {
             size,
-            owner: host.map(|h| h.hwnd),
+            owner: crate::chrome::owner(ctx),
             from: keys
                 .map(|k| k.dialog)
                 .filter(|d| *d != vid && dialog_there(ctx, *d, pass)),

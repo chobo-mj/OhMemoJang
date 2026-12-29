@@ -625,8 +625,10 @@ impl App {
         let tiles = ui::variant(ui) == 2;
         // The detached calendar keeps its own header spacing.
         let spaced_header = tiles && ui.ctx().viewport_id() != crate::main_viewport();
-        // Narrower than this the month and the choice below it share no line.
-        let roomy = ui.available_width() >= GRID_MIN;
+        // Narrower than this the month and the choice below it share no line:
+        // both take more room with larger letters.
+        let larger = (self.desktop.font_size - 10.).max(0.);
+        let roomy = ui.available_width() >= GRID_MIN + 14. * larger;
         ui.horizontal(|ui| {
             ui.set_min_height(32.);
             if spaced_header {

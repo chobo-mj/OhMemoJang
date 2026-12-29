@@ -814,6 +814,7 @@ impl App {
                 "purge_dialog",
                 "schedule_dialog",
                 "date_drop_choice",
+                "vacation",
             ] {
                 crate::ui::raise(ctx, id);
             }

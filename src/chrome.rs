@@ -157,19 +157,48 @@ pub struct Host {
 fn host_key() -> Id {
     Id::new("chrome_host")
 }
+fn owner_key() -> Id {
+    Id::new("chrome_owner")
+}
 /// Called by the main window, the calendar and every memo as they are drawn:
 /// the one with the focus, or clicked last, is where the user is.
 pub fn note_host(ctx: &egui::Context) {
-    let here = ctx.input(|i| i.viewport().focused == Some(true) || i.pointer.any_pressed());
-    if here {
-        if let Some(hwnd) = win_style::hwnd(ctx) {
-            let host = Host {
-                viewport: ctx.viewport_id(),
-                hwnd,
-            };
-            ctx.data_mut(|d| d.insert_temp(host_key(), host));
-        }
+    // The calendar on the desktop never has the focus: after a click there
+    // the window that has it counts again once something is done in it.
+    let still = host(ctx).is_some_and(|h| win_style::takes_no_keys(h.hwnd));
+    let (pressed, focused, used) = ctx.input(|i| {
+        let used = |e: &egui::Event| {
+            matches!(e, egui::Event::WindowFocused(true)) || crate::storage::may_change(e)
+        };
+        (
+            i.pointer.any_pressed(),
+            i.viewport().focused == Some(true),
+            i.events.iter().any(used),
+        )
+    });
+    if !pressed && !focused {
+        return;
     }
+    if let Some(hwnd) = win_style::hwnd(ctx) {
+        let host = Host {
+            viewport: ctx.viewport_id(),
+            hwnd,
+        };
+        ctx.data_mut(|d| {
+            d.insert_temp(owner_key(), host);
+            if pressed || !still || used {
+                d.insert_temp(host_key(), host);
+            }
+        });
+    }
+}
+/// The window a dialog belongs to: the keyboard goes back there from it. For
+/// one of the calendar on the desktop, which takes none, that is the window
+/// of the program that had it.
+pub fn owner(ctx: &egui::Context) -> Option<isize> {
+    ctx.data(|d| d.get_temp::<Host>(owner_key()))
+        .map(|h| h.hwnd)
+        .filter(|h| win_style::alive(*h))
 }
 /// The window the user worked in last, if it is still there.
 pub fn host(ctx: &egui::Context) -> Option<Host> {

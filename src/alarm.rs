@@ -187,9 +187,10 @@ impl App {
             return None;
         }
         // They are looked at once a second: what came due since is still to
-        // be seen, when that second is over.
+        // be seen, when that second is over. It may be by now, if this frame
+        // took long. (A clock that was set back: nothing is known.)
         let ago = |t: NaiveDateTime| (now - t).num_milliseconds() as f64 / 1000.;
-        let looked = self.alarms.looked.filter(|t| (0.0..1.).contains(&ago(*t)));
+        let looked = self.alarms.looked.filter(|t| *t <= now);
         let since = looked.unwrap_or(now);
         self.data
             .notes
@@ -905,8 +906,13 @@ mod tests {
         a.extra.my_days = vec![day];
         let wait = a.next_alarm_in(after(110));
         assert!(wait.is_some_and(|s| s > 0. && s < 1.), "{wait:?}");
-        // Much later they were surely looked at.
-        assert_eq!(a.next_alarm_in(after(5000)), None);
+        // The same when that frame took long: the second was not over yet
+        // when it began.
+        let wait = a.next_alarm_in(after(1400));
+        assert!(wait.is_some_and(|s| s < 1.), "{wait:?}");
+        // A clock that was set back tells nothing of what was seen.
+        let wait = a.next_alarm_in(after(-60_000)).unwrap();
+        assert!((wait - 60.).abs() < 1., "{wait}");
     }
     #[test]
     fn the_program_sleeps_until_a_memo_has_to_lock_again() {
