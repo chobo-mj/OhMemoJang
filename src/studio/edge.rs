@@ -572,6 +572,8 @@ pub(crate) struct Runtime {
     reveal: Reveal,
     since: f64,
     touched: f64,
+    /// The pointer lay still on the strip or on the memo it shows.
+    still: bool,
     drag: Option<TabDrag>,
     scroll: usize,
     blocked_at: Option<Pos2>,
@@ -1028,6 +1030,11 @@ impl App {
             pos: p, down, hit, ..
         } = sample;
         let modal = self.edge_modal();
+        if std::mem::take(&mut state.still) {
+            // It was there until now, although nobody looked.
+            state.touched = now;
+            state.reveal.touched = now;
+        }
         let body = state
             .reveal
             .current
@@ -1224,11 +1231,8 @@ impl App {
                 }
             }
         }
-        if layout.keeps_open(s.work, p, cfg.wake_px)
-            || over_body
-            || state.drag.is_some()
-            || state.reveal.current.is_some()
-        {
+        let on_band = layout.keeps_open(s.work, p, cfg.wake_px);
+        if on_band || over_body || state.drag.is_some() || state.reveal.current.is_some() {
             state.touched = now;
         }
         if now - state.touched >= LEAVE {
@@ -1236,16 +1240,23 @@ impl App {
             return;
         }
         self.paint_strip(root, state, &layout, shown, max_scroll, p, now);
-        root.request_repaint_after(Duration::from_millis(
-            if state.drag.is_some()
-                || now - state.since < 0.2
-                || state.reveal.pending.map(|a| a.0) != state.reveal.current
-            {
-                16
-            } else {
-                65
-            },
-        ));
+        // Somebody reads the memo, or left the pointer there: whatever comes
+        // next comes with an event. A look now and then, should one be lost.
+        state.still = !moved
+            && !down
+            && state.drag.is_none()
+            && now - state.since >= 0.2
+            && (over_body || (on_band && state.reveal.current == hover));
+        root.request_repaint_after(Duration::from_millis(if state.still {
+            1000
+        } else if state.drag.is_some()
+            || now - state.since < 0.2
+            || state.reveal.pending.map(|a| a.0) != state.reveal.current
+        {
+            16
+        } else {
+            65
+        }));
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -859,6 +859,46 @@ fn an_idle_program_asks_for_no_frames() {
     }
 }
 
+/// The pointer lies on a tab, or on the memo it shows, while somebody reads
+/// or types elsewhere: whatever happens next comes with an event.
+#[test]
+fn a_pointer_that_lies_still_on_a_tab_or_its_memo_costs_next_to_nothing() {
+    let mut desk = Desk::new(&[Mode::Sticker, Mode::Sticker], true);
+    // The strip is a window of its own.
+    crate::ui::tests::windows_drawn(&desk.ctx, |_| {});
+    let wishes = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let asked = wishes.clone();
+    desk.ctx
+        .set_request_repaint_callback(move |i| asked.lock().unwrap().push(i.delay));
+    let wait = |desk: &mut Desk, at: Pos2, hit| {
+        desk.rest(3., (at.x, at.y), hit);
+        wishes.lock().unwrap().clear();
+        desk.rest(0.05, (at.x, at.y), hit);
+        let all = std::mem::take(&mut *wishes.lock().unwrap());
+        all.into_iter().min().unwrap_or(Duration::MAX)
+    };
+    desk.hover(0, 2);
+    let layout = Layout::new(&screen(), Side::Top, desk.app.desktop.edge, 2, 1.);
+    let tab = layout.unwrap().slot(0).center();
+    let on_tab = wait(&mut desk, tab, Some(TABS));
+    assert!(desk.shown(0));
+    let on_memo = wait(&mut desk, tab + vec2(0., 150.), hwnd(0));
+    assert!(desk.shown(0));
+    let long = Duration::from_millis(900);
+    assert!(on_tab > long && on_memo > long, "{on_tab:?} {on_memo:?}");
+    // The next frame comes when the pointer moves. There is as much time as
+    // ever for the way between the memo and its tab, and after that it hides.
+    for (at, hit) in [(tab, TABS), (tab + vec2(0., 150.), hwnd(0).unwrap())] {
+        desk.rest(3., (at.x, at.y), Some(hit));
+        desk.frame(0.9, (600., 700.), None, ELSEWHERE, false);
+        assert!(desk.shown(0), "it is gone at once");
+        desk.rest(0.3, (600., 700.), None);
+        assert!(desk.shown(0));
+    }
+    desk.away(1.);
+    assert!(!desk.shown(0));
+}
+
 /// The pointer and the monitors are looked at by a small thread, which wakes
 /// the program when there is something to do.
 #[test]

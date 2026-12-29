@@ -756,7 +756,10 @@ fn wider_user_wake_distance_is_preserved_and_restored_after_leave() {
         step_with_hit(&mut app, &mut state, t, pos2(650., 49.), None);
         assert!(state.lane.is_some());
     }
-    step_with_hit(&mut app, &mut state, 2., pos2(650., 50.), None);
+    // It lay there until now; from here on the leave delay counts.
+    for t in [2., 2.5] {
+        step_with_hit(&mut app, &mut state, t, pos2(650., 50.), None);
+    }
     assert!(state.lane.is_none());
     step_with_hit(&mut app, &mut state, 3., pos2(650., 49.), None);
     assert!(state.lane.is_some());
