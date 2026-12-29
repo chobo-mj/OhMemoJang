@@ -641,7 +641,6 @@ impl App {
             }
             if let Some(pair) = c.place {
                 self.place_project_note(c.id, pick_place(pair).1);
-                self.take_project_color(c.id);
             }
         }
         true
@@ -2930,6 +2929,87 @@ mod tests {
         let row = preview.rows.iter().find(|r| r.id == m[0]).unwrap();
         let place = row.project.chosen().unwrap();
         assert_eq!(place.folder, Some(base + 2));
+    }
+
+    /// Commands of all kinds, one after another, are taken back and done
+    /// again step by step.
+    #[test]
+    fn any_mix_of_commands_is_undone_and_redone_exactly() {
+        let mut seed = 0xD1B5_4A32_D192_ED03_u64;
+        let mut rnd = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 20) as usize % n
+        };
+        for round in 0..150 {
+            let mut a = app();
+            memos(&mut a, &["D 회의", "알파 둘", "베타 A 셋"]);
+            // New ones, which take the color of their project.
+            for _ in 0..3 {
+                let id = a.blank_note();
+                a.data.notes[id].title = "D 새 메모".into();
+            }
+            rule(&mut a, "회의", vec![title("회의")], to_folder(3));
+            let look = |a: &App| {
+                let colors: Vec<_> = a.data.notes.iter().map(|n| n.color).collect();
+                let mut own: Vec<_> = a
+                    .catalog
+                    .styles
+                    .project_colors
+                    .clone()
+                    .into_iter()
+                    .collect();
+                own.sort_unstable();
+                (state(a), colors, own)
+            };
+            let mut seen = vec![look(&a)];
+            let mut done = vec![];
+            while seen.len() < 15 {
+                let id = rnd(a.data.notes.len());
+                let edits = a.catalog.revamp.edits;
+                let what = rnd(7);
+                match what {
+                    0 => {
+                        let to = [None, Some(1), Some(3)][rnd(3)];
+                        a.catalog_batch_action(vec![id], BatchAction::Folder(to));
+                    }
+                    1 | 2 => {
+                        let to = [None, Some(0), Some(1)][rnd(3)];
+                        a.catalog_batch_action(vec![id], BatchAction::Project(to));
+                    }
+                    3 => {
+                        let color = [None, Some(style::PALETTE[rnd(20)])][rnd(4).min(1)];
+                        a.color_project(rnd(2), color);
+                    }
+                    4 => a.catalog_batch_action(vec![id], BatchAction::Complete(rnd(2) == 0)),
+                    5 => {
+                        let preview = a.revamp_suggest(rnd(2), Range::All);
+                        a.revamp_apply_suggestions(&preview);
+                    }
+                    _ => {
+                        let changes = a.revamp_color_plan(&[id]).changes;
+                        a.catalog_apply_new(Edit::NoteColors(changes));
+                    }
+                }
+                if a.catalog.revamp.edits != edits {
+                    done.push(what);
+                    seen.push(look(&a));
+                } else if look(&a) != *seen.last().unwrap() {
+                    panic!("{what} changed something that cannot be undone");
+                }
+            }
+            for _ in 0..2 {
+                for k in (0..seen.len() - 1).rev() {
+                    a.catalog_history(false);
+                    assert_eq!(look(&a), seen[k], "{round} {k} {done:?} {}", a.toast);
+                }
+                for want in &seen[1..] {
+                    a.catalog_history(true);
+                    assert_eq!(look(&a), *want, "{round} {done:?} {}", a.toast);
+                }
+            }
+        }
     }
 
     /// A workspace with memos that have a place to go.

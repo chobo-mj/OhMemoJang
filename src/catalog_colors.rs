@@ -87,10 +87,7 @@ impl App {
         if let Some(now) = change.now.map(style::rgb) {
             for &(id, was) in &change.memos {
                 let (from, to) = if forward { (was, now) } else { (now, was) };
-                let same = |n: &Note| !n.purged && n.color == from;
-                if self.data.notes.get(id).is_some_and(same) {
-                    self.data.notes[id].color = to;
-                }
+                self.give_color(id, from, to);
             }
         }
         let name = &self.data.projects[p];
@@ -103,6 +100,43 @@ impl App {
         };
         self.catalog_changed();
         true
+    }
+
+    /// The color of a memo that follows its project; one it got since stays.
+    pub(super) fn give_color(&mut self, id: usize, from: Color32, to: Color32) {
+        let same = |n: &Note| !n.purged && n.color == from;
+        if !self.data.notes.get(id).is_some_and(same) {
+            return;
+        }
+        self.data.notes[id].color = to;
+        let new = self.catalog.new_colors.get_mut(&id);
+        if let Some(new) = new.filter(|new| new.given == from) {
+            new.given = to;
+        }
+    }
+
+    /// `edit` with the colors new memos took from the project it just filed
+    /// them in, to be taken back with it.
+    pub(super) fn with_new_colors(&mut self, edit: Edit) -> Edit {
+        let filed: Vec<usize> = match &edit {
+            Edit::Project(changes) => changes.iter().map(|c| c.0).collect(),
+            #[cfg(feature = "catalog-revamp")]
+            Edit::Classify(changes) => changes.iter().map(|c| c.id).collect(),
+            _ => return edit,
+        };
+        let mut colors = Vec::new();
+        for id in filed {
+            let was = self.data.notes[id].color;
+            self.take_project_color(id);
+            let now = self.data.notes[id].color;
+            if was != now {
+                colors.push((id, was, now));
+            }
+        }
+        if colors.is_empty() {
+            return edit;
+        }
+        Edit::Filed(Box::new(edit), colors)
     }
 
     /// Remembers the color a memo was just made with.
