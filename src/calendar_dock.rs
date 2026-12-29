@@ -1062,7 +1062,10 @@ mod standing_tests {
         let texts = hand(&mut app, vec![]);
         let word = texts.iter().find(|t| t.0 == "제주도").unwrap().1.center();
         for first in [true, false] {
-            hand(&mut app, vec![Event::PointerMoved(word), button(word, true)]);
+            hand(
+                &mut app,
+                vec![Event::PointerMoved(word), button(word, true)],
+            );
             hand(&mut app, vec![button(word, false)]);
             let raised = [(); 4].map(|_| {
                 let out = dialog.run(Default::default(), |ctx| app.desktop_dialogs(ctx));
