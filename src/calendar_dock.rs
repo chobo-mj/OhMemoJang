@@ -1075,6 +1075,22 @@ mod standing_tests {
             assert!(raised.contains(&true), "opened first: {first}");
             assert!(!raised[3], "once is enough");
         }
+        // All of it is in sight, also with the largest letters.
+        for letters in [8., 10., 13., 16.] {
+            app.desktop.font_size = letters;
+            let ctx = egui::Context::default();
+            ctx.set_fonts(crate::program_fonts());
+            let windows = crate::ui::tests::windows_with_texts(&ctx, |ctx| {
+                app.theme(ctx);
+                app.desktop_dialogs(ctx);
+            });
+            let [(size, texts)] = &windows[..] else {
+                panic!("one window");
+            };
+            let last = texts.iter().map(|t| t.1.bottom()).fold(0., f32::max);
+            assert!(last < size.y - 12., "{last} of {size:?} at {letters}");
+        }
+        app.desktop.font_size = 10.;
         app.extra.vacations.rest();
 
         let cell = |app: &App, day| {

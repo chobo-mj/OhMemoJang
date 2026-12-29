@@ -583,7 +583,9 @@ impl App {
             return;
         };
         let (mut open, mut answer) = (true, None);
-        let size = [280., 92.];
+        // Its two rows grow with the letters of the program.
+        let larger = (self.desktop.font_size - 10.).max(0.);
+        let size = [280., 92. + 4. * larger];
         ui::dialog(
             ctx,
             "vacation",
