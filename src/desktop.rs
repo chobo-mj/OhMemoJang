@@ -1161,6 +1161,7 @@ impl App {
             }
         }
         self.schedule_dialog(ctx);
+        self.vacation_dialog(ctx);
         self.date_drop_dialog(ctx);
         self.shelve_dialog(ctx);
         let now = ctx.input(|i| i.time);

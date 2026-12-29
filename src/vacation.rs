@@ -100,6 +100,7 @@ pub fn loaded(saved: &[Vacation]) -> Vec<Vacation> {
 pub struct Vacations {
     pub list: Vec<Vacation>,
     edit: Option<Edit>,
+    asked: Option<Asked>,
     drag: Option<Drag>,
     /// The day whose buttons are shown below its line, not to cover the word.
     below: Option<(egui::ViewportId, NaiveDate)>,
@@ -112,6 +113,14 @@ struct Edit {
     first: NaiveDate,
     at: NaiveDate,
     before: String,
+    fresh: bool,
+}
+
+/// A word being written in a window of its own.
+struct Asked {
+    /// The first day of its box.
+    first: NaiveDate,
+    name: String,
     fresh: bool,
 }
 
@@ -137,6 +146,7 @@ impl Vacations {
     /// Nothing is being written or dragged any more.
     pub fn rest(&mut self) {
         self.edit = None;
+        self.asked = None;
         self.drag = None;
         self.below = None;
     }
@@ -151,6 +161,17 @@ impl Vacations {
     pub fn writing(&self, viewport: egui::ViewportId, day: NaiveDate) -> bool {
         (self.edit.as_ref()).is_some_and(|e| e.viewport == viewport && e.at == day)
     }
+}
+
+/// A word is written over right away, as when a file is renamed.
+fn select_all(ui: &egui::Ui, mut field: egui::text_edit::TextEditOutput, text: &str) {
+    field.response.request_focus();
+    let all = egui::text::CCursorRange::two(
+        egui::text::CCursor::new(0),
+        egui::text::CCursor::new(text.chars().count()),
+    );
+    field.state.cursor.set_char_range(Some(all));
+    field.state.store(ui.ctx(), field.response.id);
 }
 
 /// The part of a box in one row of the calendar.
@@ -232,7 +253,6 @@ impl App {
     pub(crate) fn vacation_strips(&mut self, ui: &mut egui::Ui, grid: Grid) -> Vec<Strip> {
         self.vacation_drag_step(ui, grid);
         let viewport = ui.ctx().viewport_id();
-        let standing = self.cal.painting && self.cal.standing_active();
         let can_move = self.stand_allows(StandFeature::Move);
         let can_ask = self.stand_allows(StandFeature::Band);
         let tiles = ui::variant(ui) == 2;
@@ -287,7 +307,7 @@ impl App {
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 if can_ask {
                     crate::float::context_menu(&response, 150., |ui| {
-                        if !standing && ui.button("이름 바꾸기").clicked() {
+                        if ui.button("이름 바꾸기").clicked() {
                             rename = Some((v.first, grid.cell(from).0));
                             ui.close_menu();
                         }
@@ -318,10 +338,9 @@ impl App {
                         start = Some((v.clone(), Kind::Move(grid.day(at))));
                     }
                 }
-                // Its ends, as those of a schedule. The desktop's calendar
-                // only moves them.
+                // Its ends, as those of a schedule.
                 for (open, left) in [(opens, true), (closes, false)] {
-                    if !open || standing {
+                    if !open || !can_move {
                         continue;
                     }
                     let mut edge = rect;
@@ -474,23 +493,20 @@ impl App {
     pub(crate) fn vacation_words(&mut self, ui: &mut egui::Ui, grid: Grid, strips: &[Strip]) {
         self.word_editor(ui, grid, strips);
         let viewport = ui.ctx().viewport_id();
-        let standing = self.cal.painting && self.cal.standing_active();
+        let can_ask = self.stand_allows(StandFeature::Band);
         let can_move = self.stand_allows(StandFeature::Move);
         for strip in strips {
-            if strip.pointed() && !standing && !self.extra.vacations.dragging() {
+            if strip.pointed() && can_ask && !self.extra.vacations.dragging() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
             } else if !strip.told && can_move {
-                strip.response.clone().on_hover_text(if standing {
-                    "끌어서 옮겨요"
-                } else {
-                    "끌어서 옮기고, 끝을 끌어 늘려요"
-                });
+                let tip = "끌어서 옮기고, 끝을 끌어 늘려요";
+                strip.response.clone().on_hover_text(tip);
             }
             let Some(at) = strip.response.interact_pointer_pos() else {
                 continue;
             };
             if strip.response.clicked() {
-                if strip.word.is_some_and(|w| w.contains(at)) && !standing {
+                if strip.word.is_some_and(|w| w.contains(at)) && can_ask {
                     self.finish_word();
                     let day = grid.cell(strip.from).0;
                     self.write_word(viewport, strip.first, day);
@@ -529,15 +545,22 @@ impl App {
 
     fn write_word(&mut self, viewport: egui::ViewportId, first: NaiveDate, at: NaiveDate) {
         let own = self.extra.vacations.on(first).filter(|v| v.first == first);
-        if let Some(before) = own.map(|v| v.name.clone()) {
-            self.extra.vacations.edit = Some(Edit {
-                viewport,
-                first,
-                at,
-                before,
-                fresh: true,
-            });
+        let Some(name) = own.map(|v| v.name.clone()) else {
+            return;
+        };
+        let fresh = true;
+        if self.cal.painting && self.cal.standing_active() {
+            // The calendar on the desktop never has the keyboard.
+            self.extra.vacations.asked = Some(Asked { first, name, fresh });
+            return;
         }
+        self.extra.vacations.edit = Some(Edit {
+            viewport,
+            first,
+            at,
+            before: name,
+            fresh,
+        });
     }
     /// The word stays as it is now written.
     fn finish_word(&mut self) {
@@ -551,6 +574,46 @@ impl App {
                 let list = joined(list.clone());
                 self.vacations_now(list, None);
             }
+        }
+    }
+    /// The window a word is written in for the calendar on the desktop.
+    pub(crate) fn vacation_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut asked) = self.extra.vacations.asked.take() else {
+            return;
+        };
+        let (mut open, mut answer) = (true, None);
+        let size = [280., 92.];
+        ui::dialog(ctx, "vacation", "휴가 이름", size, true, &mut open, |ui| {
+            let field = egui::TextEdit::singleline(&mut asked.name)
+                .hint_text(WORD)
+                .char_limit(60)
+                .margin(egui::Margin::symmetric(10, 7))
+                .desired_width(f32::INFINITY);
+            let out = field.show(ui);
+            if std::mem::take(&mut asked.fresh) {
+                select_all(ui, out, &asked.name);
+            } else if out.response.lost_focus() {
+                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                answer = enter.then_some(true);
+            }
+            let (save, cancel) = ui::dialog_buttons(ui, "저장", "취소");
+            answer = match (save, cancel) {
+                (true, _) => Some(true),
+                (_, true) => Some(false),
+                _ => answer,
+            };
+        });
+        match answer {
+            Some(true) => {
+                let mut list = self.extra.vacations.list.clone();
+                if let Some(v) = list.iter_mut().find(|v| v.first == asked.first) {
+                    v.name = asked.name;
+                    v.name = v.word().to_owned();
+                    self.vacations_now(joined(list), None);
+                }
+            }
+            None if open => self.extra.vacations.asked = Some(asked),
+            _ => {}
         }
     }
     fn word_editor(&mut self, ui: &mut egui::Ui, grid: Grid, strips: &[Strip]) {
@@ -596,7 +659,7 @@ impl App {
         look.text_cursor.stroke.color = Color32::WHITE;
         look.selection.bg_fill = Color32::from_white_alpha(70);
         look.selection.stroke.color = Color32::WHITE;
-        let mut out = egui::TextEdit::singleline(&mut v.name)
+        let out = egui::TextEdit::singleline(&mut v.name)
             .id_salt(("vacation_word", first))
             .font(FontId::proportional(11.5))
             .text_color(Color32::WHITE)
@@ -608,14 +671,7 @@ impl App {
             .show(&mut inside);
         let id = out.response.id;
         if edit.fresh {
-            out.response.request_focus();
-            // Written over right away, as when a file is renamed.
-            let all = egui::text::CCursorRange::two(
-                egui::text::CCursor::new(0),
-                egui::text::CCursor::new(v.name.chars().count()),
-            );
-            out.state.cursor.set_char_range(Some(all));
-            out.state.store(ui.ctx(), id);
+            select_all(ui, out, &v.name);
         } else if out.response.lost_focus() || !ui.memory(|m| m.has_focus(id)) {
             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 v.name = before;

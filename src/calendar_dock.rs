@@ -971,6 +971,138 @@ mod standing_tests {
         }
     }
 
+    /// The calendar on the desktop never has the keyboard: the word of a
+    /// vacation is asked for in a small window there. The rest is as anywhere.
+    #[test]
+    fn a_vacation_on_the_desktop_is_named_and_pulled_longer() {
+        use crate::date_line::tests::grid_frame;
+        use egui::{Event, PointerButton};
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+        let mut app = App::sample(day);
+        app.data.notes = vec![].into();
+        app.toggle_vacation(day);
+        app.cal.standing = Some(Standing { hwnd: 0 });
+        app.cal.painting = true;
+        let ctx = egui::Context::default();
+        let hand = |app: &mut App, events| grid_frame(app, &ctx, Vec2::new(900., 760.), events);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let list = |app: &App| {
+            let list = &app.extra.vacations.list;
+            list.iter()
+                .map(|v| (v.first, v.last, v.name.clone()))
+                .collect::<Vec<_>>()
+        };
+        let dialog = egui::Context::default();
+        let ask = |app: &mut App, events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let out = dialog.run(input, |ctx| app.desktop_dialogs(ctx));
+            crate::date_line::tests::texts(&out)
+        };
+        for (keep, name) in [(false, "휴가"), (true, "제주도")] {
+            hand(&mut app, vec![]);
+            let texts = hand(&mut app, vec![]);
+            let word = texts.iter().find(|t| t.0 == "휴가").unwrap().1.center();
+            hand(&mut app, vec![Event::PointerMoved(word)]);
+            hand(&mut app, vec![button(word, true)]);
+            hand(&mut app, vec![button(word, false)]);
+            for _ in 0..3 {
+                ask(&mut app, vec![]);
+            }
+            // The word is selected: it is written over.
+            let texts = ask(&mut app, vec![Event::Text("제주도".into())]);
+            assert!(texts.iter().any(|t| t.0 == "휴가 이름"));
+            if keep {
+                let enter = Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                };
+                ask(&mut app, vec![enter]);
+            } else {
+                let cancel = texts.iter().find(|t| t.0 == "취소").unwrap();
+                for events in crate::picture::Camera::click(cancel.1.center()) {
+                    ask(&mut app, events);
+                }
+            }
+            assert_eq!(list(&app), [(day, day, name.to_owned())]);
+            assert!(ask(&mut app, vec![]).is_empty(), "it is closed");
+        }
+
+        let cell = |app: &App, day| {
+            let cells = &app.cal_cells.values().next().unwrap().1;
+            cells.iter().find(|c| c.1 == day).unwrap().0
+        };
+        let later = day + chrono::Duration::days(2);
+        let from = cell(&app, day).right_top() + Vec2::new(-4., 15.);
+        let to = cell(&app, later).center_top() + Vec2::new(0., 15.);
+        hand(&mut app, vec![Event::PointerMoved(from)]);
+        hand(&mut app, vec![button(from, true)]);
+        hand(&mut app, vec![Event::PointerMoved(to)]);
+        hand(&mut app, vec![]);
+        hand(&mut app, vec![button(to, false)]);
+        assert_eq!(list(&app), [(day, later, "제주도".to_owned())]);
+    }
+
+    /// The pointer on a vacation of the calendar on the desktop, and the
+    /// window in which its word is written.
+    #[test]
+    #[ignore]
+    fn vacation_on_the_desktop_pictures() {
+        use crate::picture::Camera;
+        const CALENDAR: &str = "OhMemoJang · 캘린더";
+        for dark in [false, true] {
+            let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+            let mut app = App::sample(day);
+            app.dark = dark;
+            app.toggle_vacation(day);
+            app.toggle_vacation(day + chrono::Duration::days(1));
+            app.cal.read_place(&crate::storage::SettingsRec {
+                cal_state: 1,
+                cal_px: Some([0., 0., 860., 720.]),
+                ..Default::default()
+            });
+            app.cal.standing = Some(Standing { hwnd: 0 });
+            let mut cam = Camera::new(Vec2::splat(100.));
+            let run = |app: &mut App, cam: &mut Camera, events| {
+                cam.send(CALENDAR, events);
+                cam.frame(vec![], |ctx| {
+                    app.theme(ctx);
+                    app.calendar_dock(ctx);
+                    app.desktop_dialogs(ctx);
+                });
+            };
+            for _ in 0..3 {
+                run(&mut app, &mut cam, vec![]);
+            }
+            let cells = &app.cal_cells.values().next().unwrap().1;
+            let cell = cells.iter().find(|c| c.1 == day).unwrap().0;
+            // It is known in pixels, two of them to a point here.
+            let word = cell.min / 2. + Vec2::new(40., 20.);
+            for _ in 0..3 {
+                run(&mut app, &mut cam, vec![egui::Event::PointerMoved(word)]);
+            }
+            let name = |n: &str| format!("desk_{n}{}", if dark { "_dark" } else { "" });
+            cam.save(CALENDAR, &name("vacation"));
+            for events in Camera::click(word) {
+                run(&mut app, &mut cam, events);
+            }
+            for _ in 0..3 {
+                run(&mut app, &mut cam, vec![]);
+            }
+            cam.save("휴가 이름", &name("vacation_word"));
+        }
+    }
+
     #[test]
     fn the_standing_calendar_lets_through_only_what_is_turned_on() {
         let mut app = App::sample(chrono::NaiveDate::from_ymd_opt(2026, 11, 20).unwrap());
