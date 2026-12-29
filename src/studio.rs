@@ -1341,9 +1341,7 @@ impl App {
             .windows
             .values()
             .filter(|w| {
-                w.open
-                    && w.dock.is_none()
-                    && matches!(w.mode, Mode::Sticker | Mode::Title | Mode::Swatch)
+                w.on_desktop() && matches!(w.mode, Mode::Sticker | Mode::Title | Mode::Swatch)
             })
             .filter_map(|w| w.hwnd)
             .collect()

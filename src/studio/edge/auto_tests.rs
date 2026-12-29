@@ -763,6 +763,19 @@ fn one_that_is_out_is_drawn_and_one_in_its_tab_is_not() {
 }
 
 #[test]
+fn a_pinned_memo_of_a_tab_is_one_of_the_stickers_on_the_desktop() {
+    let mut desk = Desk::new(&[Mode::Sticker, Mode::Sticker, Mode::Sticker], true);
+    desk.w(2).leave_edge(false);
+    desk.app.data.notes[0].topmost = true;
+    desk.away(2.);
+    // Win+D keeps it in sight like any other, and new windows do not cover
+    // it; the one in its tab is not there.
+    assert_eq!(desk.app.memo_windows(), [1000, 1002]);
+    let seen: Vec<_> = (0..3).map(|id| desk.w(id).on_desktop()).collect();
+    assert_eq!(seen, [true, false, true]);
+}
+
+#[test]
 fn a_folded_and_pinned_memo_is_found_where_it_was_after_a_restart() {
     let mut desk = Desk::new(&[Mode::Sticker], true);
     desk.app.desktop.edge.hide_folded = true;
