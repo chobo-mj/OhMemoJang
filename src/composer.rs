@@ -826,8 +826,19 @@ impl Document {
             spans: t.spans.clone(),
         };
         let added = with.chars().count();
+        // In one go: a long memo can hold thousands of them.
+        let mut text = String::with_capacity(t.body.len());
+        let (mut rest, mut at) = (t.body.as_str(), 0);
+        for r in ranges {
+            let (kept, from) = rest.split_at(char_byte(rest, r.start - at));
+            text.push_str(kept);
+            text.push_str(with);
+            rest = &from[char_byte(from, r.len())..];
+            at = r.end;
+        }
+        text.push_str(rest);
+        t.body = text;
         for r in ranges.iter().rev() {
-            replace_chars(&mut t.body, r.clone(), with);
             crate::catalog::remap_spans(&mut t.spans, r.start, r.end, added);
         }
         self.first_tab_changed |= tab == 0;
@@ -6707,6 +6718,44 @@ mod tests {
         frame(&mut doc, None, false);
         // The next one is for the text: its lines move.
         assert_eq!(frame(&mut doc, Some(Key::Tab), false), "  가나 다\n  라");
+    }
+    #[test]
+    fn replacing_everywhere_in_a_long_memo_is_done_at_once() {
+        let line = "사과와 배, 사과 두 개 🙂 https://a.b\n";
+        let mut doc = Document::default();
+        doc.tabs[0].body = line.repeat(8000);
+        let bold = Format {
+            bold: true,
+            ..Default::default()
+        };
+        // The second word of the first and of the last line.
+        let last = line.chars().count() * 7999;
+        doc.tabs[0].spans = [0, last]
+            .map(|at| Span {
+                range: at + 7..at + 9,
+                format: bold.clone(),
+            })
+            .into();
+        let before = doc.tabs[0].clone();
+        let found = crate::catalog::find_ranges(&before.body, "사과");
+        assert_eq!(found.len(), 16_000);
+        let start = std::time::Instant::now();
+        doc.replace_ranges(0, &found, "감", 0.);
+        assert!(start.elapsed().as_secs_f32() < 5., "{:?}", start.elapsed());
+        let tab = &doc.tabs[0];
+        assert_eq!(tab.body, before.body.replace("사과", "감"));
+        let at = |k: usize| tab.spans[k].range.clone();
+        assert_eq!((at(0), at(1)), (6..7, last - 2 * 7999 + 6..last - 2 * 7999 + 7));
+        doc.undo();
+        assert_eq!(doc.tabs[0].body, before.body);
+        assert_eq!(doc.tabs[0].spans, before.spans);
+        // Next to each other, at both ends, and with nothing.
+        doc.tabs[0].body = "가가나가".into();
+        doc.tabs[0].spans.clear();
+        doc.replace_ranges(0, &[0..1, 1..2, 3..4], "", 0.);
+        assert_eq!(doc.tabs[0].body, "나");
+        doc.replace_ranges(0, &[], "x", 0.);
+        assert_eq!(doc.tabs[0].body, "나");
     }
     #[test]
     fn the_font_dialog_starts_from_what_every_selected_character_shares() {
