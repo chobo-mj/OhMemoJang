@@ -44,6 +44,7 @@ mod storage;
 mod studio;
 mod system;
 mod table_edit;
+mod table_picture;
 mod toast;
 mod trash_groups;
 mod tray;

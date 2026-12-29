@@ -363,7 +363,7 @@ impl App {
             };
             let mut response = None;
             let mut pin = false;
-            let estimate = table.cells.len() as f32 * 27. + 66.;
+            let estimate = table.cells.len() as f32 * 33. + 66.;
             crate::lists::lazy_row(ui, ("content_table", key), estimate, false, |ui| {
                 let source_title = format!("{} · {}", n.title, tab.title);
                 let pinned = self.extra.pinned_content.contains(&key.pin());
@@ -722,8 +722,10 @@ impl App {
             }
             ContentAction::CopyTableImage => {
                 let (i, t, b) = sources[0];
-                if let Block::Table(table) = &self.data.notes[i].document.tabs[t].blocks[b] {
-                    self.toast = table_image(table)
+                let document = &self.data.notes[i].document;
+                if let Block::Table(table) = &document.tabs[t].blocks[b] {
+                    let fonts = (ui.ctx()).fonts(|f| f.lock().fonts.definitions().clone());
+                    self.toast = crate::table_picture::draw(table, document, fonts)
                         .and_then(|image| {
                             copy_rgba(
                                 image.width() as usize,
@@ -1020,137 +1022,6 @@ fn save_icon(ui: &mut egui::Ui) -> egui::Response {
     r.on_hover_text("다른 이름으로 저장")
 }
 
-/// Letters for the picture of a table: outlines are read from the font file
-/// one by one as they are needed, and the font is let go with the picture.
-struct Letters {
-    font: ab_glyph::FontVec,
-    /// Pixels per em.
-    size: f32,
-}
-impl Letters {
-    fn new(size: f32) -> Option<Self> {
-        let bytes = std::fs::read("C:/Windows/Fonts/malgun.ttf").ok()?;
-        let font = ab_glyph::FontVec::try_from_vec(bytes).ok()?;
-        Some(Self { font, size })
-    }
-    fn scale(&self) -> ab_glyph::PxScale {
-        use ab_glyph::Font;
-        let em = self.font.units_per_em().unwrap_or(1000.);
-        ab_glyph::PxScale::from(self.size * self.font.height_unscaled() / em)
-    }
-    fn advance(&self, ch: char) -> f32 {
-        use ab_glyph::{Font, ScaleFont};
-        let font = self.font.as_scaled(self.scale());
-        font.h_advance(font.glyph_id(ch))
-    }
-    fn lines(&self, text: &str, width: f32) -> Vec<String> {
-        let mut lines = vec![];
-        let mut line = String::new();
-        let mut advance = 0.;
-        for ch in text.chars().filter(|c| *c != '\r') {
-            if ch == '\n' {
-                lines.push(std::mem::take(&mut line));
-                advance = 0.;
-                continue;
-            }
-            let step = self.advance(ch);
-            if advance + step > width && !line.is_empty() {
-                lines.push(std::mem::take(&mut line));
-                advance = 0.;
-            }
-            line.push(ch);
-            advance += step;
-        }
-        lines.push(line);
-        lines
-    }
-    fn draw(&self, image: &mut image::RgbaImage, text: &str, x: u32, y: u32) {
-        use ab_glyph::{point, Font};
-        let mut left = x as f32;
-        for ch in text.chars() {
-            let glyph = self
-                .font
-                .glyph_id(ch)
-                .with_scale_and_position(self.scale(), point(left.round(), y as f32 + self.size));
-            if let Some(shape) = self.font.outline_glyph(glyph) {
-                let at = shape.px_bounds().min;
-                shape.draw(|dx, dy, cover| {
-                    let (px, py) = (at.x as i32 + dx as i32, at.y as i32 + dy as i32);
-                    if px < 0 || py < 0 {
-                        return;
-                    }
-                    let Some(p) = image.get_pixel_mut_checked(px as u32, py as u32) else {
-                        return;
-                    };
-                    let cover = cover.clamp(0., 1.);
-                    for c in 0..3 {
-                        p[c] = (p[c] as f32 * (1. - cover) + 48. * cover) as u8;
-                    }
-                });
-            }
-            left += self.advance(ch);
-        }
-    }
-}
-
-fn table_image(table: &Table) -> Result<image::RgbaImage, String> {
-    let letters = Letters::new(17.).ok_or("표 이미지 복사에 필요한 글꼴을 읽지 못했어요")?;
-    let columns = table.cells.iter().map(Vec::len).max().unwrap_or(0);
-    if columns == 0 || table.cells.is_empty() || columns > 20 || table.cells.len() > 100 {
-        return Err("복사할 표의 크기를 확인해 주세요".into());
-    }
-    let width = 180u32;
-    let rows: Vec<Vec<Vec<String>>> = table
-        .cells
-        .iter()
-        .map(|row| {
-            row.iter()
-                .map(|c| letters.lines(&c.text, width as f32 - 18.))
-                .collect()
-        })
-        .collect();
-    let heights: Vec<_> = rows
-        .iter()
-        .map(|r| (r.iter().map(Vec::len).max().unwrap_or(1) as u32 * 23 + 16).max(40))
-        .collect();
-    let total: u32 = heights.iter().sum::<u32>() + 1;
-    if total > 8192 {
-        return Err("표가 너무 길어 이미지로 복사할 수 없어요. 표로 복사를 사용해 주세요".into());
-    }
-    let line = image::Rgba([205, 205, 200, 255]);
-    let mut image = image::RgbaImage::from_pixel(
-        columns as u32 * width + 1,
-        total,
-        image::Rgba([255, 254, 252, 255]),
-    );
-    let mut top = 0;
-    for (row, height) in rows.iter().zip(&heights) {
-        for (ci, cell) in row.iter().enumerate() {
-            for (li, text) in cell.iter().enumerate() {
-                letters.draw(
-                    &mut image,
-                    text,
-                    ci as u32 * width + 9,
-                    top + 8 + li as u32 * 23,
-                );
-            }
-        }
-        top += height;
-        for x in 0..image.width() {
-            image.put_pixel(x, top, line);
-        }
-    }
-    for x in (0..=columns).map(|c| c as u32 * width) {
-        for y in 0..image.height() {
-            image.put_pixel(x, y, line);
-        }
-    }
-    for x in 0..image.width() {
-        image.put_pixel(x, 0, line);
-    }
-    Ok(image)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1252,9 +1123,6 @@ mod tests {
         assert!(html.contains("&lt;script&gt;&amp;&quot;"));
         assert!(!html.contains("<script>"));
         assert!(table.tsv().contains("마지막 열"));
-        let image = table_image(&table).unwrap();
-        assert_eq!(image.width(), 721);
-        assert!(image.height() >= 81);
     }
     #[test]
     fn collection_excludes_locked_deleted_and_hidden_project_sources() {
