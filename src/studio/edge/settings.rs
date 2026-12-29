@@ -13,6 +13,10 @@ pub struct Settings {
     ends: [f32; 2],
     pub wake_px: u8,
     pub drop_px: u8,
+    /// A memo opened from its tab goes back there once it is not used.
+    pub auto_hide: bool,
+    /// Folded memos go into tabs by themselves.
+    pub hide_folded: bool,
 }
 
 impl Default for Settings {
@@ -26,6 +30,8 @@ impl Default for Settings {
             ends: [100., 24.],
             wake_px: 1,
             drop_px: 100,
+            auto_hide: true,
+            hide_folded: false,
         }
     }
 }
@@ -43,6 +49,12 @@ impl Settings {
             };
         }
         self
+    }
+    pub(in crate::studio) fn auto(self) -> bool {
+        self.enabled && self.auto_hide
+    }
+    pub(super) fn folded(self) -> bool {
+        self.auto() && self.hide_folded
     }
     pub(super) fn size(self, side: Side) -> Vec2 {
         if self.manual {
@@ -167,6 +179,8 @@ impl Settings {
         if ui.button("처음 값으로").clicked() {
             *self = Self {
                 enabled: self.enabled,
+                auto_hide: self.auto_hide,
+                hide_folded: self.hide_folded,
                 ..Self::default()
             };
         }
@@ -180,7 +194,7 @@ impl crate::App {
             ui,
             &mut self.desktop.edge.enabled,
             "화면 끝에 메모 숨기기",
-            "스티커를 화면 끝으로 끌어 놓으면 탭으로 접혀요.\n탭에 마우스를 올리면 펼쳐지고, 압정으로 고정하면 다시 창이 돼요.",
+            "스티커를 화면 끝으로 끌어 놓으면 탭으로 접혀요.\n탭에 마우스를 올리면 펼쳐지고, 메뉴의 ‘탭에서 꺼내기’로 다시 창이 돼요.",
         );
         if !self.desktop.edge.enabled {
             return;
@@ -194,7 +208,22 @@ impl crate::App {
             ui.ctx().request_repaint();
         }
         ui.add_space(6.);
-        self.desktop.edge.details(ui);
+        let edge = &mut self.desktop.edge;
+        crate::ui::toggle_row(
+            ui,
+            &mut edge.auto_hide,
+            "자동 숨기기",
+            "탭에서 꺼내 옮기거나 쓰던 메모가, 다 쓰면 제 탭으로 돌아가요.\n압정으로 고정한 동안에는 숨지 않아요.",
+        );
+        if edge.auto_hide {
+            crate::ui::toggle_row(
+                ui,
+                &mut edge.hide_folded,
+                "접은 메모도 숨기기",
+                "제목 한 줄이나 색상 상자로 접은 메모가 가까운 화면 끝에 숨어요.\n탭에 마우스를 올리면 펼쳐진 크기로 보여요.",
+            );
+        }
+        edge.details(ui);
     }
 }
 

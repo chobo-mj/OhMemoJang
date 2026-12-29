@@ -1,5 +1,8 @@
 //! Dock membership belongs to the saved window. A single transient strip
 //! and at most one revealed sticker belong to the current workspace.
+mod auto;
+#[cfg(test)]
+mod auto_tests;
 mod native;
 pub(crate) use native::screens;
 mod settings;
@@ -7,6 +10,7 @@ mod settings;
 mod tests;
 use super::{Mode, StickerDrag, Window};
 use crate::App;
+pub(super) use auto::Stay;
 use eframe::egui::{self, Pos2, Rect, Vec2};
 use serde::{Deserialize, Serialize};
 pub use settings::Settings;
@@ -79,6 +83,12 @@ pub struct Dock {
     /// for now (switched off, a remote session).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     home: Option<(String, Side, usize)>,
+    /// Where the user dragged it to: it opens there, not beside its tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    at: Option<[i32; 2]>,
+    /// Hidden because it is folded, not because it was put here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    folded: bool,
 }
 
 impl Window {
@@ -105,11 +115,16 @@ impl Window {
     /// Disable/reopen restores the stored window. Pin, unfold, edit and
     /// manual undock keep the user's current choice at the revealed position.
     pub(super) fn leave_edge(&mut self, restore: bool) {
-        if self.dock.is_none() {
+        let Some(d) = &self.dock else {
             return;
-        }
-        if restore {
+        };
+        // One that is out of its tab stays where the user has it.
+        if restore && (d.folded || !self.stay.out) {
+            let at = d.at;
             self.end_preview();
+            if let Some([x, y]) = at.filter(|_| !self.is_folded()) {
+                self.last_pos = Some(egui::pos2(x as f32, y as f32));
+            }
             self.place = self.last_pos;
             self.fit_place = true;
             self.center = self.place.is_none();
@@ -117,6 +132,7 @@ impl Window {
         self.dock = None;
         self.edge_preview = None;
         self.edge_busy = false;
+        self.stay = Stay::default();
     }
 }
 
@@ -166,6 +182,20 @@ impl Screen {
     fn takes(&self, side: Side) -> bool {
         !self.off[side as usize]
             && side.axis(self.work.max) - side.axis(self.work.min) > 2. * CORNER
+    }
+    /// The side with the smallest gap to `rect` that takes memos.
+    fn nearest_to(&self, rect: Rect) -> Option<Side> {
+        let r = self.work;
+        let gap = |side: Side| match side {
+            Side::Left => rect.left() - r.left(),
+            Side::Right => r.right() - rect.right(),
+            Side::Top => rect.top() - r.top(),
+            Side::Bottom => r.bottom() - rect.bottom(),
+        };
+        Side::ALL
+            .into_iter()
+            .filter(|&side| self.takes(side))
+            .min_by(|&a, &b| gap(a).total_cmp(&gap(b)))
     }
     /// The side nearest to `p` that takes memos.
     fn nearest(&self, p: Pos2) -> Option<Side> {
@@ -359,12 +389,15 @@ fn commit(windows: &mut BTreeMap<usize, Window>, id: usize, lane: &Lane, slot: u
                 .as_ref()
                 .and_then(|d| d.restore)
                 .or_else(|| w.last_pos.map(|p| [p.x.round() as i32, p.y.round() as i32]));
+            let (at, folded) = w.dock.as_ref().map_or((None, false), |d| (d.at, d.folded));
             w.dock = Some(Dock {
                 monitor: lane.monitor.clone(),
                 side: lane.side,
                 order,
                 restore,
                 home: None,
+                at,
+                folded,
             });
         }
     }
@@ -450,8 +483,26 @@ struct Reveal {
     pending: Option<(usize, f64)>,
     current: Option<usize>,
     touched: f64,
+    /// Where the current one is shown, if that is away from its tab, and how
+    /// near the pointer has come to it: on its way there it stays.
+    apart: Option<(Rect, f32)>,
 }
 impl Reveal {
+    fn approached(&mut self, p: Pos2, on_tab: bool) -> bool {
+        let Some((rect, reach)) = &mut self.apart else {
+            return false;
+        };
+        if on_tab {
+            *reach = f32::INFINITY;
+            return false;
+        }
+        let away = rect.distance_to_pos(p);
+        let nearer = away + 1. < *reach;
+        if nearer {
+            *reach = away;
+        }
+        nearer
+    }
     fn update(&mut self, hover: Option<usize>, hold: bool, now: f64) {
         if hold {
             self.touched = now;
@@ -462,13 +513,21 @@ impl Reveal {
             self.pending = hover.map(|id| (id, now));
         }
         if let Some((id, since)) = self.pending {
-            if self.current.is_some() || now - since >= REVEAL {
+            // Other tabs may lie on the way to one that is shown elsewhere.
+            let at_once = self.current.is_some() && self.apart.is_none();
+            if at_once || now - since >= REVEAL {
                 self.current = Some(id);
                 self.touched = now;
             }
         }
-        if now - self.touched >= LEAVE {
+        let leave = if self.apart.is_some() {
+            auto::AWAY
+        } else {
+            LEAVE
+        };
+        if now - self.touched >= leave {
             self.current = None;
+            self.apart = None;
         }
     }
 }
@@ -487,6 +546,8 @@ struct Pointer {
     pos: Pos2,
     down: bool,
     hit: Option<isize>,
+    /// The window with the keyboard.
+    front: Option<isize>,
 }
 
 #[derive(Default)]
@@ -573,9 +634,15 @@ impl Runtime {
                 .spawn(move || {
                     let mut previous = None;
                     let mut was_inside = false;
+                    let mut front = native::front();
                     while let Err(mpsc::RecvTimeoutError::Timeout) =
                         rx.recv_timeout(Duration::from_millis(32))
                     {
+                        // A memo hides once another window has the keyboard.
+                        let now = native::front();
+                        if std::mem::replace(&mut front, now) != now {
+                            crate::wake::now();
+                        }
                         let pos = crate::system::cursor_pos();
                         if previous != pos {
                             previous = pos;
@@ -657,12 +724,20 @@ impl App {
             w.menu = None;
             w.edge_busy = false;
             w.native.cancel();
+            w.stay = Stay::default();
+            if let Some(d) = &mut w.dock {
+                d.at = None;
+            }
             commit(&mut self.studio.windows, d.note, &lane, usize::MAX);
             self.studio.edge.dismiss();
             self.studio.edge.blocked_at = Some(p);
             true
         } else {
-            w.leave_edge(false);
+            if cfg.auto() && w.dock.is_some() {
+                w.stay = Stay::moved();
+            } else {
+                w.leave_edge(false);
+            }
             false
         }
     }
@@ -700,6 +775,8 @@ impl App {
             order,
             restore: w.last_pos.map(|p| [p.x.round() as i32, p.y.round() as i32]),
             home: None,
+            at: None,
+            folded: false,
         });
         w.edge_busy = false;
         self.studio.edge.dismiss();
@@ -733,12 +810,23 @@ impl App {
                     self.extra.completion_scope = None;
                 }
             }
+            let locked = note.is_some_and(|n| n.locked);
+            if cfg.auto() && w.open && !locked {
+                let dragged = self.studio.drag.as_ref().is_some_and(|d| d.note == i);
+                let topmost = note.is_some_and(|n| n.topmost);
+                w.follow_member(cfg, &state, i, topmost, dragged);
+                any |= w.dock.is_some();
+                continue;
+            }
+            let folded = w.dock.as_ref().is_some_and(|d| d.folded);
             let eligible = cfg.enabled
                 && w.open
                 && w.mode != Mode::Editor
+                && !w.stay.out
+                && !folded
                 && note.is_some_and(|n| !n.topmost && !n.locked);
             if !eligible {
-                w.leave_edge(!cfg.enabled || !w.open || w.edge_preview.is_none());
+                w.leave_edge(!cfg.enabled || !w.open || folded || w.edge_preview.is_none());
                 if cfg.enabled && w.open && note.is_some_and(|n| n.topmost && !n.locked) {
                     // Also handle pinning a folded tab via the main shortcut.
                     w.sticker();
@@ -747,6 +835,7 @@ impl App {
                 any = true;
             }
         }
+        any |= self.any_foldable();
         if cfg.enabled && self.studio.drag.is_some() {
             self.edge_drop_hint(root, &mut state);
         }
@@ -779,6 +868,7 @@ impl App {
                 pos: p,
                 down: crate::system::left_button_down(),
                 hit: native::under_pointer(p),
+                front: native::front(),
             };
             self.edge_input(root, &mut state, now, sample);
         } else {
@@ -843,6 +933,12 @@ impl App {
     }
 
     fn edge_modal(&self) -> bool {
+        self.edge_dialog() || (self.desktop.popup && self.alarms.waiting())
+    }
+
+    /// A menu or dialog is open: it may belong to a memo of a tab, and would
+    /// go with its window.
+    fn edge_dialog(&self) -> bool {
         self.studio
             .windows
             .values()
@@ -866,7 +962,6 @@ impl App {
             || self.desktop.size_probe
             || self.desktop.swatch_probe
             || self.desktop.title_probe
-            || (self.desktop.popup && self.alarms.waiting())
             || self.pending_date_drop.is_some()
             || self.extra.tutorial != 0
     }
@@ -898,7 +993,10 @@ impl App {
 
     fn edge_input(&mut self, root: &egui::Context, state: &mut Runtime, now: f64, sample: Pointer) {
         let cfg = self.desktop.edge;
-        let Pointer { pos: p, down, hit } = sample;
+        self.hide_unused(root, state, now, &sample);
+        let Pointer {
+            pos: p, down, hit, ..
+        } = sample;
         let modal = self.edge_modal();
         let body = state
             .reveal
@@ -909,6 +1007,12 @@ impl App {
             state.reveal = Reveal::default();
         }
         let over_body = body.is_some_and(|w| hit.is_some() && w.hwnd == hit);
+        let over_memo = over_body
+            || self
+                .studio
+                .windows
+                .values()
+                .any(|w| w.stay.out && hit.is_some() && w.hwnd == hit);
         let busy = body.is_some_and(|w| w.edge_busy);
         let carrying = self.studio.drag.is_some() || self.drag.is_some();
         let blocked = modal
@@ -944,7 +1048,7 @@ impl App {
             }
             return;
         }
-        if state.drag.is_none() && !blocked && moved && state.blocked_at.is_none() && !over_body {
+        if state.drag.is_none() && !blocked && moved && state.blocked_at.is_none() && !over_memo {
             if let Some(lane) = wake.as_ref() {
                 if self
                     .studio
@@ -1055,7 +1159,15 @@ impl App {
         } else {
             None
         };
-        let hold = over_body || (down && state.reveal.current.is_some() && state.drag.is_none());
+        // The tab of one that is out shows no second one; it keeps it there.
+        let hover = hover.filter(|id| {
+            let w = self.studio.windows.get_mut(id);
+            w.is_some_and(Window::tab_shows)
+        });
+        let own_tab = hover.is_some() && hover == state.reveal.current;
+        let hold = over_body
+            || (down && state.reveal.current.is_some() && state.drag.is_none())
+            || state.reveal.approached(p, own_tab);
         let old = state.reveal.current;
         state.reveal.update(hover, hold, now);
         if state.reveal.current != old {
@@ -1065,8 +1177,14 @@ impl App {
                     self.studio.windows.get_mut(&id),
                 ) {
                     w.begin_preview();
-                    let scale = s.scale * root.zoom_factor();
-                    w.place = Some(layout.body(k, w.sticker_size * scale, s.work));
+                    let zoom = root.zoom_factor();
+                    let own = w.own_place(&state.screens, zoom).filter(|_| cfg.auto());
+                    let size = w.sticker_size * s.scale * zoom;
+                    let beside = Rect::from_min_size(layout.body(k, size, s.work), size);
+                    let rect = own.unwrap_or(beside);
+                    let near = layout.slot(k).expand(CORNER).intersects(rect);
+                    state.reveal.apart = (!near).then_some((rect, f32::INFINITY));
+                    w.place = Some(rect.min);
                     w.center = false;
                     w.reopening = false;
                     w.focus = false;
@@ -1157,7 +1275,9 @@ impl App {
                         n.color,
                         &n.title,
                         cfg.show_title,
-                        state.revealed(i) || contains_pixel(r, p),
+                        state.revealed(i)
+                            || self.studio.windows[&i].stay.out
+                            || contains_pixel(r, p),
                     );
                 }
             }

@@ -27,6 +27,12 @@ impl Default for Jobs {
     }
 }
 
+impl Jobs {
+    pub fn asking(&self) -> bool {
+        self.asking
+    }
+}
+
 /// What a file window is for.
 #[derive(Clone, Copy)]
 pub enum Pick {

@@ -584,9 +584,10 @@ impl App {
             });
         }
         ui.separator();
-        if self.desktop.edge.enabled && w.mode == Mode::Sticker && !self.data.notes[i].topmost {
+        let hidable = w.mode == Mode::Sticker && !self.data.notes[i].topmost;
+        if w.dock.is_some() || (self.desktop.edge.enabled && hidable) {
             let (name, hide) = if w.dock.is_some() {
-                ("가장자리에서 꺼내기", false)
+                ("탭에서 꺼내기", false)
             } else {
                 ("가장자리로 숨기기", true)
             };
@@ -594,7 +595,7 @@ impl App {
                 if hide {
                     self.dock_on_arrange_monitor(w, &ctx);
                 } else {
-                    w.leave_edge(false);
+                    self.take_out_of_tab(w);
                 }
                 done = true;
             }

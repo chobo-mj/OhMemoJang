@@ -140,6 +140,16 @@ pub(super) fn escape() -> bool {
         false
     }
 }
+/// The window with the keyboard.
+pub(super) fn front() -> Option<isize> {
+    #[cfg(windows)]
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        (!hwnd.is_null()).then_some(hwnd as isize)
+    }
+    #[cfg(not(windows))]
+    None
+}
 pub(super) fn under_pointer(p: Pos2) -> Option<isize> {
     #[cfg(windows)]
     unsafe {

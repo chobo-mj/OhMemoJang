@@ -39,6 +39,7 @@ fn step_with_hit(app: &mut App, state: &mut Runtime, time: f64, pos: Pos2, hit: 
                 pos,
                 hit,
                 down: false,
+                front: None,
             },
         );
     });
@@ -169,6 +170,7 @@ fn preview_popup_and_click_cannot_wake_a_dormant_edge() {
                 pos: pos2(110., 0.),
                 hit: None,
                 down: true,
+                front: None,
             },
         )
     });
@@ -256,6 +258,7 @@ fn session_roundtrip_uses_committed_order_after_move_cancel_and_restore() {
 #[test]
 fn pin_close_lock_and_disable_release_docked_windows() {
     let mut a = sample();
+    a.desktop.edge.auto_hide = false;
     a.data.notes[0].topmost = true;
     a.studio.windows.get_mut(&1).unwrap().open = false;
     a.data.notes[2].locked = true;
