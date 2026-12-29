@@ -6655,6 +6655,46 @@ mod tests {
         assert_eq!(doc.tabs[0].body, before.body);
         assert_eq!(doc.tabs[0].spans, before.spans);
     }
+    /// Tab goes from the title to the text: there it must not take the place
+    /// of what is selected.
+    #[test]
+    fn the_tab_key_that_leads_into_the_text_is_not_written_there() {
+        let mut doc = Document::default();
+        doc.tabs[0].body = "가나 다\n라".into();
+        doc.requested_selection = Some(0..6);
+        let (mut body, mut title) = (doc.tabs[0].body.clone(), "제목".to_owned());
+        let ctx = egui::Context::default();
+        let mut frame = |doc: &mut Document, key: Option<Key>, to_title: bool| {
+            let key = key.map(|key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            });
+            let input = egui::RawInput {
+                events: key.into_iter().collect(),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let title = ui.text_edit_singleline(&mut title);
+                    if to_title {
+                        title.request_focus();
+                    }
+                    content(ui, &mut body, doc, "tab_into");
+                });
+            });
+            body.clone()
+        };
+        frame(&mut doc, None, false);
+        frame(&mut doc, None, true);
+        frame(&mut doc, None, false);
+        assert_eq!(frame(&mut doc, Some(Key::Tab), false), "가나 다\n라");
+        frame(&mut doc, None, false);
+        // The next one is for the text: its lines move.
+        assert_eq!(frame(&mut doc, Some(Key::Tab), false), "  가나 다\n  라");
+    }
     #[test]
     fn the_font_dialog_starts_from_what_every_selected_character_shares() {
         let mut d = Document::default();

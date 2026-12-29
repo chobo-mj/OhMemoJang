@@ -956,6 +956,12 @@ fn events(
 
     let mut events = ui.input(|i| i.filtered_events(&event_filter));
 
+    // OhMemoJang: the Tab key that led to this field is not written there: it would take the
+    // place of what is selected.
+    if ui.memory(|mem| mem.gained_focus(id)) {
+        events.retain(|event| !matches!(event, Event::Key { key: Key::Tab, .. }));
+    }
+
     if state.ime_enabled {
         remove_ime_incompatible_events(&mut events);
         // Process IME events first:
