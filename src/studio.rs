@@ -912,6 +912,10 @@ impl App {
                 continue;
             }
             self.open_sticker(i, Some(today));
+            if let Some(w) = self.studio.windows.get_mut(&i) {
+                // Nobody asked for them now: whoever is writing goes on.
+                w.focus = false;
+            }
             opened = true;
         }
         if !opened {
@@ -2744,6 +2748,16 @@ pub fn project_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_daily_memos_do_not_take_the_keyboard() {
+        let today = daily_day(daily_now());
+        let mut a = App::sample(today);
+        a.desktop.daily_today = true;
+        a.daily_today(&egui::Context::default());
+        let open = a.studio.windows.values().filter(|w| w.open);
+        assert!(open.clone().count() > 1);
+        assert!(open.clone().all(|w| !w.focus), "nobody asked for them now");
+    }
     #[test]
     fn a_long_project_name_stays_on_its_own_row() {
         let ctx = egui::Context::default();
