@@ -508,7 +508,8 @@ impl App {
             Dest::Place(place) => {
                 if !self.revamp_move_allowed(place)
                     || self.catalog.project_folders.iter().any(|f| {
-                        Some(f.project) == place.project
+                        !f.deleted
+                            && Some(f.project) == place.project
                             && f.parent == place.folder
                             && same(&f.title)
                     })

@@ -1158,6 +1158,7 @@ impl App {
                         });
                 }
             });
+        self.undo_key(ctx);
     }
     /// The page's title and what goes with it on the left, what is always at
     /// hand on the right.

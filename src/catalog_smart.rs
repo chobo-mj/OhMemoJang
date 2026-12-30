@@ -848,7 +848,7 @@ impl Choices {
                 })
                 .collect(),
             project_folders: (0..pf.len())
-                .filter(|&f| live_project(pf[f].project))
+                .filter(|&f| !pf[f].deleted && live_project(pf[f].project))
                 .map(|f| (f, pf_path(f)))
                 .collect(),
             folder_names: (0..folders.len()).map(path).collect(),

@@ -316,7 +316,10 @@ pub fn check_item(ui: &mut Ui, icon: Icon, label: &str, on: bool) -> Response {
     }
     focus_ring(ui, &response, rect, 4.0);
     let at = |x: f32, side: f32| {
-        Rect::from_center_size(Pos2::new(rect.left() + x, rect.center().y), Vec2::splat(side))
+        Rect::from_center_size(
+            Pos2::new(rect.left() + x, rect.center().y),
+            Vec2::splat(side),
+        )
     };
     let accent = crate::ui::accent(ui);
     if on {

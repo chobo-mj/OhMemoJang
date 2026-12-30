@@ -194,15 +194,6 @@ pub(super) struct StatusDialog {
     pub open_memos: usize,
 }
 
-/// A folder deletion waiting for its confirmation (M4.5 R01).
-pub(super) struct DeleteDialog {
-    pub folder: usize,
-    /// The memos go to the bin with the folders (else they become unfiled).
-    pub with_notes: bool,
-    /// The cancel button took the focus (on the first frame).
-    pub focused: bool,
-}
-
 /// The description and representative memo of a group, being edited.
 pub(super) struct NoteDialog {
     pub key: NodeKey,
@@ -239,6 +230,7 @@ pub(super) enum GroupAct {
     Dock(bool),
     /// A project's color and look.
     Style,
+    Delete,
 }
 
 /// Where a path segment leads.
@@ -1299,9 +1291,14 @@ impl App {
             );
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at));
             let shown = self.catalog.m5.smart_shown();
-            icons::small_menu(&mut child, Icon::Settings, "표시할 항목 고르기", |ui| {
-                listed = Self::revamp_smart_list(ui, shown);
-            });
+            icons::small_menu(
+                &mut child,
+                Icon::Settings,
+                "표시할 항목 고르기",
+                |ui| {
+                    listed = Self::revamp_smart_list(ui, shown);
+                },
+            );
         }
         let mut hide_smart = false;
         let mut new_mine = false;
@@ -1746,6 +1743,11 @@ impl App {
                     self.revamp_open_style_dialog();
                 }
             }
+            GroupAct::Delete => {
+                if let Some(holder) = Holder::of(node) {
+                    self.ask_delete(holder);
+                }
+            }
             GroupAct::Sort => {
                 if let Some(scope) = super::sort::SortScope::of_location(node) {
                     self.revamp_open_sort(scope);
@@ -2082,122 +2084,9 @@ impl App {
                 None => {}
             }
         }
-        self.revamp_delete_dialog(ctx);
         self.revamp_mine_dialogs(ctx, index);
         self.revamp_sort_dialog(ctx);
         self.revamp_rule_dialogs(ctx);
-    }
-
-    /// What a folder deletion takes: (folders below, memos of the folder,
-    /// memos of the whole branch), live ones only.
-    fn revamp_delete_counts(&self, f: usize) -> (usize, usize, usize) {
-        let below = Topology::new(&self.catalog.folders).subtree(f);
-        let live = |i: &usize| {
-            self.data
-                .notes
-                .get(*i)
-                .is_some_and(|n| !n.deleted && !n.purged)
-        };
-        let direct = self
-            .catalog
-            .assignments
-            .iter()
-            .filter(|(i, &a)| a == f && live(i))
-            .count();
-        let all = self
-            .catalog
-            .assignments
-            .iter()
-            .filter(|(i, a)| below.contains(a) && live(i))
-            .count();
-        (below.len().saturating_sub(1), direct, all)
-    }
-
-    /// The confirmation of a folder deletion: what goes where, and cancel
-    /// focused so Enter or Esc keep everything (M4.5 R01).
-    fn revamp_delete_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut dialog) = self.catalog.revamp.delete_dialog.take() else {
-            return;
-        };
-        let f = dialog.folder;
-        if self.catalog.folders.get(f).is_none_or(|x| x.deleted) {
-            return;
-        }
-        let name = self.catalog.folders[f].title.clone();
-        let (below, direct, all) = self.revamp_delete_counts(f);
-        let hidden_below = self.revamp_hidden_below(f);
-        let with_notes = dialog.with_notes;
-        let mut open = true;
-        let mut choice = None;
-        ui::dialog(
-            ctx,
-            "catalog_folder_delete",
-            if with_notes {
-                "폴더와 메모 삭제"
-            } else {
-                "폴더 삭제"
-            },
-            [460., 230.],
-            true,
-            &mut open,
-            |ui| {
-                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-                    choice = Some(false);
-                }
-                ui.label(RichText::new(format!("‘{name}’ 폴더를 삭제해요")).strong());
-                ui.add_space(6.);
-                if with_notes {
-                    ui.label(format!(
-                        "하위 폴더 {below}개도 함께 삭제되고, 메모 {all}개는 휴지통으로 옮겨져요. 휴지통에서 메모를 복원하면 폴더도 돌아와요."
-                    ));
-                    if hidden_below > 0 {
-                        ui::hint(
-                            ui,
-                            format!("숨긴 하위 폴더 {hidden_below}개와 그 메모도 포함돼요"),
-                        );
-                    }
-                } else {
-                    ui.label(format!(
-                        "메모 {direct}개는 지우지 않고 폴더 분류만 해제되어 미분류로 남아요. 하위 폴더 {below}개는 한 단계 위로 올라가요."
-                    ));
-                    if hidden_below > 0 {
-                        ui::hint(
-                            ui,
-                            format!("숨긴 하위 폴더 {hidden_below}개는 계속 숨겨져요"),
-                        );
-                    }
-                }
-                ui::hint(ui, "삭제한 뒤 Ctrl+Z(실행 취소)로 되돌릴 수 있어요");
-                ui.add_space(10.);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let delete = icons::icon_button(
-                        ui,
-                        Icon::Trash,
-                        if with_notes {
-                            "삭제 — 폴더와 메모를 휴지통으로 옮겨요"
-                        } else {
-                            "삭제 — 폴더만 지우고 메모는 미분류로 남겨요"
-                        },
-                    );
-                    if delete.clicked() {
-                        choice = Some(true);
-                    }
-                    let cancel = icons::icon_button(ui, Icon::Close, "취소 — 삭제하지 않고 닫아요");
-                    if !std::mem::replace(&mut dialog.focused, true) {
-                        cancel.request_focus();
-                    }
-                    if cancel.clicked() {
-                        choice = Some(false);
-                    }
-                });
-            },
-        );
-        match choice {
-            Some(true) => self.revamp_delete_folder(f, with_notes),
-            Some(false) => {}
-            None if open => self.catalog.revamp.delete_dialog = Some(dialog),
-            None => {}
-        }
     }
 
     /// Project `source` was merged into `target` (renamed to its name):
@@ -2488,6 +2377,25 @@ pub(super) mod tests {
                 egui::CentralPanel::default().show(ctx, |ui| app.catalog_ui(ui));
             },
         )
+    }
+
+    /// `run` with something else of the program over the view.
+    pub(crate) fn run_with(
+        app: &mut App,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        also: impl Fn(&mut App, &egui::Context),
+    ) -> egui::FullOutput {
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200., 800.));
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.catalog_ui(ui));
+            also(app, ctx);
+        })
     }
 
     pub(crate) fn click(app: &mut App, ctx: &egui::Context, width: f32, at: egui::Pos2) {
@@ -3532,38 +3440,34 @@ pub(super) mod tests {
         let memos = memo_state(&app);
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let ask = |app: &mut App, with_notes| {
-            app.catalog.revamp.delete_dialog = Some(DeleteDialog {
-                folder: 1,
-                with_notes,
-                focused: false,
-            });
+        let run = |app: &mut App, events| {
+            run_with(app, &ctx, events, |app, ctx| app.delete_question(ctx))
         };
         // Enter goes to the focused cancel; Esc cancels too.
         for cancel in [egui::Key::Enter, egui::Key::Escape] {
-            ask(&mut app, true);
-            run(&mut app, &ctx, 1200., vec![]);
-            let out = run(&mut app, &ctx, 1200., vec![]);
-            assert!(texts(&out)
-                .iter()
-                .any(|(t, _)| t.contains("‘B’ 폴더를 삭제해요")));
-            run(&mut app, &ctx, 1200., key(cancel));
-            run(&mut app, &ctx, 1200., vec![]);
-            assert!(
-                app.catalog.revamp.delete_dialog.is_none(),
-                "{cancel:?} closes"
-            );
+            app.ask_delete(Holder::Folder(1));
+            run(&mut app, vec![]);
+            let out = run(&mut app, vec![]);
+            let texts = texts(&out);
+            let there = |t: &str| texts.iter().any(|(x, _)| x == t);
+            assert!(there("‘B’") && there("메모 2개 · 하위 폴더 1개"));
+            assert!(there("폴더만 삭제하면 메모는 미분류에 남아요"));
+            run(&mut app, key(cancel));
+            run(&mut app, vec![]);
+            assert!(app.extra.deleting.is_none(), "{cancel:?} closes");
             assert!(
                 !app.catalog.folders[1].deleted,
                 "{cancel:?} keeps the folder"
             );
             assert_eq!(memo_state(&app), memos);
         }
-        // Confirmed, memos kept: they become unfiled and B1 moves up to A.
-        ask(&mut app, false);
-        run(&mut app, &ctx, 1200., vec![]);
-        let out = run(&mut app, &ctx, 1200., vec![]);
-        click(&mut app, &ctx, 1200., button(&out, "삭제 — ").center());
+        // Only the folder: its memo becomes unfiled and B1 moves up to A.
+        app.ask_delete(Holder::Folder(1));
+        run(&mut app, vec![]);
+        let out = run(&mut app, vec![]);
+        for events in crate::picture::Camera::click(button(&out, "폴더만 삭제").center()) {
+            run(&mut app, events);
+        }
         assert!(app.catalog.folders[1].deleted);
         assert_eq!(app.catalog.assignments.get(&1), None);
         assert_eq!(app.catalog.folders[2].parent, Some(0));

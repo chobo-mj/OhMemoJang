@@ -54,8 +54,10 @@ pub struct Extra {
     pub hidden_projects: HashSet<usize>,
     pub deleted_projects: HashSet<usize>,
     pub project_manager: bool,
-    pub delete_project: Option<usize>,
-    pub delete_notes: bool,
+    /// What is asked about before it is deleted with its memos, or without.
+    pub deleting: Option<crate::catalog::Asked>,
+    /// A wiki folder whose menu said so: asked about after the tree is drawn.
+    pub wiki_folder_delete: Option<usize>,
     pub folders: Vec<Folder>,
     pub folder_selected: Option<usize>,
     /// Wiki tab names; each tab has its own folder tree.
@@ -71,7 +73,6 @@ pub struct Extra {
     pub wiki_rename: Option<WikiRename>,
     pub wiki_rename_focus: bool,
     /// A wiki folder to delete once the tree has been drawn.
-    pub wiki_folder_delete: Option<(usize, bool)>,
     pub tree_selected: Option<usize>,
     pub drafts: HashMap<(usize, usize, Option<NaiveDate>), String>,
     pub draft_documents: HashMap<(usize, usize, Option<NaiveDate>), crate::composer::Document>,
@@ -145,10 +146,6 @@ pub struct Extra {
     /// Split between the wiki's two content panes, as a fraction of the
     /// space to the right of the tree column. `0.5` is an even split.
     pub wiki_detail_width: f32,
-    /// A wiki tab awaiting the user's confirmation in the "탭 삭제" dialog
-    /// before it's actually added to `deleted_wiki_tabs` - mirrors
-    /// `delete_project`'s pending-confirmation pattern.
-    pub delete_wiki_tab: Option<usize>,
 }
 impl Default for Extra {
     fn default() -> Self {
@@ -164,8 +161,8 @@ impl Default for Extra {
             hidden_projects: HashSet::new(),
             deleted_projects: HashSet::new(),
             project_manager: false,
-            delete_project: None,
-            delete_notes: false,
+            deleting: None,
+            wiki_folder_delete: None,
             folders: vec![Folder {
                 title: "내 지식".into(),
                 description: "업무 중 쌓인 참고 정보".into(),
@@ -181,7 +178,6 @@ impl Default for Extra {
             wiki_comments: [false; 2],
             wiki_rename: None,
             wiki_rename_focus: false,
-            wiki_folder_delete: None,
             tree_selected: None,
             drafts: HashMap::new(),
             draft_documents: HashMap::new(),
@@ -232,7 +228,6 @@ impl Default for Extra {
             holiday_form: (String::new(), String::new(), false),
             wiki_left_width: 0.,
             wiki_detail_width: 0.,
-            delete_wiki_tab: None,
         }
     }
 }
@@ -887,8 +882,7 @@ impl App {
                                     )
                                     .clicked()
                                     {
-                                        self.extra.delete_project = Some(p);
-                                        self.extra.delete_notes = false;
+                                        self.ask_delete(crate::catalog::Holder::Project(p));
                                     }
                                     if ui.button("이름 바꾸기").clicked() {
                                         self.project_rename =
@@ -971,46 +965,6 @@ impl App {
                 self.project_rename = Some((p, name));
             }
         }
-        if let Some(p) = self.extra.delete_project {
-            let mut open = true;
-            crate::ui::dialog(
-                ctx,
-                "delete_project",
-                "프로젝트 삭제",
-                [380., 250.],
-                true,
-                &mut open,
-                |ui| {
-                    ui.label(
-                        RichText::new(format!("‘{}’ 프로젝트를 삭제해요", self.data.projects[p]))
-                            .strong()
-                            .size(15.),
-                    );
-                    ui.add_space(8.);
-                    ui.radio_value(
-                        &mut self.extra.delete_notes,
-                        false,
-                        "이름만 삭제 · 메모는 유지",
-                    );
-                    ui.radio_value(
-                        &mut self.extra.delete_notes,
-                        true,
-                        "연관된 메모도 모두 휴지통으로",
-                    );
-                    let (ok, cancel) = crate::ui::dialog_buttons(ui, "삭제", "취소");
-                    if ok {
-                        self.delete_project(p, self.extra.delete_notes);
-                        self.extra.delete_project = None;
-                    }
-                    if cancel {
-                        self.extra.delete_project = None;
-                    }
-                },
-            );
-            if !open {
-                self.extra.delete_project = None;
-            }
-        }
     }
     fn project_with_name(&self, source: usize, name: &str) -> Option<usize> {
         self.data
@@ -1061,34 +1015,10 @@ impl App {
         }
     }
 
+    /// What a menu or the manager does, without its question.
+    #[cfg(test)]
     pub fn delete_project(&mut self, p: usize, delete_notes: bool) {
-        self.extra.deleted_projects.insert(p);
-        self.extra.hidden_projects.remove(&p);
-        let assigned: Vec<_> = self
-            .data
-            .notes
-            .iter()
-            .enumerate()
-            .filter(|(_, note)| note.project == Some(p))
-            .map(|(id, _)| id)
-            .collect();
-        for id in assigned {
-            self.catalog.project_assignments.remove(&id);
-            self.data.notes[id].project = None;
-            if delete_notes && !self.data.notes[id].deleted {
-                self.trash_note(id);
-            }
-        }
-        self.project_filter = None;
-        if self.board_project_filter == Some(p) {
-            self.board_project_filter = None;
-        }
-        self.picked.retain(|&i| !self.data.notes[i].deleted);
-        if self.data.notes[self.active].deleted {
-            self.editor = false;
-            self.sticky = false;
-        }
-        self.toast = "프로젝트 삭제 범위를 반영했어요".into();
+        self.delete_holder(crate::catalog::Holder::Project(p), delete_notes);
     }
     fn search_window(&mut self, ctx: &egui::Context) {
         let mut open = self.extra.search_options;
@@ -1205,6 +1135,7 @@ impl App {
     }
     pub fn extra_windows(&mut self, ctx: &egui::Context) {
         self.project_window(ctx);
+        self.delete_question(ctx);
         self.search_window(ctx);
     }
 }

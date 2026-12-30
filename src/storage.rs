@@ -1472,10 +1472,9 @@ impl App {
         self.search_from = None;
         self.extra.search_mode = false;
         self.extra.clear_search_conditions();
-        self.extra.delete_project = None;
-        self.extra.delete_wiki_tab = None;
-        self.extra.wiki_rename = None;
+        self.extra.deleting = None;
         self.extra.wiki_folder_delete = None;
+        self.extra.wiki_rename = None;
         self.extra.tree_selected = None;
         self.extra.drafts.clear();
         self.extra.draft_documents.clear();

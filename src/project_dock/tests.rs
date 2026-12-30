@@ -209,6 +209,7 @@ fn only_the_chosen_projects_are_listed_what_is_due_first() {
         project: 1,
         parent: None,
         title: "폴더".into(),
+        deleted: false,
     }];
     a.catalog.project_assignments.insert(0, 0);
     let rows = |a: &mut App| -> Vec<TreeRow> {

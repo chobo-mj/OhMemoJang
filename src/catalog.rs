@@ -13,6 +13,9 @@ use batch::{Action as BatchAction, DropTarget, Edit};
 #[path = "catalog_projects.rs"]
 mod projects;
 pub(crate) use projects::{project_check_progress, ProjectBranch, ProjectFolder, TreeRow};
+#[path = "catalog_delete.rs"]
+mod delete;
+pub(crate) use delete::{Asked, Holder};
 #[cfg(feature = "catalog-revamp")]
 #[path = "catalog_activity.rs"]
 mod activity;
@@ -2074,7 +2077,7 @@ impl App {
             || self.catalog.revamp.color_apply.is_some()
             || self.catalog.revamp.status_dialog.is_some()
             || self.catalog.revamp.note_dialog.is_some()
-            || self.catalog.revamp.delete_dialog.is_some()
+            || self.extra.deleting.is_some()
             || self.catalog.revamp.mine_editor.is_some()
             || self.catalog.revamp.mine_delete.is_some()
             || self.catalog.revamp.sort_dialog.is_some()
@@ -2122,7 +2125,10 @@ impl App {
                 i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::Z)
             });
             if redo || ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Z)) {
-                self.catalog_history(redo);
+                // What the message says was done was done last.
+                if redo || !self.take_back_said() {
+                    self.catalog_history(redo);
+                }
             }
         }
         if !buttons {
@@ -2645,13 +2651,7 @@ impl App {
 
     fn catalog_folder_header(&mut self, ui: &mut egui::Ui, f: usize, count: usize) -> bool {
         let selected = self.catalog.folder_selected == Some(f);
-        #[cfg(not(feature = "catalog-revamp"))]
-        let mut remove = false;
-        #[cfg(not(feature = "catalog-revamp"))]
-        let mut remove_all = false;
-        // A deletion asked for (with the memos or not), confirmed in a dialog.
-        #[cfg(feature = "catalog-revamp")]
-        let mut delete_ask: Option<bool> = None;
+        let mut delete = false;
         #[cfg(feature = "catalog-revamp")]
         let mut hide = false;
         #[cfg(feature = "catalog-revamp")]
@@ -2759,33 +2759,11 @@ impl App {
                     hide = true;
                     ui.close_menu();
                 }
-                // Deleting sits in its own submenu, away from 폴더 숨기기, and
-                // asks first (M4.5 R01).
-                #[cfg(feature = "catalog-revamp")]
-                ui.menu_button("폴더 삭제", |ui| {
-                    if menu_cmd(ui, icons::Icon::Unlink, "폴더만 삭제 · 메모는 미분류로").clicked()
-                    {
-                        delete_ask = Some(false);
-                        ui.close_menu();
-                    }
-                    if menu_cmd(ui, icons::Icon::Trash, "폴더와 메모를 휴지통으로").clicked()
-                    {
-                        delete_ask = Some(true);
-                        ui.close_menu();
-                    }
-                });
-                #[cfg(not(feature = "catalog-revamp"))]
-                {
-                    if menu_cmd(ui, icons::Icon::Trash, "폴더 삭제 · 메모 유지").clicked()
-                    {
-                        remove = true;
-                        ui.close_menu();
-                    }
-                    if menu_cmd(ui, icons::Icon::Trash, "폴더 삭제 · 메모 삭제").clicked()
-                    {
-                        remove_all = true;
-                        ui.close_menu();
-                    }
+                // Away from 폴더 숨기기; it asks what becomes of the memos.
+                ui.separator();
+                if menu_cmd(ui, icons::Icon::Trash, "삭제").clicked() {
+                    delete = true;
+                    ui.close_menu();
                 }
             });
             r
@@ -2823,23 +2801,8 @@ impl App {
         {
             self.catalog.hover_folder = None;
         }
-        #[cfg(not(feature = "catalog-revamp"))]
-        if remove {
-            self.catalog.remove_folder(f);
-            return false;
-        }
-        #[cfg(not(feature = "catalog-revamp"))]
-        if remove_all {
-            self.trash_catalog_folder_with_notes(f);
-            return false;
-        }
-        #[cfg(feature = "catalog-revamp")]
-        if let Some(with_notes) = delete_ask {
-            self.catalog.revamp.delete_dialog = Some(panes::DeleteDialog {
-                folder: f,
-                with_notes,
-                focused: false,
-            });
+        if delete {
+            self.ask_delete(Holder::Folder(f));
         }
         #[cfg(feature = "catalog-revamp")]
         if hide {
@@ -4220,6 +4183,7 @@ mod tests {
             project: 0,
             parent: None,
             title: "기록".into(),
+            deleted: false,
         });
         source.catalog.project_assignments.insert(0, 0);
         source.data.notes[1].locked = true;

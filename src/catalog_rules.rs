@@ -2956,6 +2956,7 @@ mod tests {
                 project: 1,
                 parent: k.checked_sub(1).map(|k| base + k),
                 title: t.into(),
+                deleted: false,
             });
         }
         let m = memos(&mut a, &["베타 기획실 초안함"]);

@@ -409,7 +409,6 @@ impl App {
             }
             other => other,
         };
-        self.toast = "폴더를 삭제했어요 · 안의 메모는 상위로 옮겼어요".into();
     }
     /// Delete a wiki folder with its subfolders and every memo in them; the
     /// memos go to the recycle bin.
@@ -425,9 +424,6 @@ impl App {
             }
             at += 1;
         }
-        let name = self.extra.folders[f].title.clone();
-        let was = self.wiki_places();
-        let mut count = 0;
         for i in 0..self.data.notes.len() {
             if self.data.notes[i]
                 .folder
@@ -435,17 +431,12 @@ impl App {
                 && !self.data.notes[i].deleted
             {
                 self.trash_note(i);
-                count += 1;
             }
         }
         branch.sort_unstable_by(|a, b| b.cmp(a));
         for g in branch {
             self.delete_wiki_folder(g);
         }
-        self.say_undoable(
-            format!("‘{name}’ 폴더를 지우고 메모 {count}개를 휴지통으로 옮겼어요"),
-            crate::message::Undo::Folders(Box::new(was)),
-        );
     }
     /// Take a memo out of the wiki.
     pub fn unwiki_note(&mut self, i: usize) {
@@ -598,56 +589,6 @@ impl App {
             self.in_rect(ui, pane, ("wiki_pane", k), |a, ui| a.wiki_pane(ui, k));
         }
         ui.allocate_rect(rect, egui::Sense::hover());
-        self.wiki_tab_delete_dialog(ui.ctx());
-    }
-    /// Confirms before a wiki tab is actually soft-deleted (added to
-    /// `deleted_wiki_tabs`), mirroring `delete_project`'s confirmation
-    /// dialog so an accidental click on "삭제" in the tab's context menu
-    /// doesn't lose the tab outright.
-    fn wiki_tab_delete_dialog(&mut self, ctx: &egui::Context) {
-        let Some(t) = self.extra.delete_wiki_tab else {
-            return;
-        };
-        let Some(name) = self.extra.wiki_tabs.get(t).cloned() else {
-            self.extra.delete_wiki_tab = None;
-            return;
-        };
-        let mut open = true;
-        let mut confirmed = false;
-        let mut cancel = false;
-        ui::dialog(
-            ctx,
-            "delete_wiki_tab",
-            "위키 탭 삭제",
-            [380., 200.],
-            true,
-            &mut open,
-            |ui| {
-                ui.label(
-                    RichText::new(format!("‘{name}’ 탭을 정말 삭제하시겠습니까?"))
-                        .strong()
-                        .size(15.),
-                );
-                ui.add_space(4.);
-                ui::hint(
-                    ui,
-                    "탭 안의 메모는 모두 휴지통으로 이동해요. 휴지통에서 ‘탭이름/’ 으로 복구할 수 있어요.",
-                );
-                (confirmed, cancel) = ui::dialog_buttons(ui, "삭제", "취소");
-            },
-        );
-        if confirmed {
-            self.confirm_wiki_tab_delete(t);
-        } else if cancel || !open {
-            self.extra.delete_wiki_tab = None;
-        }
-    }
-    fn confirm_wiki_tab_delete(&mut self, t: usize) {
-        self.trash_wiki_tab(t);
-        if self.extra.wiki_tab == t {
-            self.extra.wiki_tab = self.first_wiki_tab();
-        }
-        self.extra.delete_wiki_tab = None;
     }
     /// Run `add` in a child ui confined to `rect`.
     fn in_rect(
@@ -746,12 +687,9 @@ impl App {
                     });
                 }
             });
-        if let Some((f, with_notes)) = self.extra.wiki_folder_delete.take() {
-            if with_notes {
-                self.delete_wiki_folder_with_notes(f);
-            } else {
-                self.delete_wiki_folder(f);
-            }
+        // After the rows: they are known by the folder's number.
+        if let Some(f) = self.extra.wiki_folder_delete.take() {
+            self.ask_delete(crate::catalog::Holder::WikiFolder(f));
         }
         if let Some(folder) = new_folder {
             self.create_wiki_folder(folder);
@@ -848,6 +786,8 @@ impl App {
         .on_hover_text("누르면 선택한 영역에 열기 · 끌어서 분류");
         self.drag_source(ui, &r, i, false);
         if r.clicked() {
+            // Delete is no longer about a folder.
+            ui.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
             self.wiki_open(i);
         }
         let (tab, folder) = (self.data.notes[i].wiki_tab, self.data.notes[i].folder);
@@ -1115,6 +1055,10 @@ impl App {
             } else {
                 r.on_hover_text(description)
             };
+            if r.clicked() {
+                r.request_focus();
+            }
+            let mut delete = false;
             r.context_menu(|ui| {
                 if ui.button("새 위키 노트").clicked() {
                     *new_note = Some(Some(f));
@@ -1133,15 +1077,17 @@ impl App {
                     self.extra.wiki_rename_focus = true;
                     ui.close_menu();
                 }
-                if ui.button("폴더 삭제").clicked() {
-                    self.extra.wiki_folder_delete = Some((f, false));
-                    ui.close_menu();
-                }
-                if ui.button("폴더·메모 삭제").clicked() {
-                    self.extra.wiki_folder_delete = Some((f, true));
+                if ui.button("삭제").clicked() {
+                    delete = true;
                     ui.close_menu();
                 }
             });
+            // Delete is about the folder that was clicked last.
+            let key = ui.memory(|m| m.has_focus(r.id))
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete));
+            if delete || key {
+                self.extra.wiki_folder_delete = Some(f);
+            }
             self.folder_source(ui, &r, f);
             self.wiki_drop(ui, r.rect, Some(f));
         }
@@ -1395,14 +1341,14 @@ mod tests {
         // cancel must leave it untouched.
         let mut a = app();
         a.extra.wiki_tabs.push("위키 2".into());
-        a.extra.delete_wiki_tab = Some(0);
+        a.ask_delete(crate::catalog::Holder::WikiTab(0));
+        assert!(a.extra.deleting.is_some());
         assert!(!a.extra.deleted_wiki_tabs.contains(&0));
-        a.extra.delete_wiki_tab = None; // cancel: nothing was deleted
-        assert!(!a.extra.deleted_wiki_tabs.contains(&0));
+        a.extra.deleting = None; // cancel: nothing was deleted
         assert_eq!(a.extra.wiki_tabs.len(), 2);
-        a.confirm_wiki_tab_delete(0);
+        a.delete_holder(crate::catalog::Holder::WikiTab(0), true);
         assert!(a.extra.deleted_wiki_tabs.contains(&0));
-        assert_eq!(a.extra.delete_wiki_tab, None);
+        assert_eq!(a.extra.wiki_tab, 1);
     }
     #[test]
     fn deleting_a_wiki_folder_moves_its_memos_and_subfolders_up() {

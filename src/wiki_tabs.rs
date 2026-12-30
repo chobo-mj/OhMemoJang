@@ -228,7 +228,7 @@ impl App {
                             self.hide_wiki_tab(t);
                         }
                         if icons::menu_item(ui, Icon::Trash, "삭제", None).clicked() {
-                            self.extra.delete_wiki_tab = Some(t);
+                            self.ask_delete(crate::catalog::Holder::WikiTab(t));
                         }
                     });
                 });

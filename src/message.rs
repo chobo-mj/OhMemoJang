@@ -68,14 +68,23 @@ pub enum Undo {
     /// A project's color, and that of its memos.
     #[cfg(not(feature = "catalog-revamp"))]
     ProjectColor,
+    /// The last step in the history of the old views.
+    #[cfg(not(feature = "catalog-revamp"))]
+    Catalog,
 }
 
-/// The wiki as it was before a folder was deleted.
+/// The wiki as it was before a folder or a tab was deleted.
 pub struct WikiPlaces {
     folders: Vec<extras::Folder>,
     open: std::collections::HashSet<usize>,
     /// Memo, folder, tab, in the trash.
     memos: Vec<(usize, Option<usize>, Option<usize>, bool)>,
+    /// The tabs deleted and hidden, and the one shown.
+    deleted_tabs: std::collections::HashSet<usize>,
+    hidden_tabs: std::collections::HashSet<usize>,
+    tab: usize,
+    /// How it was left: changed since, it is not put back any more.
+    after: u64,
 }
 
 impl App {
@@ -88,6 +97,63 @@ impl App {
                 .filter(|(_, n)| n.wiki && !n.purged)
                 .map(|(i, n)| (i, n.folder, n.wiki_tab, n.deleted))
                 .collect(),
+            deleted_tabs: self.extra.deleted_wiki_tabs.clone(),
+            hidden_tabs: self.extra.hidden_wiki_tabs.clone(),
+            tab: self.extra.wiki_tab,
+            after: 0,
+        }
+    }
+    /// What a deletion in the wiki changes.
+    fn wiki_print(&self) -> u64 {
+        let folders = self.extra.folders.iter();
+        let notes = self.data.notes.iter().enumerate();
+        let mut tabs: Vec<_> = self.extra.deleted_wiki_tabs.iter().collect();
+        tabs.sort_unstable();
+        lists::key((
+            folders
+                .map(|f| (&f.title, f.parent, f.tab))
+                .collect::<Vec<_>>(),
+            notes
+                .filter(|(_, n)| n.wiki)
+                .map(|(i, n)| (i, n.folder, n.wiki_tab, n.deleted, n.purged))
+                .collect::<Vec<_>>(),
+            tabs,
+        ))
+    }
+    /// `say_undoable` for a deletion in the wiki.
+    pub(crate) fn say_wiki_undoable(&mut self, text: String, mut was: WikiPlaces) {
+        was.after = self.wiki_print();
+        self.say_undoable(text, Undo::Folders(Box::new(was)));
+    }
+    /// Takes back what the message on the screen offers to, if it is a
+    /// matter of its own (not of the lists' history).
+    pub(crate) fn take_back_said(&mut self) -> bool {
+        let said = (self.undo.as_ref()).is_some_and(|(text, _)| *text == self.toast);
+        if !said || self.toast.is_empty() {
+            return false;
+        }
+        self.message_pressed();
+        true
+    }
+    /// Ctrl+Z that nothing else wanted: what the message offers. On the
+    /// wiki page also later, as long as nothing was moved there since.
+    pub(crate) fn undo_key(&mut self, ctx: &egui::Context) {
+        let ctrl = egui::Modifiers::CTRL;
+        if ctx.memory(|m| m.focused().is_some() || m.any_popup_open())
+            || !ctx.input_mut(|i| i.consume_key(ctrl, egui::Key::Z))
+        {
+            return;
+        }
+        if !self.toast.is_empty() && self.message_button().is_some() {
+            self.message_pressed();
+            return;
+        }
+        let later =
+            |undo: &Undo| matches!(undo, Undo::Folders(was) if was.after == self.wiki_print());
+        if self.page == 1 && self.undo.as_ref().is_some_and(|(_, undo)| later(undo)) {
+            if let Some((_, undo)) = self.undo.take() {
+                self.take_back(undo);
+            }
         }
     }
     /// Tells what was done; the button beside it takes it back.
@@ -106,10 +172,15 @@ impl App {
             }
             #[cfg(not(feature = "catalog-revamp"))]
             Undo::ProjectColor => self.take_back_project_color(),
+            #[cfg(not(feature = "catalog-revamp"))]
+            Undo::Catalog => self.catalog_history(false),
             Undo::Folders(was) => {
                 self.extra.folders = was.folders;
                 self.extra.folder_open = was.open;
                 self.extra.folder_selected = None;
+                self.extra.deleted_wiki_tabs = was.deleted_tabs;
+                self.extra.hidden_wiki_tabs = was.hidden_tabs;
+                self.extra.wiki_tab = was.tab;
                 for (i, folder, tab, deleted) in was.memos {
                     if self.data.notes.get(i).is_none_or(|n| n.purged) {
                         continue;

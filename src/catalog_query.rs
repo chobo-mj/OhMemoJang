@@ -400,7 +400,7 @@ fn live_project_folder(app: &App, f: usize) -> bool {
     app.catalog
         .project_folders
         .get(f)
-        .is_some_and(|x| live_project(app, x.project))
+        .is_some_and(|x| !x.deleted && live_project(app, x.project))
 }
 
 impl QueryDef {

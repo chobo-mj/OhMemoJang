@@ -119,7 +119,8 @@ impl Places {
         let projects = app.data.projects.iter().enumerate();
         let projects = projects.filter(|(p, _)| open(*p));
         let mut inner: HashMap<usize, Vec<(&str, usize)>> = HashMap::new();
-        for (f, folder) in app.catalog.project_folders.iter().enumerate() {
+        let folders_in = app.catalog.project_folders.iter().enumerate();
+        for (f, folder) in folders_in.filter(|(_, x)| !x.deleted) {
             let list = inner.entry(folder.project).or_default();
             list.push((&folder.title, f));
         }

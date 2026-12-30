@@ -63,7 +63,7 @@ impl App {
     }
 
     /// The wiki tab a memo belongs to, through its folder when it has one.
-    fn wiki_tab_of(&self, i: usize) -> Option<usize> {
+    pub(crate) fn wiki_tab_of(&self, i: usize) -> Option<usize> {
         let n = &self.data.notes[i];
         if !n.wiki {
             return None;
@@ -537,6 +537,17 @@ impl App {
             }
             folder.deleted = false;
             at = folder.parent;
+        }
+        let mut at = self.catalog.project_assignments.get(&i).copied();
+        let project = self.data.notes[i].project;
+        while let Some(f) = at {
+            let folder = self.catalog.project_folders.get_mut(f);
+            let Some(folder) = folder.filter(|x| Some(x.project) == project) else {
+                break;
+            };
+            folder.deleted = false;
+            // A parent is older than what is in it.
+            at = folder.parent.filter(|&p| p < f);
         }
     }
 

@@ -426,17 +426,6 @@ impl App {
         });
     }
 
-    /// Hidden live folders below `f` (not `f`), for the delete warnings.
-    pub(super) fn revamp_hidden_below(&self, f: usize) -> usize {
-        let top = Topology::new(&self.catalog.folders);
-        let hidden = top.effective(&self.catalog.hidden_folders);
-        top.subtree(f)
-            .into_iter()
-            .skip(1)
-            .filter(|&d| hidden[d])
-            .count()
-    }
-
     pub(super) fn revamp_hide_folders(&mut self, ids: &[usize]) {
         let top = Topology::new(&self.catalog.folders);
         let changes = visibility::hide(&top, &self.catalog.hidden_folders, ids);

@@ -983,6 +983,7 @@ pub(super) mod tests {
             project: 0,
             parent: None,
             title: "알파 하위".into(),
+            deleted: false,
         }];
         app.place_project_note(0, ProjectLocation::root(Some(0)));
         app.place_project_note(

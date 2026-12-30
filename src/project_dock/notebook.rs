@@ -405,13 +405,19 @@ impl App {
         let room = Rect::from_x_y_ranges(x..=right - 6., rect.y_range());
         let cut = one_line(ui, room, text);
         let r = if cut { r.on_hover_text(&name) } else { r };
-        let mut out = false;
+        let (mut out, mut delete) = (false, false);
         crate::float::context_menu(&r, 180., |ui| {
             add |= icons::menu_item(ui, Icon::Plus, "새 메모", None).clicked();
             if color.is_some() {
                 out = icons::menu_item(ui, Icon::EyeOff, "수첩에서 빼기", None).clicked();
             }
+            ui.separator();
+            delete = icons::menu_item(ui, Icon::Trash, "삭제", None).clicked();
         });
+        if let Some(holder) = crate::catalog::Holder::in_project(branch).filter(|_| delete) {
+            self.ask_delete(holder);
+            return;
+        }
         match branch {
             _ if add => self.new_dock_memo(branch),
             ProjectBranch::Project(p) if out => self.choose_dock_project(p, false),

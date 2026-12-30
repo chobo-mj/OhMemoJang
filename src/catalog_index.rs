@@ -194,7 +194,7 @@ impl Index {
             .project_roots
             .push(Location::Project(ProjectBranch::Unfiled));
         for (id, folder) in app.catalog.project_folders.iter().enumerate() {
-            if !app.catalog_valid_project(Some(folder.project)) {
+            if folder.deleted || !app.catalog_valid_project(Some(folder.project)) {
                 continue;
             }
             let parent = folder
@@ -294,7 +294,7 @@ impl IndexCache {
             app.catalog
                 .project_folders
                 .iter()
-                .map(|f| (f.project, f.parent))
+                .map(|f| (f.project, f.parent, f.deleted))
                 .collect::<Vec<_>>(),
             app.data.projects.len(),
             app.catalog_project_visibility_key(),

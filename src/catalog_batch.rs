@@ -35,6 +35,8 @@ pub(super) enum Edit {
     /// apply.
     #[cfg(feature = "catalog-revamp")]
     NoteColors(Vec<(usize, Color32, Color32)>),
+    /// A deleted project, or a folder of one.
+    ProjectDelete(Box<super::delete::Deletion>),
     /// A confirmed folder deletion (M4.5 R01).
     #[cfg(feature = "catalog-revamp")]
     FolderDelete(Box<FolderDeletion>),
@@ -468,7 +470,7 @@ impl App {
         }
     }
 
-    pub(super) fn catalog_history(&mut self, forward: bool) {
+    pub(crate) fn catalog_history(&mut self, forward: bool) {
         let edit = if forward {
             self.catalog.redo.pop()
         } else {
@@ -607,6 +609,9 @@ impl App {
                 return done;
             }
             Edit::ProjectColor(change) => return self.apply_project_color(change, forward),
+            Edit::ProjectDelete(deletion) => {
+                return self.apply_project_deletion(deletion, forward);
+            }
             #[cfg(feature = "catalog-revamp")]
             Edit::FolderVisibility(changes, structure) => {
                 return self.revamp_apply_visibility(changes, *structure, forward);
@@ -656,16 +661,17 @@ impl App {
                 // Memos released from (or returned to) the folder were filed.
                 self.revamp_stamp_membership(deletion.released.iter().copied());
                 let name = self.catalog.folders[deletion.root].title.clone();
-                self.toast = match (forward, deletion.with_notes) {
-                    (true, true) => format!(
-                        "‘{name}’ 폴더와 메모 {}개를 휴지통으로 옮겼어요 · Ctrl+Z로 되돌리기",
-                        deletion.trashed.len()
-                    ),
-                    (true, false) => format!(
-                        "‘{name}’ 폴더를 삭제했어요 · 메모 {}개는 미분류로 · Ctrl+Z로 되돌리기",
-                        deletion.released.len()
-                    ),
-                    (false, _) => format!("‘{name}’ 폴더 삭제를 되돌렸어요"),
+                let released = deletion.released.iter();
+                let kept = released.filter(|&&i| !self.data.notes[i].deleted).count();
+                self.toast = match (forward, deletion.trashed.len(), kept) {
+                    (false, ..) => format!("‘{name}’ 폴더를 되돌렸어요"),
+                    (true, 0, 0) => format!("‘{name}’ 폴더를 삭제했어요"),
+                    (true, 0, n) => {
+                        format!("‘{name}’ 폴더를 삭제했어요 · 메모 {n}개는 미분류에 있어요")
+                    }
+                    (true, n, _) => {
+                        format!("‘{name}’ 폴더와 메모 {n}개를 휴지통으로 옮겼어요")
+                    }
                 };
                 self.catalog_changed();
                 return true;

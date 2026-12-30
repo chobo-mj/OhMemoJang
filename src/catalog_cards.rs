@@ -1156,7 +1156,16 @@ impl App {
             "프로젝트 메뉴",
             true,
             "",
-            |ui| self.revamp_group_menu(ui, Location::Project(ProjectBranch::Project(p))),
+            |ui| {
+                let group = Location::Project(ProjectBranch::Project(p));
+                let act = self.revamp_group_menu(ui, group);
+                ui.separator();
+                if icons::menu_item(ui, Icon::Trash, "삭제", None).clicked() {
+                    ui.close_menu();
+                    return Some(super::panes::GroupAct::Delete);
+                }
+                act
+            },
         );
         if let Some(Some(a)) = picked {
             act = Some(CardAct::Group(p, a));

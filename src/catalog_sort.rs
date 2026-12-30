@@ -648,7 +648,10 @@ impl App {
                 .map(SortScope::Folder)
                 .collect(),
             SortScope::Project(p) => (0..self.catalog.project_folders.len())
-                .filter(|&f| self.catalog.project_folders[f].project == p)
+                .filter(|&f| {
+                    let folder = &self.catalog.project_folders[f];
+                    folder.project == p && !folder.deleted
+                })
                 .map(SortScope::ProjectFolder)
                 .collect(),
             SortScope::ProjectFolder(f) => {
@@ -660,7 +663,7 @@ impl App {
                 let mut out = Vec::new();
                 for (id, x) in all.iter().enumerate() {
                     if let Some(p) = x.parent.filter(|&p| p < id) {
-                        if set[p] && all[p].project == x.project {
+                        if set[p] && all[p].project == x.project && !x.deleted {
                             set[id] = true;
                             out.push(SortScope::ProjectFolder(id));
                         }

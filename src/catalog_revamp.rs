@@ -849,9 +849,7 @@ impl<'a> Builder<'a> {
             keep |= s.bit();
         }
         let kept = Smart::RECENT.iter().enumerate();
-        recent.shown = kept
-            .map(|(k, s)| u8::from(keep & s.bit() != 0) << k)
-            .sum();
+        recent.shown = kept.map(|(k, s)| u8::from(keep & s.bit() != 0) << k).sum();
         let mut lists = vec![Vec::new(); Smart::ALL.len()];
         for (&node, members) in &self.index.groups {
             if !self.of_axis(node) || self.is_hidden(node) {
@@ -1268,7 +1266,6 @@ pub(super) struct ViewState {
     pub(super) wrote: Option<(usize, egui::Id, f64)>,
     last_projection: Option<Rc<Projection>>,
     /// The folder deletion waiting for its confirmation.
-    pub(super) delete_dialog: Option<super::panes::DeleteDialog>,
     /// The memo the preview moved to by itself this frame (R03): not an
     /// access by the user (M5-4).
     pub(super) auto_selected: Option<usize>,
@@ -1421,7 +1418,6 @@ impl Default for ViewState {
             listed: None,
             wrote: None,
             last_projection: None,
-            delete_dialog: None,
             auto_selected: None,
             seen_selected: None,
             cards: None,
@@ -1559,7 +1555,6 @@ impl App {
         v.color_apply = None;
         v.status_dialog = None;
         v.note_dialog = None;
-        v.delete_dialog = None;
         v.mine_editor = None;
         v.mine_delete = None;
         v.sort_dialog = None;
@@ -2529,6 +2524,7 @@ mod tests {
             project: 0,
             parent: None,
             title: "project folder".into(),
+            deleted: false,
         });
         app.data.notes[0].project = Some(0);
         app.catalog.assign_notes(&[1, 2], Some(f));

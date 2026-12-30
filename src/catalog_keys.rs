@@ -107,18 +107,9 @@ impl App {
 
     /// Delete with a group picked last: asks what becomes of its memos.
     fn revamp_delete_group_key(&mut self) {
-        match self.revamp_key_group() {
-            Some(Location::Folder(Some(folder))) => {
-                self.catalog.revamp.delete_dialog = Some(super::panes::DeleteDialog {
-                    folder,
-                    with_notes: false,
-                    focused: false,
-                });
-            }
-            Some(Location::Project(ProjectBranch::Project(p))) => {
-                self.extra.delete_project = Some(p);
-            }
-            _ => self.toast = "지울 메모를 먼저 고르세요".into(),
+        match self.revamp_key_group().and_then(Holder::of) {
+            Some(holder) => self.ask_delete(holder),
+            None => self.toast = "지울 메모를 먼저 고르세요".into(),
         }
     }
 

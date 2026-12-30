@@ -1294,3 +1294,59 @@ fn another_version_by_hand() {
     storage::write_all(&folder, &saved).unwrap();
     println!("wrote {} memos", saved.notes.len());
 }
+
+/// Folders, projects and wiki folders all go the same way: the Delete key or
+/// their menu, one question, Ctrl+Z.
+#[test]
+fn a_folder_of_the_wiki_is_deleted_and_taken_back_by_keys() {
+    let mut a = full_app(&mut Dice(7));
+    a.extra.wiki_tab = 0;
+    a.extra.folders = vec![extras::Folder {
+        title: "지울 폴더".into(),
+        description: String::new(),
+        parent: None,
+        tab: 0,
+    }];
+    for n in a.data.notes.iter_mut() {
+        n.folder = None;
+    }
+    let n = &mut a.data.notes[0];
+    (n.wiki, n.wiki_tab, n.folder, n.deleted) = (true, Some(0), Some(0), false);
+    let mut p = Program::new(a);
+    let main = main_viewport();
+    p.app.open_page(1);
+    p.settle(1.);
+    let row = p.text(main, "지울 폴더").expect("its row");
+    p.click(main, row);
+    p.settle(0.5);
+    let key = |key, modifiers| {
+        let press = |pressed| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        vec![press(true), press(false)]
+    };
+    let none = egui::Modifiers::NONE;
+    for with_notes in [false, true] {
+        p.send(main, key(egui::Key::Delete, none));
+        p.settle(0.5);
+        let asked = p.windows().into_iter().find(|w| w.1 == "폴더 삭제");
+        let asked = asked.expect("the question").0;
+        let press = ["폴더만 삭제", "메모도 휴지통으로"][usize::from(with_notes)];
+        p.press(asked, press);
+        p.settle(0.5);
+        assert!(p.app.extra.folders.is_empty());
+        assert_eq!(p.app.data.notes[0].deleted, with_notes);
+        p.give_keys(Some(main));
+        p.send(main, key(egui::Key::Z, egui::Modifiers::CTRL));
+        p.settle(0.5);
+        assert_eq!(p.app.extra.folders.len(), 1, "back again");
+        assert_eq!(p.app.data.notes[0].folder, Some(0));
+        assert!(!p.app.data.notes[0].deleted);
+        p.click(main, row);
+        p.settle(0.5);
+    }
+}

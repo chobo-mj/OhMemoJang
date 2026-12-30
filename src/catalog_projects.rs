@@ -1,10 +1,13 @@
 use super::*;
 
-#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 pub(crate) struct ProjectFolder {
     pub project: usize,
     pub parent: Option<usize>,
     pub title: String,
+    /// Its place stays: memos and settings know folders by their number.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
 }
 
 /// Saved with the project notebook: which branches are unfolded there.
@@ -88,7 +91,7 @@ impl App {
                 self.catalog
                     .project_folders
                     .get(id)
-                    .is_some_and(|folder| Some(folder.project) == location.project)
+                    .is_some_and(|f| !f.deleted && Some(f.project) == location.project)
             })
     }
 
@@ -103,7 +106,7 @@ impl App {
                 self.catalog
                     .project_folders
                     .get(f)
-                    .is_some_and(|folder| Some(folder.project) == project)
+                    .is_some_and(|folder| !folder.deleted && Some(folder.project) == project)
             });
         ProjectLocation { project, folder }
     }
@@ -178,6 +181,7 @@ impl App {
             project,
             parent: target.folder,
             title: "새 폴더".into(),
+            deleted: false,
         });
         self.catalog.project_expanded.insert(
             target
@@ -218,6 +222,9 @@ impl App {
         let mut children = HashMap::<ProjectBranch, Vec<ProjectBranch>>::new();
         let mut counts = HashMap::<ProjectBranch, (usize, usize)>::new();
         for (id, folder) in self.catalog.project_folders.iter().enumerate() {
+            if folder.deleted {
+                continue;
+            }
             let parent = folder
                 .parent
                 .filter(|&p| p < id && self.catalog.project_folders[p].project == folder.project);
@@ -622,6 +629,7 @@ impl App {
                 if location.project.is_some() {
                     #[cfg(feature = "catalog-revamp")]
                     let mut group_act = None;
+                    let mut delete = false;
                     response.context_menu(|ui| {
                         #[cfg(feature = "catalog-revamp")]
                         {
@@ -644,7 +652,15 @@ impl App {
                                 ui.close_menu();
                             }
                         }
+                        ui.separator();
+                        if menu_cmd(ui, crate::icons::Icon::Trash, "삭제").clicked() {
+                            delete = true;
+                            ui.close_menu();
+                        }
                     });
+                    if let Some(holder) = Holder::in_project(branch).filter(|_| delete) {
+                        self.ask_delete(holder);
+                    }
                     #[cfg(feature = "catalog-revamp")]
                     if let Some(act) = group_act {
                         self.revamp_group_act(
