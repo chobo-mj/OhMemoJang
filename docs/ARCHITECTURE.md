@@ -66,6 +66,7 @@ OhMemoJang(이전 이름 MEMONOKING)은 Windows용 개인 메모·일정 작업 
 | `icons.rs` | 벡터 아이콘 그리기와 아이콘 버튼 |
 | `studio.rs`, `studio/` | 스티커 창: 모드(스티커/편집/제목/색상상자), 머리·바닥 도구, 정렬(arrange), 매일 메모. `menu.rs` 메모 메뉴, `find.rs` 메모 안 찾기·바꾸기, `edge*` 화면 끝에 숨기기 |
 | `studio/edge.rs`, `studio/edge/auto.rs` | 화면 끝의 탭 / 탭에서 나온 메모와 접은 메모가 저절로 숨기 ([edge-auto-hide.md](edge-auto-hide.md)) |
+| `studio/edge/panel.rs`, `studio/edge/settings.rs` | 화면 끝에 숨는 캘린더와 수첩 / 설정 › 화면 끝 숨기기와 모니터 그림 |
 | `composer.rs`, `composer/` | 메모 본문 편집기: 탭, 서식, 표, 그림, 도구막대. `flow.rs` 본문을 줄로 나누기(바뀐 문단과 줄만 다시 계산해서 긴 글도 창 폭을 따라온다. 결과는 egui의 배치와 같아야 한다: `flow_tests.rs`), `links.rs` 글 안의 주소 열기, `table_bar.rs` 표 위에 뜨는 도구, `cell_look.rs` 칸의 색과 글자 모양 |
 | `table_edit.rs`, `table_picture.rs` | 표의 줄·칸·합치기, 붙여넣기(HTML, 탭으로 나눈 글)와 복사 / 클립보드에 함께 넣는 표 그림 |
 | `schedule.rs` | 일정 대화상자(시작·끝·반복) |
