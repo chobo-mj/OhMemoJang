@@ -2056,6 +2056,10 @@ impl App {
         self.catalog.group_last = false;
         self.catalog.selected = Some(i);
         self.catalog.selected_day = day;
+        #[cfg(feature = "catalog-revamp")]
+        {
+            self.catalog.revamp.memo_place = self.catalog.revamp.row_place;
+        }
     }
 
     pub fn catalog_selecting(&self) -> bool {

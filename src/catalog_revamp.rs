@@ -1311,6 +1311,10 @@ pub(super) struct ViewState {
     /// The memo row being drawn is listed away from its group: it tells
     /// where it belongs (M5.6).
     pub(super) row_origin: bool,
+    /// The smart folder of the row being drawn, and of the row the open
+    /// memo was picked in (it may have others).
+    pub(super) row_place: Option<GroupKey>,
+    pub(super) memo_place: Option<GroupKey>,
     /// What the empty preview tells about the selected group, for its
     /// inputs (M5.6).
     pub(super) glance: Option<(u64, Rc<super::glance::Glance>)>,
@@ -1437,6 +1441,8 @@ impl Default for ViewState {
             edits: 0,
             toast_action: None,
             row_origin: false,
+            row_place: None,
+            memo_place: None,
             glance: None,
             card_drafts: Default::default(),
             card_preview: None,
@@ -1449,6 +1455,36 @@ impl Default for ViewState {
             projection_builds: 0,
         }
     }
+}
+
+/// The smart folder a row heads, whose memos follow it.
+fn place_of(row: &Row) -> Option<GroupKey> {
+    match *row {
+        Row::Smart(kind, _) => Some(GroupKey::Smart(kind)),
+        Row::Mine(id, _) => Some(GroupKey::Mine(id)),
+        _ => None,
+    }
+}
+
+/// The smart folder that the memos at `at` are listed in.
+fn place_at(rows: &[Row], at: usize) -> Option<GroupKey> {
+    rows[..at].iter().rev().find_map(place_of)
+}
+
+/// The rows of memos in a tree whose first `own` rows are its sections:
+/// where each is, the memo, and the smart folder it is listed in there.
+pub(super) fn memo_places(
+    rows: &[Row],
+    own: usize,
+) -> impl Iterator<Item = (usize, usize, Option<GroupKey>)> + '_ {
+    let mut place = None;
+    rows.iter().enumerate().filter_map(move |(at, row)| {
+        place = place_of(row).or(place).filter(|_| at < own);
+        match *row {
+            Row::Memo(id, ..) => Some((at, id, place)),
+            _ => None,
+        }
+    })
 }
 
 /// The first memo after `id` in `before` that `now` still lists, else the
@@ -2062,7 +2098,7 @@ impl App {
         self.catalog_selection_bar_with(ui, projection.order.clone(), false);
         // Before ↑/↓: egui takes Shift+↓ for ↓ (M5.6 keys).
         self.revamp_view_keys(ui.ctx(), &projection);
-        self.revamp_arrow_keys(ui, &projection.order);
+        self.revamp_arrow_keys(ui, &projection);
         self.revamp_move_key(ui.ctx());
         let preview_fields = self.catalog.selected.and_then(|id| {
             self.data
@@ -2177,7 +2213,13 @@ impl App {
             area.show_rows(ui, row_height, rows.len(), |ui, range| {
                 self.catalog_drag_scroll(ui);
                 let first = range.start;
+                // A memo can be listed in several smart folders and in its
+                // own group: each of its rows has to answer for itself.
+                let mut place = place_at(rows, first);
                 for (at, row) in rows[range].iter().enumerate() {
+                    place = place_of(row).or(place).filter(|_| first + at < own);
+                    let place = place.filter(|_| matches!(row, Row::Memo(..)));
+                    self.catalog.revamp.row_place = place;
                     let response = ui.allocate_ui_with_layout(
                         Vec2::new(ui.available_width(), row_height),
                         egui::Layout::top_down(egui::Align::LEFT),
@@ -2188,13 +2230,15 @@ impl App {
                             } else {
                                 first + at < own
                             };
-                            self.revamp_row(
-                                ui,
-                                *row,
-                                row_height,
-                                first + at >= own && !mixed_list,
-                                origin,
-                            )
+                            ui.push_id((id, place), |ui| {
+                                self.revamp_row(
+                                    ui,
+                                    *row,
+                                    row_height,
+                                    first + at >= own && !mixed_list,
+                                    origin,
+                                )
+                            })
                         },
                     );
                     if look.view.dividers
@@ -2214,6 +2258,7 @@ impl App {
                 }
             });
         });
+        self.catalog.revamp.row_place = None;
     }
 
     /// Depth indentation, never more than half the row.

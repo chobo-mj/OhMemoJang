@@ -12,7 +12,7 @@
 use super::index::{Bucket, Index, Location};
 use super::nav::{self, NodeKey, ProjectStatus, Smart};
 use super::render::NavAct;
-use super::revamp::{GroupKey, MineCount, Projection, Row, Scope, ScrollTo, Section};
+use super::revamp::{memo_places, GroupKey, MineCount, Projection, Row, Scope, ScrollTo, Section};
 use super::visibility::Topology;
 use super::*;
 use crate::icons::{self, Icon};
@@ -1076,16 +1076,19 @@ impl App {
                 "모든 폴더가 숨겨져 있어요 · 눈 아이콘에서 다시 표시할 수 있어요",
             );
         }
-        let find = |rows: &[Row], offset: usize| -> Option<usize> {
-            match scroll? {
-                ScrollTo::Group => projection
-                    .selected_row
-                    .and_then(|at| at.checked_sub(offset))
-                    .filter(|&at| at < rows.len()),
-                ScrollTo::Memo(id) => rows
-                    .iter()
-                    .position(|r| matches!(r, Row::Memo(m, ..) if *m == id)),
+        let wanted = scroll.and_then(|scroll| match scroll {
+            ScrollTo::Group => projection.selected_row,
+            ScrollTo::Memo(id) => {
+                let places = || memo_places(&projection.rows, projection.sections_end);
+                let here = self.catalog.revamp.memo_place;
+                places()
+                    .find(|&(_, m, place)| m == id && place == here)
+                    .or_else(|| places().find(|&(_, m, _)| m == id))
+                    .map(|(at, ..)| at)
             }
+        });
+        let find = |rows: &[Row], offset: usize| -> Option<usize> {
+            wanted?.checked_sub(offset).filter(|&at| at < rows.len())
         };
         let remaining = (rect.bottom() - pane.cursor().min.y).max(0.);
         if folder_view && !three {
@@ -1196,8 +1199,8 @@ impl App {
     }
 
     /// Up and down keys walk the memos of the list with the preview.
-    pub(super) fn revamp_arrow_keys(&mut self, ui: &egui::Ui, order: &[usize]) {
-        if order.is_empty() || self.catalog_selecting() || self.catalog_modal_open() {
+    pub(super) fn revamp_arrow_keys(&mut self, ui: &egui::Ui, projection: &Projection) {
+        if projection.order.is_empty() || self.catalog_selecting() || self.catalog_modal_open() {
             return;
         }
         let ctx = ui.ctx();
@@ -1225,17 +1228,29 @@ impl App {
         if !(up || down) {
             return;
         }
-        let at = self
-            .catalog
-            .selected
-            .and_then(|id| order.iter().position(|&x| x == id));
+        // From row to row as they are seen: a memo of a smart folder can be
+        // in its own group as well, and the walk goes on where it was picked.
+        let mut order: Vec<_> = memo_places(&projection.rows, projection.sections_end)
+            .map(|(_, id, place)| (id, place))
+            .collect();
+        if order.is_empty() {
+            order = projection.order.iter().map(|&id| (id, None)).collect();
+        }
+        let here = self.catalog.revamp.memo_place;
+        let at = self.catalog.selected.and_then(|id| {
+            order
+                .iter()
+                .position(|&x| x == (id, here))
+                .or_else(|| order.iter().position(|&(x, _)| x == id))
+        });
         let next = match at {
             None => 0,
             Some(i) if down => (i + 1).min(order.len() - 1),
             Some(i) => i.saturating_sub(1),
         };
-        let id = order[next];
+        let (id, place) = order[next];
         self.catalog.selected = Some(id);
+        self.catalog.revamp.memo_place = place;
         self.catalog.selected_day = self.data.notes[id].date;
         self.catalog.revamp.scroll_to = Some(ScrollTo::Memo(id));
     }
@@ -3654,5 +3669,122 @@ pub(super) mod tests {
             "made here this session: shown while empty"
         );
         assert!(!folders.contains(&old), "another empty folder still hides");
+    }
+
+    /// Every row of a memo in the list: (title, place), as drawn.
+    fn drawn_memos(out: &egui::FullOutput) -> Vec<(usize, egui::Pos2)> {
+        let mut all = vec![];
+        for s in &out.shapes {
+            if let egui::Shape::Text(t) = &s.shape {
+                let r = t.galley.mesh_bounds.translate(t.pos.to_vec2());
+                let id = t.galley.job.text.strip_prefix("메모 ");
+                let id = id.and_then(|id| id.parse().ok());
+                if let Some(id) = id.filter(|_| s.clip_rect.contains_rect(r) && r.left() < 500.) {
+                    all.push((id, r.center()));
+                }
+            }
+        }
+        all
+    }
+
+    /// The arrow keys go on in the list the memo was picked in, not from
+    /// the first place it is seen in.
+    #[test]
+    fn arrow_keys_stay_in_the_smart_folder_or_in_the_group() {
+        let mut app = app();
+        for n in app.data.notes.iter_mut() {
+            n.starred = n.title != "메모 1";
+        }
+        let nav = &mut app.catalog.nav.views[FOLDER_TAB];
+        nav.fold_smart = false;
+        nav.layout = nav::LAYOUT_TREE;
+        app.catalog.panes.folder_share = 0.8;
+        let nav = app.catalog.nav.views[FOLDER_TAB].clone();
+        app.catalog.revamp.options[FOLDER_TAB].toggle(GroupKey::Smart(Smart::Starred), &nav);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        run(&mut app, &ctx, 1200., vec![]);
+        for (at, next) in [(0, 2), (1, 1)] {
+            let out = run(&mut app, &ctx, 1200., vec![]);
+            let rows = drawn_memos(&out);
+            let zero: Vec<_> = rows.iter().filter(|(id, _)| *id == 0).collect();
+            assert_eq!(zero.len(), 2, "{rows:?}");
+            click(&mut app, &ctx, 1200., zero[at].1);
+            assert_eq!(app.catalog.selected, Some(0));
+            run(&mut app, &ctx, 1200., key(egui::Key::ArrowDown));
+            assert_eq!(app.catalog.selected, Some(next), "after row {at}");
+            run(&mut app, &ctx, 1200., key(egui::Key::ArrowUp));
+            assert_eq!(app.catalog.selected, Some(0));
+            run(&mut app, &ctx, 1200., vec![]);
+        }
+    }
+
+    /// A memo in a smart folder is there twice when its own group is open
+    /// as well: a click takes it in both places, and the smart folder stays.
+    #[test]
+    fn a_click_selects_a_memo_inside_every_smart_folder() {
+        for tab in [FOLDER_TAB, PROJECT_TAB] {
+            for (layout, width) in [(0, 1300.), (1, 1300.), (2, 1300.), (0, 520.)] {
+                for smart in Smart::ALL {
+                    let mut app = app();
+                    app.catalog.tab = tab;
+                    app.catalog.m5.recent = super::super::activity::Recent::all();
+                    let now = Local::now().naive_local();
+                    let day = now.date();
+                    for (i, n) in app.data.notes.iter_mut().enumerate() {
+                        n.created = now;
+                        n.starred = true;
+                        n.date = match smart {
+                            Smart::Unscheduled => None,
+                            Smart::Overdue => Some(day - chrono::Duration::days(3)),
+                            _ => Some(day),
+                        };
+                        n.done = matches!(smart, Smart::Completed | Smart::RecentCompleted);
+                        n.completed = n.done.then_some(now);
+                        n.wiki = smart == Smart::Wiki;
+                        n.last_accessed_at = Some(now - chrono::Duration::minutes(i as i64));
+                        n.content_modified_at = (smart != Smart::Unrecorded).then_some(now);
+                        n.membership_changed_at = Some(now);
+                        if matches!(smart, Smart::Neglected | Smart::Stale) {
+                            n.content_modified_at = Some(now - chrono::Duration::days(200));
+                            n.created = now - chrono::Duration::days(200);
+                        }
+                    }
+                    let nav = &mut app.catalog.nav.views[tab];
+                    nav.fold_smart = false;
+                    nav.layout = layout;
+                    (nav.wiki, nav.completed) = (true, true);
+                    nav.expanded = (0..2).map(NodeKey::Project).collect();
+                    nav.expanded.push(NodeKey::ProjectFolder(0));
+                    app.revamp_select_smart(smart);
+                    let nav = app.catalog.nav.views[tab].clone();
+                    if !app.catalog.revamp.options[tab].open(GroupKey::Smart(smart), &nav) {
+                        app.catalog.revamp.options[tab].toggle(GroupKey::Smart(smart), &nav);
+                    }
+                    let ctx = egui::Context::default();
+                    ctx.enable_accesskit();
+                    run(&mut app, &ctx, width, vec![]);
+                    let out = run(&mut app, &ctx, width, vec![]);
+                    let rows = drawn_memos(&out);
+                    if smart != Smart::Stickers {
+                        assert!(!rows.is_empty(), "{smart:?} {tab} {layout}");
+                    }
+                    for at in 0..rows.len() {
+                        // Selecting may move rows (최근 열어본): look again.
+                        app.catalog.selected = None;
+                        app.catalog.revamp.peek = false;
+                        run(&mut app, &ctx, width, vec![]);
+                        let out = run(&mut app, &ctx, width, vec![]);
+                        let Some(&(id, pos)) = drawn_memos(&out).get(at) else {
+                            continue;
+                        };
+                        click(&mut app, &ctx, width, pos);
+                        let case = format!("{smart:?} tab {tab} layout {layout} row {at}");
+                        assert_eq!(app.catalog.selected, Some(id), "{case}");
+                        assert_eq!(app.catalog.revamp.smart[tab], Some(smart), "{case}");
+                    }
+                }
+            }
+        }
     }
 }
