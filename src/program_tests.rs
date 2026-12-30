@@ -1060,7 +1060,7 @@ fn use_at_random(seed: u64, steps: u64) {
         match dice.roll(60) {
             0 => p.app.show_calendar(),
             1 => p.app.open_project_dock(),
-            2 => {
+            2 if !p.app.data.notes.is_empty() => {
                 let i = dice.roll(p.app.data.notes.len());
                 if !p.app.data.notes[i].deleted {
                     p.app.open_sticker(i, None);
