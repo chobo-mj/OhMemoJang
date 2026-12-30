@@ -479,12 +479,10 @@ impl App {
             ctx,
             ("date_picker", p.target),
             title,
-            [300., if with_time { 410. } else { 370. }],
+            [300., if with_time { 382. } else { 342. }],
             true,
             &mut open,
             |ui| {
-                ui.label(RichText::new(title).strong().size(15.));
-                ui.add_space(6.);
                 let mut day = p.date;
                 crate::ui::month_grid(ui, &mut p.month, &mut day);
                 p.date = day;
@@ -1030,35 +1028,32 @@ impl App {
             ctx,
             "search_options",
             "상세 검색",
-            [460., 470.],
+            [460., 440.],
             false,
             &mut open,
             |ui| {
-                ui.label(RichText::new("상세 검색").strong().size(15.));
-                crate::ui::hint(
-                    ui,
-                    "제목과 본문을 함께 검색해요 · 선택한 조건을 모두 만족해야 해요",
-                );
+                crate::ui::hint(ui, "고른 조건에 모두 맞는 메모를 찾아요");
                 ui.add_space(8.);
-                ui.add(
+                let typed = ui.add(
                     egui::TextEdit::singleline(&mut self.search)
                         .desired_width(f32::INFINITY)
                         .margin(egui::Margin::symmetric(10, 7))
                         .hint_text("검색어"),
                 );
+                let enter = typed.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 ui.add_space(8.);
                 crate::ui::toggle_row(ui, &mut self.extra.search_created, "생성일 범위", "");
                 if self.extra.search_created {
                     ui.horizontal(|ui| {
-                        self.date_filter_button(ui, 2, "시작", self.extra.created_from);
-                        self.date_filter_button(ui, 3, "끝", self.extra.created_to);
+                        self.date_filter_button(ui, 2, "부터", self.extra.created_from);
+                        self.date_filter_button(ui, 3, "까지", self.extra.created_to);
                     });
                 }
                 crate::ui::toggle_row(ui, &mut self.extra.search_scheduled, "일정 범위", "");
                 if self.extra.search_scheduled {
                     ui.horizontal(|ui| {
-                        self.date_filter_button(ui, 4, "시작", self.extra.scheduled_from);
-                        self.date_filter_button(ui, 5, "끝", self.extra.scheduled_to);
+                        self.date_filter_button(ui, 4, "부터", self.extra.scheduled_from);
+                        self.date_filter_button(ui, 5, "까지", self.extra.scheduled_to);
                     });
                 }
                 crate::ui::field(ui, "프로젝트", |ui| {
@@ -1128,6 +1123,7 @@ impl App {
                                 .fill(crate::ui::accent(ui)),
                         )
                         .clicked()
+                        || (enter && !invalid)
                     {
                         self.show_search();
                         self.split = true;

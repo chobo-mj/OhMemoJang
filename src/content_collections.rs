@@ -834,7 +834,7 @@ impl App {
         let modal = egui::Modal::new(egui::Id::new("delete_collected_content")).show(ctx, |ui| {
             ui.heading(format!("선택 {kind} 삭제"));
             ui.label(format!(
-                "선택한 {kind} {}개를 원본 메모에서 삭제해요.",
+                "선택한 {kind} {}개를 원본 메모에서 삭제해요. 되돌릴 수 없어요.",
                 self.content_purge.len()
             ));
             crate::ui::dialog_buttons(ui, "삭제", "취소")

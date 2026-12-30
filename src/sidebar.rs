@@ -524,12 +524,15 @@ impl App {
             // beside the text in it.
             let layout = egui::Layout::centered_and_justified(egui::Direction::TopDown);
             let mut field = ui.new_child(egui::UiBuilder::new().max_rect(text).layout(layout));
+            // The letters of the menu are as large as they are.
+            let letters = egui::TextStyle::Body.resolve(ui.style()).size.min(16.);
             field.set_clip_rect(rect.intersect(ui.clip_rect()));
             let typed = field.add(
                 egui::TextEdit::singleline(&mut self.search)
                     .id(edit)
                     .frame(false)
                     .vertical_align(egui::Align::Center)
+                    .font(egui::FontId::proportional(letters))
                     .hint_text("검색")
                     .desired_width(text.width()),
             );

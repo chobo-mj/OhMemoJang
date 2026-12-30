@@ -19,6 +19,7 @@ pub const GRID_MIN: f32 = 430.;
 pub const SIDE_BY_SIDE: f32 = GRID_MIN + 232.;
 /// What the list of a day below the month has before the weeks grow taller.
 const DAY_LIST: f32 = 320.;
+const NEW: &str = "+ 새 일정";
 /// Under which the width of the board's tools is kept.
 const BOARD_TOOLS: &str = "board_tools";
 
@@ -35,32 +36,48 @@ impl App {
         });
     }
     fn project_filter_combo(&mut self, ui: &mut egui::Ui) {
-        let combo = egui::ComboBox::from_id_salt(ui.id().with("projects"))
-            // Beside it the view menu and the button for a new schedule.
-            .width((ui.available_width() - 134.).clamp(90., 150.))
-            .truncate()
-            .selected_text(format!(
-                "# {}",
-                crate::refinements::project_label(self.project_filter, &self.data.projects)
-            ))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.project_filter, None, "모든 프로젝트");
-                ui.selectable_value(&mut self.project_filter, Some(NO_PROJECT), "프로젝트 없음");
-                for (i, p) in self.data.projects.iter().enumerate() {
-                    if self.extra.hidden_projects.contains(&i)
-                        || self.extra.deleted_projects.contains(&i)
-                    {
-                        continue;
+        // Beside it the view menu and the button for a new schedule, which
+        // grows with the letters.
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let button = ui
+            .painter()
+            .layout_no_wrap(NEW.into(), font, Color32::WHITE);
+        let width = (ui.available_width() - button.size().x - 66.).clamp(90., 150.);
+        let salt = ui.id().with("projects");
+        let narrow = |ui: &mut egui::Ui| {
+            // Its name is cut at the room there is, not at its width.
+            ui.set_max_width(width);
+            egui::ComboBox::from_id_salt(salt)
+                .width(width)
+                .truncate()
+                .selected_text(format!(
+                    "# {}",
+                    crate::refinements::project_label(self.project_filter, &self.data.projects)
+                ))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.project_filter, None, "모든 프로젝트");
+                    ui.selectable_value(
+                        &mut self.project_filter,
+                        Some(NO_PROJECT),
+                        "프로젝트 없음",
+                    );
+                    for (i, p) in self.data.projects.iter().enumerate() {
+                        if self.extra.hidden_projects.contains(&i)
+                            || self.extra.deleted_projects.contains(&i)
+                        {
+                            continue;
+                        }
+                        ui.selectable_value(&mut self.project_filter, Some(i), p);
                     }
-                    ui.selectable_value(&mut self.project_filter, Some(i), p);
-                }
-                // The open list too: it must stay usable in the tutorial.
-                crate::tutorial::mark(
-                    ui.ctx(),
-                    crate::tutorial::Spot::Filter,
-                    ui.min_rect().expand(8.),
-                );
-            });
+                    // The open list too: it must stay usable in the tutorial.
+                    crate::tutorial::mark(
+                        ui.ctx(),
+                        crate::tutorial::Spot::Filter,
+                        ui.min_rect().expand(8.),
+                    );
+                })
+        };
+        let combo = ui.scope(narrow).inner;
         crate::tutorial::mark(ui.ctx(), crate::tutorial::Spot::Filter, combo.response.rect);
     }
     /// How the list is made; the button is lit while it is not as usual.
@@ -78,7 +95,7 @@ impl App {
         });
     }
     fn new_schedule_button(&mut self, ui: &mut egui::Ui) {
-        if ui::primary(ui, "+ 새 일정").clicked() {
+        if ui::primary(ui, NEW).clicked() {
             self.new_schedule(match self.page {
                 2 => Local::now().date_naive(),
                 3 => Local::now().date_naive() + Duration::days(1),
@@ -93,6 +110,10 @@ impl App {
             2 => 54.,
             _ => 46.,
         };
+        // The title is as large as the letters of the program.
+        let title_font = egui::TextStyle::Body.resolve(ui.style());
+        let larger = ((title_font.size - 14.) * 1.35).max(0.).round();
+        let base = base + larger;
         // In search results the row also holds a "달력에서 보기" line. The
         // calendar window's own list has nothing to do with the page and the
         // search of the main window.
@@ -170,7 +191,7 @@ impl App {
             if preview {
                 let open = self.sticker_seen(i);
                 let eye = Rect::from_center_size(
-                    egui::pos2(rect.left() + 30., rect.top() + 15.),
+                    egui::pos2(rect.left() + 30., rect.top() + 15. + larger / 2.),
                     Vec2::splat(24.),
                 );
                 toggle_sticker = ui
@@ -181,7 +202,7 @@ impl App {
             }
             let mut d = self.data.notes[i].done_on(occurrence);
             let check = Rect::from_center_size(
-                egui::pos2(rect.left() + 30. + lead, rect.top() + 15.),
+                egui::pos2(rect.left() + 30. + lead, rect.top() + 15. + larger / 2.),
                 Vec2::splat(20.),
             );
             if ui
@@ -209,7 +230,6 @@ impl App {
             };
             let text_left = rect.left() + 48. + lead;
             let actions = if hovered || n.starred { 64. } else { 0. };
-            let title_font = egui::TextStyle::Body.resolve(ui.style());
             let mut job = egui::text::LayoutJob::single_section(
                 title,
                 egui::TextFormat {
@@ -408,16 +428,12 @@ impl App {
             egui::pos2(list_rect.right() + 2., rect.top()),
             egui::pos2(list_rect.right() + 14., rect.bottom()),
         );
-        let drag = ui
-            .interact(handle, ui.id().with("agenda_splitter"), Sense::drag())
-            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-        if drag.hovered() || drag.dragged() {
-            ui.painter().line_segment(
-                [handle.center_top(), handle.center_bottom()],
-                Stroke::new(2.0_f32, ui::accent(ui).gamma_multiply(0.6)),
-            );
-        }
-        if drag.dragged() {
+        let id = ui.id().with("agenda_splitter");
+        let drag = ui::pane_handle(ui, handle, id, "드래그해서 미리보기 너비 조절");
+        if drag.double_clicked() {
+            let usual = crate::prefs::MainWidths::default().agenda_preview;
+            self.prefs.main_widths.agenda_preview[page] = usual[page];
+        } else if drag.dragged() {
             self.prefs.main_widths.agenda_preview[page] =
                 (preview_width - drag.drag_delta().x).clamp(260., preview_max);
         }
@@ -981,15 +997,14 @@ impl App {
         let toggled = if side && fits {
             self.calendar_side_by_side(ui, work)
         } else {
-            egui::ScrollArea::vertical()
+            let area = egui::ScrollArea::vertical()
                 .id_salt(("calendar_scroll", work))
-                .drag_to_scroll(false)
-                .show(ui, |ui| {
-                    let t = self.calendar_grid_with(ui, fits.then_some(false));
-                    self.calendar_day_detail(ui);
-                    t
-                })
-                .inner
+                .drag_to_scroll(false);
+            ui::scroll_beside(ui, area, |ui| {
+                let t = self.calendar_grid_with(ui, fits.then_some(false));
+                self.calendar_day_detail(ui);
+                t
+            })
         };
         if toggled {
             let flag = if work {
@@ -1035,20 +1050,11 @@ impl App {
             .show(&mut left, |ui| {
                 toggled = self.calendar_grid_with(ui, Some(true))
             });
-        let drag = ui
-            .interact(
-                handle,
-                ui.id().with(("main_cal_splitter", work)),
-                Sense::drag(),
-            )
-            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-        if drag.hovered() || drag.dragged() {
-            ui.painter().line_segment(
-                [handle.center_top(), handle.center_bottom()],
-                egui::Stroke::new(2.0_f32, ui::accent(ui).gamma_multiply(0.6)),
-            );
-        }
-        if drag.dragged() {
+        let id = ui.id().with(("main_cal_splitter", work));
+        let drag = ui::pane_handle(ui, handle, id, "드래그해서 일정 목록 너비 조절");
+        if drag.double_clicked() {
+            self.prefs.main_widths.calendar_detail[page] = 0.;
+        } else if drag.dragged() {
             let new_right = (right_w - drag.drag_delta().x).clamp(min_right, max_right);
             self.prefs.main_widths.calendar_detail[page] = new_right;
         }
@@ -2629,6 +2635,48 @@ mod band_tests {
 #[cfg(test)]
 mod column_picker_tests {
     use super::*;
+    /// With the largest letters the title of a row is above its second line,
+    /// and the tools over the list lie beside each other.
+    #[test]
+    fn nothing_lies_on_another_in_the_list_with_large_letters() {
+        let today = Local::now().date_naive();
+        for letters in [8., 10., 13., 16.] {
+            let mut a = App::sample(today);
+            a.data.notes = vec![Note::new("장보기", Some(today), 0)].into();
+            a.data.links.clear();
+            a.desktop.font_size = letters;
+            let ctx = egui::Context::default();
+            ctx.set_fonts(crate::program_fonts());
+            let mut texts = vec![];
+            for _ in 0..3 {
+                let size = Vec2::new(980., 640.);
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                };
+                let out = ctx.run(input, |ctx| {
+                    a.theme(ctx);
+                    a.main_ui(ctx);
+                });
+                texts = crate::date_line::tests::texts(&out);
+            }
+            let find = |s: &str| texts.iter().find(|t| t.0.starts_with(s)).unwrap().1;
+            let second = today.format("%-m월 %-d일").to_string();
+            // The rows of the list, not its headings and the calendar.
+            let under = |title: Rect| {
+                let mut below = texts.iter().filter(|t| t.0.starts_with(&second));
+                let below = below.find(|t| (0. ..40.).contains(&(t.1.top() - title.top())));
+                below.map(|t| (title, t.1))
+            };
+            let mut titles = texts.iter().filter(|t| t.0 == "장보기");
+            let (title, below) = titles.find_map(|t| under(t.1)).unwrap();
+            assert!(
+                title.bottom() <= below.top(),
+                "{letters} {title:?} {below:?}"
+            );
+            assert!(find("# 모든").right() < find(NEW).left() - 30., "{letters}");
+        }
+    }
     pub(super) fn has_text(output: &egui::FullOutput, text: &str) -> bool {
         output
             .shapes

@@ -3338,10 +3338,7 @@ impl App {
     }
 
     fn catalog_trash_ui(&mut self, ui: &mut egui::Ui, blocked: bool) {
-        ui::hint(
-            ui,
-            "삭제한 메모와 본문 탭을 복원하거나 영구 삭제해요 · 삭제한 메모는 설정의 보관 기간이 지나면 자동으로 지워져요",
-        );
+        ui::hint(ui, "설정의 보관 기간이 지난 메모는 자동으로 지워져요");
         ui.add_space(10.);
         let listing = self.trash_listing();
         let count = listing.count;

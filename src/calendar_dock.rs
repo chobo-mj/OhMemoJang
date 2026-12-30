@@ -30,6 +30,9 @@ pub struct CalTheme {
 /// with the handle between them.
 const BESIDE: f32 = 280. + 12. + 220.;
 
+/// The part of the width the day's list has beside the days, until it is
+/// pulled.
+const USUAL_SPLIT: f32 = 1. / 3.;
 /// Index 0 follows the app's own look.
 pub const THEMES: [CalTheme; 3] = [
     CalTheme {
@@ -211,7 +214,7 @@ impl Default for Dock {
             focus_requested: false,
             horizontal: false,
             beside: false,
-            split_frac: 1. / 3.,
+            split_frac: USUAL_SPLIT,
             stand_on_start: false,
         }
     }
@@ -416,9 +419,8 @@ impl App {
                     if self.cal.beside {
                         self.calendar_horizontal(ui);
                     } else {
-                        egui::ScrollArea::vertical()
-                            .drag_to_scroll(false)
-                            .show(ui, |ui| self.calendar(ui));
+                        let area = egui::ScrollArea::vertical().drag_to_scroll(false);
+                        crate::ui::scroll_beside(ui, area, |ui| self.calendar(ui));
                     }
                     self.cal.painting = false;
                 });
@@ -487,20 +489,11 @@ impl App {
             .drag_to_scroll(false)
             .show(&mut left, |ui| self.calendar_grid(ui));
 
-        let drag = ui
-            .interact(
-                handle,
-                ui.id().with("cal_horizontal_splitter"),
-                Sense::drag(),
-            )
-            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-        if drag.hovered() || drag.dragged() {
-            ui.painter().line_segment(
-                [handle.center_top(), handle.center_bottom()],
-                Stroke::new(2.0_f32, crate::ui::accent(ui).gamma_multiply(0.6)),
-            );
-        }
-        if drag.dragged() {
+        let id = ui.id().with("cal_horizontal_splitter");
+        let drag = crate::ui::pane_handle(ui, handle, id, "드래그해서 일정 목록 너비 조절");
+        if drag.double_clicked() {
+            self.cal.split_frac = USUAL_SPLIT;
+        } else if drag.dragged() {
             let new_right = (right_w - drag.drag_delta().x).clamp(min_right, max_right);
             self.cal.split_frac = (new_right / total).clamp(0.15, 0.75);
         }

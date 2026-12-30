@@ -252,7 +252,10 @@ impl App {
                 }
             }
             if slot == Slot::Global(CLIPBOY) && !self.clipboard.clipboy_enabled() {
-                crate::ui::hint(ui, "꺼져 있어요 · 클립보드 화면에서 켜요");
+                ui.add(egui::Label::new(
+                    RichText::new("꺼짐").size(12.).color(tone.faint),
+                ))
+                .on_hover_text("클립보드 화면에서 켜요");
             }
         });
         if let Some((s, text, refused)) = &self.shortcut_edit.note {
