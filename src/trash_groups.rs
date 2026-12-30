@@ -561,7 +561,11 @@ impl App {
             self.extra.deleted_wiki_tabs.remove(&t);
         }
         if let Some(p) = self.data.notes[i].project {
-            self.extra.deleted_projects.remove(&p);
+            if let Some(q) = self.project_made_since(p) {
+                self.assign_project(i, Some(q));
+            } else {
+                self.extra.deleted_projects.remove(&p);
+            }
         }
         let mut at = self.catalog.assignments.get(&i).copied();
         let mut seen = HashSet::new();
@@ -588,6 +592,14 @@ impl App {
         }
     }
 
+    /// A project of the same name as this deleted one: the memos that come
+    /// back go there, or there were two of that name.
+    fn project_made_since(&self, p: usize) -> Option<usize> {
+        let gone = self.extra.deleted_projects.contains(&p);
+        let name = self.data.projects.get(p).filter(|_| gone)?;
+        self.project_with_name(p, name)
+    }
+
     /// Restore a whole group: the tab, folder or project and every memo in it.
     pub fn restore_group(&mut self, g: Group) {
         let members = self.group_members(g);
@@ -611,7 +623,9 @@ impl App {
                 }
             }
             Group::Project(p) => {
-                self.extra.deleted_projects.remove(&p);
+                if self.project_made_since(p).is_none() {
+                    self.extra.deleted_projects.remove(&p);
+                }
             }
         }
     }

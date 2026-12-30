@@ -826,6 +826,21 @@ mod tests {
         assert!(a.extra.deleted_projects.is_empty());
         assert_eq!(places(&a), before);
 
+        // One of the same name was made since: they go there.
+        a.delete_holder(Project(0), true);
+        a.data.projects.push("가".into());
+        a.restore_note(4);
+        a.restore_group(group);
+        assert!(a.extra.deleted_projects.contains(&0), "not two of them");
+        let theirs = [2, 3, 4].map(|i| a.data.notes[i].project);
+        assert_eq!(theirs, [Some(2); 3]);
+        assert!(a.trash_grouped_members().0.is_empty());
+        a.data.projects.pop();
+        a.extra.deleted_projects.clear();
+        for i in [2, 3, 4] {
+            a.data.notes[i].project = Some(0);
+        }
+
         // Without its memos those in the trash are nobody's, like the others.
         a.trash_note(2);
         a.delete_holder(Project(0), false);

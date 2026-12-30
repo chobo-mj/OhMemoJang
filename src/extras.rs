@@ -976,7 +976,7 @@ impl App {
         let name = self.data.projects.get(p).cloned();
         self.project_rename = name.map(|name| (p, name));
     }
-    fn project_with_name(&self, source: usize, name: &str) -> Option<usize> {
+    pub(crate) fn project_with_name(&self, source: usize, name: &str) -> Option<usize> {
         self.data
             .projects
             .iter()
