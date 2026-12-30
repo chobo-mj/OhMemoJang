@@ -830,7 +830,6 @@ impl App {
             false,
             &mut open,
             |ui| {
-                ui.label(RichText::new("프로젝트").strong().size(15.));
                 crate::ui::hint(ui, "메모 본문 첫 줄에 #이름 + 스페이스로도 만들 수 있어요");
                 ui.add_space(8.);
                 ui.horizontal(|ui| {
@@ -937,16 +936,20 @@ impl App {
                 ctx,
                 "rename_project",
                 "프로젝트 이름 바꾸기",
-                [380., 220.],
+                [380., 118.],
                 true,
                 &mut open,
                 |ui| {
-                    let field = ui.text_edit_singleline(&mut name);
-                    // Ready to type in.
-                    if ui.memory(|m| m.focused().is_none()) && !field.lost_focus() {
-                        field.request_focus();
+                    let field = egui::TextEdit::singleline(&mut name)
+                        .desired_width(f32::INFINITY)
+                        .margin(egui::Margin::symmetric(10, 6))
+                        .show(ui);
+                    let lost = field.response.lost_focus();
+                    // Ready to write over.
+                    if ui.memory(|m| m.focused().is_none()) && !lost {
+                        crate::ui::select_all(ui, field, &name);
                     }
-                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let enter = lost && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     let merge = self.project_with_name(p, name.trim()).is_some();
                     if merge {
                         crate::ui::hint(ui, "기존 프로젝트에 연결된 메모를 합쳐요");

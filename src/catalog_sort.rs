@@ -957,8 +957,7 @@ impl SortDialog {
                 format!("하위 그룹 {below}개도 이 설정을 따르게 하기"),
             );
         }
-        let last = ui.spacing().interact_size.y + 6.;
-        ui.add_space((ui.available_height() - last).max(8.));
+        crate::ui::to_last_row(ui);
         let ok = self.policy().valid();
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let why = (!ok).then_some("기준을 하나 이상 고르세요");

@@ -1,6 +1,6 @@
 use crate::{
-    epaint, pos2, vec2, NumExt, Response, Sense, TextStyle, Ui, Vec2, Widget, WidgetInfo,
-    WidgetText, WidgetType,
+    pos2, vec2, NumExt, Response, Sense, TextStyle, Ui, Vec2, Widget, WidgetInfo, WidgetText,
+    WidgetType,
 };
 
 /// One out of several alternatives, either selected or not.
@@ -76,25 +76,24 @@ impl Widget for RadioButton {
             // let visuals = ui.style().interact_selectable(&response, checked); // too colorful
             let visuals = ui.style().interact(&response);
 
-            let (small_icon_rect, big_icon_rect) = ui.spacing().icon_rectangles(rect);
+            let (_, big_icon_rect) = ui.spacing().icon_rectangles(rect);
 
+            // OhMemoJang: a ring, and filled with the accent color when it is
+            // the chosen one. A gray disk looked chosen as well.
             let painter = ui.painter();
-
-            painter.add(epaint::CircleShape {
-                center: big_icon_rect.center(),
-                radius: big_icon_rect.width() / 2.0 + visuals.expansion,
-                fill: visuals.bg_fill,
-                stroke: visuals.bg_stroke,
-            });
-
+            let center = big_icon_rect.center();
+            let radius = big_icon_rect.width() / 2.0;
             if checked {
-                painter.add(epaint::CircleShape {
-                    center: small_icon_rect.center(),
-                    radius: small_icon_rect.width() / 3.0,
-                    fill: visuals.fg_stroke.color, // Intentional to use stroke and not fill
-                    // fill: ui.visuals().selection.stroke.color, // too much color
-                    stroke: Default::default(),
-                });
+                painter.circle_filled(center, radius, ui.visuals().selection.stroke.color);
+                painter.circle_filled(center, radius * 0.38, crate::Color32::WHITE);
+            } else {
+                let fill = if response.hovered() {
+                    visuals.weak_bg_fill
+                } else {
+                    crate::Color32::TRANSPARENT
+                };
+                let line = crate::Stroke::new(1.0, ui.visuals().weak_text_color());
+                painter.circle(center, radius - 0.5, fill, line);
             }
 
             if let Some(galley) = galley {

@@ -555,13 +555,13 @@ impl App {
                 let Some((_, text)) = self.catalog.revamp.rename_text.as_mut() else {
                     return;
                 };
-                let r = ui.add(
-                    egui::TextEdit::singleline(text)
-                        .desired_width((ui.available_width() - 10.).max(80.)),
-                );
-                if self.catalog.rename_focus {
-                    r.request_focus();
-                    self.catalog.rename_focus = false;
+                let field = egui::TextEdit::singleline(text)
+                    .desired_width((ui.available_width() - 10.).max(80.))
+                    .show(ui);
+                let r = field.response.clone();
+                if std::mem::take(&mut self.catalog.rename_focus) {
+                    // Written over, not behind it.
+                    ui::select_all(ui, field, text);
                 }
                 let active = r.has_focus() || r.lost_focus();
                 if escape && active {
@@ -2010,7 +2010,7 @@ impl App {
                                 );
                             }
                         });
-                    ui.add_space(12.);
+                    ui::to_last_row(ui);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         match ui::answers(ui, "적용", "설명과 대표 메모를 저장해요", None)
                         {
@@ -3557,11 +3557,19 @@ pub(super) mod tests {
             vec![egui::Event::Text(" 자료 ".into())],
         );
         run(&mut app, &ctx, 1200., key(egui::Key::Enter));
-        let title = &app.catalog.folders[0].title;
-        assert!(
-            title.contains("자료") && title.contains('A') && title.trim() == title,
-            "typed and trimmed: {title:?}"
-        );
+        assert_eq!(app.catalog.folders[0].title, "자료", "in place of the old");
+        // The same with a folder of a project.
+        app.catalog.tab = PROJECT_TAB;
+        let project = app.catalog.project_folders[0].project;
+        let branch = ProjectBranch::Project(project);
+        app.catalog.project_expanded.insert(branch);
+        app.rename_project_folder(0);
+        run(&mut app, &ctx, 1200., vec![]);
+        run(&mut app, &ctx, 1200., vec![]);
+        let typed = vec![egui::Event::Text("계약".into())];
+        run(&mut app, &ctx, 1200., typed);
+        run(&mut app, &ctx, 1200., key(egui::Key::Enter));
+        assert_eq!(app.catalog.project_folders[0].title, "계약");
     }
 
     #[test]

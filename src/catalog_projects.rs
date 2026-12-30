@@ -703,15 +703,17 @@ impl App {
         else {
             return false;
         };
-        let response = ui.add_sized(
-            [ui.available_width(), height],
-            egui::TextEdit::singleline(name)
-                .vertical_align(egui::Align::Center)
-                .hint_text("폴더 이름"),
-        );
+        let field = egui::TextEdit::singleline(name)
+            .vertical_align(egui::Align::Center)
+            .hint_text("폴더 이름")
+            .desired_width(ui.available_width())
+            .min_size(Vec2::new(0., height))
+            .show(ui);
+        let response = field.response.clone();
         let just_opened = std::mem::take(request_focus);
         if just_opened {
-            response.request_focus();
+            // Written over, not behind it.
+            ui::select_all(ui, field, name);
         }
         let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
         if cancel
@@ -832,6 +834,14 @@ impl App {
                     );
                     let elided = galley.elided;
                     if ui.is_rect_visible(rect) {
+                        // Chosen as in the folder view.
+                        let tone = ui::t(ui);
+                        let whole = rect.with_min_x(rect.left() - 5.);
+                        if selected {
+                            ui.painter().rect_filled(whole, 7., tone.accent_soft);
+                        } else if r.hovered() {
+                            ui.painter().rect_filled(whole, 7., tone.hover);
+                        }
                         ui.painter().galley(
                             egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.),
                             galley,
@@ -854,6 +864,7 @@ impl App {
                         .truncate()
                         .sense(Sense::click_and_drag()),
                 );
+                #[cfg(not(feature = "catalog-revamp"))]
                 if selected {
                     ui.painter().rect_stroke(
                         r.rect,

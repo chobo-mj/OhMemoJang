@@ -1057,8 +1057,6 @@ impl App {
             {
                 direction = 1;
             }
-            let slot = ui.cursor().min;
-            ui.add_space(64.);
             if ui.button("찾아 바꾸기").clicked() {
                 self.catalog.replace_open = true;
                 if !self.catalog.query.is_empty() {
@@ -1066,6 +1064,9 @@ impl App {
                 }
                 ui::raise(ui.ctx(), "catalog_replace");
             }
+            // Which of how many was found.
+            let slot = ui.cursor().min;
+            ui.add_space(64.);
             slot
         });
         let slot = status_slot.inner;
@@ -2658,15 +2659,10 @@ impl App {
             #[cfg(not(feature = "catalog-revamp"))]
             let r = ui
                 .horizontal(|ui| {
-                    let r = ui.add(
-                        egui::TextEdit::singleline(&mut self.catalog.folders[f].title)
-                            .desired_width((ui.available_width() - 10.).max(80.)),
-                    );
-                    if self.catalog.rename_focus {
-                        r.request_focus();
-                        self.catalog.rename_focus = false;
-                    }
-                    if r.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    let width = (ui.available_width() - 10.).max(80.);
+                    let fresh = &mut self.catalog.rename_focus;
+                    let name = &mut self.catalog.folders[f].title;
+                    if ui::rename_field(ui, name, fresh, width).1 {
                         self.catalog.rename = None;
                     }
                 })

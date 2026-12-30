@@ -102,20 +102,34 @@ impl Widget for Checkbox<'_> {
             // let visuals = ui.style().interact_selectable(&response, *checked); // too colorful
             let visuals = ui.style().interact(&response);
             let (small_icon_rect, big_icon_rect) = ui.spacing().icon_rectangles(rect);
+            // OhMemoJang: an empty box, filled with the accent color when it is
+            // on. A gray one with much rounded corners looked like a radio
+            // button that is on.
+            let (fill, line) = if *checked || indeterminate {
+                (ui.visuals().selection.stroke.color, crate::Stroke::NONE)
+            } else {
+                let fill = if response.hovered() {
+                    visuals.weak_bg_fill
+                } else {
+                    crate::Color32::TRANSPARENT
+                };
+                (fill, crate::Stroke::new(1.0, ui.visuals().weak_text_color()))
+            };
             ui.painter().add(epaint::RectShape::new(
-                big_icon_rect.expand(visuals.expansion),
-                visuals.corner_radius,
-                visuals.bg_fill,
-                visuals.bg_stroke,
+                big_icon_rect,
+                4.0,
+                fill,
+                line,
                 epaint::StrokeKind::Inside,
             ));
+            let mark = crate::Stroke::new(1.6, crate::Color32::WHITE);
 
             if indeterminate {
                 // Horizontal line:
                 ui.painter().add(Shape::hline(
                     small_icon_rect.x_range(),
                     small_icon_rect.center().y,
-                    visuals.fg_stroke,
+                    mark,
                 ));
             } else if *checked {
                 // Check mark:
@@ -125,7 +139,7 @@ impl Widget for Checkbox<'_> {
                         pos2(small_icon_rect.center().x, small_icon_rect.bottom()),
                         pos2(small_icon_rect.right(), small_icon_rect.top()),
                     ],
-                    visuals.fg_stroke,
+                    mark,
                 ));
             }
             if let Some(galley) = galley {

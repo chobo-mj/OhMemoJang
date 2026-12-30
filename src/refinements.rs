@@ -916,12 +916,16 @@ impl App {
         });
         let body = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.top() + 32.), rect.max);
         if focused {
-            // Around the area, so beyond what is drawn in it.
-            let around = ui.painter().with_clip_rect(rect.expand(4.));
+            // Around the area, so beyond what is drawn in it: all round, which
+            // the area's own painter would cut off at the sides.
+            let mut around = ui.painter().clone();
+            around.set_clip_rect(rect.expand(4.));
+            let memo = self.extra.wiki_panes[k].is_some();
+            let line = crate::ui::accent(ui).gamma_multiply(0.45);
             around.rect_stroke(
                 body.expand(1.),
-                12.,
-                egui::Stroke::new(1.5_f32, tone.accent_soft),
+                if memo { 19. } else { 13. },
+                egui::Stroke::new(1.5_f32, line),
                 egui::StrokeKind::Outside,
             );
         }

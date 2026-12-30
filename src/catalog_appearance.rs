@@ -245,7 +245,7 @@ impl StyleDialog {
             },
             &view.look.group_for(shown, Some(&self.draft)),
         );
-        ui.add_space(10.);
+        ui::to_last_row(ui);
         let hex_ok = self.hex_ok();
         ui.horizontal(|ui| {
             let tip = "이 그룹의 색과 글꼴을 기본값으로 · 적용해야 저장돼요";

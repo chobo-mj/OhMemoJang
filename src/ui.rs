@@ -379,6 +379,7 @@ pub fn apply(ctx: &egui::Context, palette: Palette, family: egui::FontFamily, bo
         s.spacing.menu_margin = egui::Margin::same(6);
         s.spacing.window_margin = egui::Margin::same(14);
         s.spacing.combo_width = 120.;
+        s.spacing.menu_width = 190.;
         s.spacing.indent = 16.;
         s.spacing.slider_width = 160.;
         s.spacing.scroll = egui::style::ScrollStyle::floating();
@@ -1563,6 +1564,13 @@ pub fn search_field(
             .hint_text(hint)
             .desired_width(inner.width()),
     )
+}
+
+/// Goes down to a dialog's last row, which stands at its lower edge.
+#[cfg_attr(not(feature = "catalog-revamp"), allow(dead_code))]
+pub fn to_last_row(ui: &mut Ui) {
+    let row = ui.spacing().interact_size.y + 6.;
+    ui.add_space((ui.available_height() - row).clamp(8., 600.));
 }
 
 /// "취소" and the word that does it, at the right end of a dialog's last row

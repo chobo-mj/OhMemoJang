@@ -3720,11 +3720,14 @@ fn cell_tool(ui: &mut egui::Ui, tool: Tool, looks: &Looks, picked: &mut cell_loo
 /// right-click menus. Returns whether the pointer is on it (a menu that
 /// closes on a click stays open for it).
 pub fn opacity_row(ui: &mut egui::Ui, opacity: &mut f32) -> bool {
+    // Its words begin where those of the entries do.
+    let left = ui.spacing().button_padding.x;
     let r = ui
         .horizontal(|ui| {
+            ui.add_space(left);
             ui.label("투명도");
             let mut pct = (*opacity * 100.).round();
-            ui.spacing_mut().slider_width = 96.;
+            ui.spacing_mut().slider_width = 90.;
             if ui
                 .add(
                     egui::Slider::new(&mut pct, 20.0..=100.)
@@ -3739,6 +3742,7 @@ pub fn opacity_row(ui: &mut egui::Ui, opacity: &mut f32) -> bool {
         .response;
     let presets = ui
         .horizontal(|ui| {
+            ui.add_space(left - 6.);
             ui.spacing_mut().button_padding = Vec2::new(6., 2.);
             let pct = (*opacity * 100.).round();
             for v in [40., 60., 80., 100.] {
@@ -4109,6 +4113,8 @@ fn tabs(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
     if let Some(i) = doc.rename {
         if i < doc.tabs.len() {
             let mut open = true;
+            let (mut keep, mut cancelled) = (false, false);
+            let before = id.with("rename_before");
             crate::ui::dialog(
                 ui.ctx(),
                 id.with("rename_popup"),
@@ -4117,22 +4123,29 @@ fn tabs(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
                 true,
                 &mut open,
                 |ui| {
-                    let r = ui.add(
-                        egui::TextEdit::singleline(&mut doc.tabs[i].title)
-                            .id(id.with("rename"))
-                            .desired_width(f32::INFINITY)
-                            .margin(egui::Margin::symmetric(10, 6)),
-                    );
-                    r.request_focus();
-                    let enter = ui.input(|i| i.key_pressed(Key::Enter));
-                    let (ok, _) = crate::ui::dialog_buttons(ui, "확인", "");
-                    if ok || enter {
-                        doc.rename = None;
+                    let name = &mut doc.tabs[i].title;
+                    let field = egui::TextEdit::singleline(name)
+                        .id(id.with("rename"))
+                        .desired_width(f32::INFINITY)
+                        .margin(egui::Margin::symmetric(10, 6))
+                        .show(ui);
+                    if ui.data(|d| d.get_temp::<String>(before)).is_none() {
+                        ui.data_mut(|d| d.insert_temp(before, name.clone()));
+                        crate::ui::select_all(ui, field, name);
+                    } else {
+                        field.response.request_focus();
                     }
+                    let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                    let (ok, cancel) = crate::ui::dialog_buttons(ui, "확인", "취소");
+                    (keep, cancelled) = (ok || enter, cancel);
                 },
             );
-            if !open {
+            if keep || cancelled || !open {
                 doc.rename = None;
+                let was = ui.data_mut(|d| d.remove_temp::<String>(before));
+                if let Some(was) = was.filter(|_| !keep) {
+                    doc.tabs[i].title = was;
+                }
             }
             // Without a name there would be nothing to click.
             if doc.rename.is_none() && doc.tabs[i].title.trim().is_empty() {

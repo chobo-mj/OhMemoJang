@@ -1229,8 +1229,14 @@ mod standing_tests {
                 app.calendar_dock(ctx);
             });
             let find = |s: &str| texts.iter().find(|t| t.0 == s).unwrap().1;
-            let (saturday, list) = (find("토"), find("12월 16일 수"));
+            let saturday = find("토");
             assert!(saturday.right() < width as f32 - 20., "{width}");
+            let Some((_, list)) = texts.iter().find(|t| t.0 == "12월 16일 수") else {
+                // Below the month, which fills the window: to be scrolled to,
+                // and not cut off at the edge.
+                beside.push(false);
+                continue;
+            };
             let below = list.top() > saturday.bottom();
             assert!(below || saturday.right() < list.left(), "{width}");
             assert!(!list.intersects(find("+ 스티커")), "{width}");

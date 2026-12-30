@@ -53,7 +53,7 @@ OhMemoJang(이전 이름 MEMONOKING)은 Windows용 개인 메모·일정 작업 
 | `lists.rs` | 긴 목록: 화면에 보이는 행만 그리기(`lazy_row`), 거르고 정렬한 목록 캐시(`Cache`), 그림 텍스처 캐시와 해제(`texture`, `release_textures`) |
 | `guide.rs` | 사용법 위키 탭(메모 13개와 화면 이미지, `assets/guide/*.jpg`를 실행 파일에 포함). 글을 고치면 `GUIDE_VERSION`을 올린다 |
 | `settings.rs` | 설정 화면(왼쪽 목록 + 묶음 상자). 메모 위에 한 쪽만 띄울 수도 있다(`settings_here`) |
-| `message.rs` | 아래쪽 짧은 알림과 ‘되돌리기’ |
+| `message.rs` | 아래쪽 짧은 알림과 ‘되돌리기’, 목록 밖의 Ctrl+Z(`undo_key`) |
 | `files.rs` | 파일 창과 오래 걸리는 일을 다른 스레드에서 하고 결과를 다음 프레임에 받기 |
 | `session.rs` | Windows 잠금(Win+L) 알림 받기 → 비밀번호 메모 잠그기 |
 | `chrome.rs`, `float.rs` | 테두리 없는 창의 옮기는 자리·단추 / 창 밖으로 나오는 메뉴 |
@@ -77,6 +77,8 @@ OhMemoJang(이전 이름 MEMONOKING)은 Windows용 개인 메모·일정 작업 
 | `calendar_dock.rs` | 캘린더 분리창, 캘린더 상자, 스탠딩 캘린더, 캘린더 테마 |
 | `project_dock/` | 프로젝트 수첩. `mod.rs` 저장하는 값(`Preferences`)과 고르기·열기, `window.rs` 창·자리·바탕화면 고정, `notebook.rs` 목록과 그 안의 편집기 |
 | `catalog.rs`, `catalog_*.rs` | 전체 메모: 프로젝트·폴더·목록·카드, 휴지통, 찾아 바꾸기. `catalog_rules.rs`와 `catalog_names.rs`는 자동분류(규칙 / 프로젝트·폴더 이름), `catalog_colors.rs`는 프로젝트 색(바꾸는 길은 `color_project` 하나) |
+| `catalog_delete.rs` | 메모가 든 것(폴더, 프로젝트와 그 폴더, 위키 폴더, 위키 탭)을 지우기: 질문 하나(`delete_question`), 되돌리기. 새로 지울 것이 생기면 `Holder`에 더하고 `ask_delete`로 묻는다 |
+| `trash_groups.rs` | 휴지통의 묶음(지운 폴더, 위키 탭, 프로젝트). 따로 저장하지 않고 지운 표시와 그에 속한 메모에서 만든다. 메모를 되살리면 있던 곳도 되살린다(`revive_containers`) |
 | `refinements.rs` | 기간 일정 완료 범위, 위키(트리·미분류·두 영역), 프로젝트 필터 도우미 |
 | `wiki_tabs.rs` | 위키 탭 줄: 순서, 숨기기. 탭 번호는 바뀌지 않고 순서와 숨김만 따로 둔다 |
 | `journal_export.rs` | 업무일지를 마크다운 문서로 내보내기 |
@@ -188,12 +190,14 @@ App
 - **모니터 목록:** `EnumDisplayMonitors`로 얻는다.
 - **한글 입력:** Windows는 음절을 끝낸 키를 음절과 함께 넘기고, 바쁜 PC에서는 여러 키가 한 프레임에 몰려온다. 편집기는 키를 온 순서대로 한 프레임에 하나씩 받고 나머지는 다음 프레임으로 미룬다(`keys_in_order`). 입력기는 글을 받는 칸이 있을 때만 켜지므로, 제목에서 본문으로(`leave_title`), 칸에서 칸으로 넘어가는 프레임에도 켜 두어야 첫 글자가 영문이 되지 않는다.
 - **풍선 도움말:** 처음 뜨는 프레임에 큰 자리를 잡고 크기를 재므로, 마우스와 그 아래 단추 사이에 끼지 않게 했다(vendor/egui `Order::allow_interaction`).
+- **두 번 누르기:** 같은 자리에서 같은 단추로 눌러야 두 번으로 센다. egui는 시간만 보아서, 두 줄을 빠르게 차례로 누르면 이름 바꾸기가 시작됐다(vendor/egui `PointerState`). 빠르기는 Windows의 마우스 설정을 따른다(`system::double_click_time`).
+- **egui에서 고친 모양:** 고르지 않은 라디오 단추와 체크 상자는 빈 테두리, 고른 것은 강조색이다. 메뉴는 누르고 떼는 것이 한 프레임에 와도(터치패드) 바깥을 누르면 닫힌다(`vendor/egui/src/menu.rs`).
 - **좌표 단위:** 창의 자리는 바탕화면 전체의 물리 픽셀, 창 안은 포인트다.
 
 ## 8. 테스트와 검증
 
 - **화면 그림(`picture.rs`):** 창을 띄우지 않고 프로그램의 화면을 실제 글꼴과 그리기로 `target/pictures`에 PNG로 남긴다. `cargo test main_screens -- --ignored`. 화면을 고친 테스트마다 이런 그림 테스트(`#[ignore]`)를 둔다.
-- **단위 테스트(`cargo test`, 950여 개):** 일정·반복·완료, 끌어놓기, 찾아 바꾸기, 저장·복원·잠금, 알람, 클립보드 저장소, 목록, 창 순서, 화면 배치를 다룬다. `cargo test --no-default-features`는 예전 목록 화면을 검사한다.
+- **단위 테스트(`cargo test`, 980여 개):** 일정·반복·완료, 끌어놓기, 찾아 바꾸기, 저장·복원·잠금, 알람, 클립보드 저장소, 목록, 창 순서, 화면 배치를 다룬다. `cargo test --no-default-features`는 예전 목록 화면을 검사한다.
 - **프로그램 전체 시험(`program_tests.rs`):** 창 없이 프로그램을 통째로 돌린다. 시계는 누군가 요청한 다음 프레임으로 건너뛰므로, 가만히 있을 때 몇 번 깨어나는지 셀 수 있다. 손으로 돌리는 `random_use_of_the_whole_program`(`SEED`, `RUNS`, `STEPS`)은 아무 조작이나 하면서 멈춤·잃은 데이터·쉬지 않는 화면을 찾는다.
 - **정적 검사:** `cargo clippy --all-targets -- -D warnings`와 `cargo fmt --all --check`. 릴리즈 작업도 같은 검사를 한다.
 - **수동 검증:** 실제 Windows PC에서 확인하고 결과를 `docs/WORKLOG-*.md`에 남긴다. `OHMEMOJANG_SANDBOX=1`과 별도 `APPDATA`·`LOCALAPPDATA`로 시작하면 사용자의 데이터·레지스트리·시작 메뉴·전역 단축키를 건드리지 않는 시험용 복사본이 뜬다.

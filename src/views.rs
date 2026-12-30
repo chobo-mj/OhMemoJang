@@ -104,6 +104,17 @@ impl App {
         }
     }
     pub fn task_row_on(&mut self, ui: &mut egui::Ui, i: usize, occurrence: Option<NaiveDate>) {
+        self.task_row(ui, i, occurrence, true);
+    }
+    /// `found`: a search result says where it is; the rows of the day that is
+    /// shown below the calendar are there already.
+    fn task_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        i: usize,
+        occurrence: Option<NaiveDate>,
+        found: bool,
+    ) {
         let tone = ui::t(ui);
         let base = match self.desktop.row_spacing {
             0 => 40.,
@@ -118,7 +129,7 @@ impl App {
         // calendar window's own list has nothing to do with the page and the
         // search of the main window.
         let main = !self.cal.painting;
-        let jump = (main && self.extra.search_mode).then(|| {
+        let jump = (main && found && self.extra.search_mode).then(|| {
             if self.extra.created_basis {
                 Some(self.data.notes[i].created.date())
             } else {
@@ -371,7 +382,7 @@ impl App {
                 );
                 let link = ui.put(at, |ui: &mut egui::Ui| {
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.link(RichText::new(format!("{d} · 달력에서 보기")).small())
+                        ui.link(RichText::new("달력에서 보기").small())
                     })
                     .inner
                 });
@@ -637,7 +648,16 @@ impl App {
         p.galley(tag.min + Vec2::new(9., 5.), text, Color32::WHITE);
     }
     pub fn calendar(&mut self, ui: &mut egui::Ui) {
+        let start = ui.cursor().top();
         self.calendar_grid(ui);
+        if self.cal.painting {
+            // A month that fills its window: the day's list begins below the
+            // edge, and does not show the tip of a button there.
+            let rest = ui.clip_rect().height() - (ui.cursor().top() - start);
+            if rest > 0. && rest < 40. {
+                ui.add_space(rest);
+            }
+        }
         self.calendar_day_detail(ui);
     }
     /// The month/week grid with its navigation header and memo bands.
@@ -1172,7 +1192,7 @@ impl App {
         // Under 작성일 and 알람 the day is not one of the memo's schedule.
         let day = (self.desktop.calendar_basis == 1).then_some(self.day);
         for i in ids {
-            self.task_row_on(ui, i, day);
+            self.task_row(ui, i, day, false);
         }
         ui.add_space(16.);
         let drop_rect = Rect::from_min_max(
@@ -1226,7 +1246,7 @@ impl App {
         });
         self.lists = cache;
         for &i in deadlines.iter() {
-            self.task_row_on(ui, i, self.data.notes[i].deadline_date());
+            self.task_row(ui, i, self.data.notes[i].deadline_date(), false);
         }
     }
     /// Memo bands of the month grid. A memo shown on several days in a row
