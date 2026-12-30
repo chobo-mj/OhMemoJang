@@ -1141,6 +1141,18 @@ pub fn raise(ctx: &egui::Context, id: impl Hash) {
     let vid = ViewportId::from_hash_of(("dialog", id));
     ctx.data_mut(|d| d.insert_temp(raise_key(vid), true));
 }
+/// The monitor a dialog comes up on.
+#[cfg(not(test))]
+fn dialog_screen(over: Pos2) -> Option<crate::studio::edge::Screen> {
+    crate::native_window::screen_at(over)
+}
+/// Tests have one of their own: what they look at is the same wherever they
+/// run, also on a small screen.
+#[cfg(test)]
+fn dialog_screen(_: Pos2) -> Option<crate::studio::edge::Screen> {
+    let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(2560., 1400.));
+    Some(crate::studio::edge::Screen::sample(work, 1.))
+}
 /// How much more room than usual a window of a fixed size gives to the
 /// letters of the program: they can be chosen as large as 16 points.
 fn room_for_letters(ctx: &egui::Context) -> f32 {
@@ -1183,7 +1195,7 @@ pub fn dialog<R>(
             .or_else(|| crate::system::cursor_pos().map(|(x, y)| Pos2::new(x as f32, y as f32)))
             .unwrap_or_default();
         let mut size = wanted;
-        if let Some(screen) = crate::native_window::screen_at(over) {
+        if let Some(screen) = dialog_screen(over) {
             size = size.min(screen.work.size() / screen.scale - Vec2::splat(24.));
             let at = over - size * screen.scale * 0.5;
             let at = crate::native_window::fit_position(at, size * screen.scale, screen.work);
