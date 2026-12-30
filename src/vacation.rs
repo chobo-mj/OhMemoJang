@@ -1,7 +1,7 @@
 //! Vacations: green boxes over the date line of the calendar's days. A
 //! stretch of days is one box, whose ends and place are changed with the
 //! pointer like those of a schedule; its word is written in place.
-use crate::date_line::{Grid, LINE};
+use crate::date_line::{vacation_box, Grid, LINE};
 use crate::*;
 use calendar_dock::StandFeature;
 use egui::{pos2, Color32, FontId, Rect, Sense, Stroke};
@@ -275,15 +275,13 @@ impl App {
                 let (from, to) = (row * 7 + column(v.first), row * 7 + column(v.last));
                 let (opens, closes) = (v.first >= sunday, v.last <= saturday);
                 let whole = grid.cell(from).1.union(grid.cell(to).1);
+                let line = vacation_box(whole);
                 let inset = if tiles { 2. } else { 1. };
                 let rect = Rect::from_min_max(
-                    pos2(
-                        whole.left() + if opens { inset } else { 0. },
-                        whole.top() + inset,
-                    ),
+                    pos2(whole.left() + if opens { inset } else { 0. }, line.top()),
                     pos2(
                         whole.right() - if closes { inset } else { 0. },
-                        whole.top() + LINE - 1.5,
+                        line.bottom(),
                     ),
                 );
                 // The corners of the grid itself are round too.
@@ -360,7 +358,7 @@ impl App {
                             edge.right() - 2.5
                         };
                         ui.painter().line_segment(
-                            [pos2(x, rect.top() + 7.), pos2(x, rect.bottom() - 7.)],
+                            [pos2(x, rect.top() + 6.), pos2(x, rect.bottom() - 6.)],
                             Stroke::new(2_f32, Color32::from_white_alpha(150)),
                         );
                     }
@@ -468,8 +466,7 @@ impl App {
                 for slot in 0..grid.rows * 7 {
                     let (day, cell) = grid.cell(slot);
                     if new.has(day) {
-                        let mut strip = cell;
-                        strip.max.y = cell.top() + LINE - 1.5;
+                        let strip = vacation_box(cell);
                         let hint = GREEN.gamma_multiply(0.22);
                         ui.painter().rect_filled(strip, 0., hint);
                     }
@@ -716,22 +713,13 @@ impl App {
     ) -> Option<[Rect; 2]> {
         let me = (ui.ctx().viewport_id(), day);
         let pointer = ui.input(|i| i.pointer.hover_pos())?;
-        let gap = 2.;
-        // An end of a box stays free to be pulled.
-        let row = |top: f32, right: f32| {
-            let plus = Rect::from_min_size(pos2(right - side, top), Vec2::splat(side));
-            [plus.translate(Vec2::new(-side - gap, 0.)), plus]
-        };
-        let beside = row(rect.top() + 5., rect.right() - if ends { 10. } else { 4. });
-        let word = strip.and_then(|s| s.word).filter(|w| rect.intersects(*w));
-        let number = crate::date_line::number_at(ui, rect).x + 9.;
-        let taken = word.map_or(number, |w| number.max(w.right() + 2.));
-        if taken <= beside[0].left() {
-            return Some(beside);
+        let places = crate::date_line::beside(ui, rect, side, strip, ends);
+        if places.is_some() {
+            return places;
         }
         // They come when the pointer is on the line, and stay while it is on
         // them: a band below is not covered when one goes for that.
-        let below = row(rect.top() + LINE, rect.right() - 4.);
+        let below = crate::date_line::button_row(rect.top() + LINE, rect.right() - 4., side);
         let line = pointer.y < rect.top() + LINE;
         let on_them = below[0].union(below[1]).expand(2.).contains(pointer);
         let shown = &mut self.extra.vacations.below;

@@ -1,5 +1,5 @@
-//! The top line of the days in the calendar grid: the week's number, the day,
-//! what the day is called, and the buttons that come with the pointer.
+//! The top line of the days in the calendar grid: the day, what it is called,
+//! the week's number at the end, and the buttons that come with the pointer.
 use crate::vacation::Strip;
 use crate::*;
 use chrono::Duration;
@@ -33,10 +33,21 @@ impl Grid {
 }
 
 /// Where the bands of the memos begin, below the line.
-pub const LINE: f32 = 33.;
-/// The day's number, from the cell's corner; the week's is above it.
-const NUMBER: f32 = 20.;
-const WEEK: f32 = 5.5;
+pub const LINE: f32 = 26.;
+/// The middle of all that stands in the line.
+const MIDDLE: f32 = LINE / 2.;
+/// Half as high as the day's number in its circle.
+const ROUND: f32 = 9.5;
+/// Cells less wide than this have no week, and those less wide than the
+/// second one only where nothing else wants the room.
+const WEEK_FROM: f32 = 46.;
+const WEEK_FIRST: f32 = 90.;
+
+/// The box of a vacation over `line`: a little less high than the line.
+pub(crate) fn vacation_box(line: Rect) -> Rect {
+    let top = line.top();
+    Rect::from_x_y_ranges(line.x_range(), top + 2.0..=top + LINE - 2.)
+}
 
 /// The week a row from Sunday to Saturday is called by: that of its Thursday
 /// (ISO 8601), so the last days of December can be in week 53 or week 1.
@@ -81,7 +92,43 @@ fn day_words(
 pub(crate) fn number_at(ui: &egui::Ui, cell: Rect) -> egui::Pos2 {
     // Under the names of the weekdays, which stand further in there.
     let roomy = ui::variant(ui) == 2 && ui.ctx().viewport_id() != crate::main_viewport();
-    cell.min + Vec2::new(if roomy { 19. } else { 17. }, NUMBER)
+    cell.min + Vec2::new(if roomy { 19. } else { 17. }, MIDDLE)
+}
+
+fn text_width(ui: &egui::Ui, text: &str, size: f32) -> f32 {
+    let font = FontId::proportional(size);
+    let text = (ui.painter()).layout_no_wrap(text.into(), font, Color32::WHITE);
+    text.size().x
+}
+
+/// How large the buttons of a day are. Narrow days have small ones: the
+/// number stays free.
+fn button_side(cell: Rect) -> f32 {
+    ((cell.width() - 33.) / 2.).clamp(15., 20.)
+}
+
+/// Where the buttons of a day go, `side` wide each: beside each other at the
+/// right end of its line. Nowhere there if they would cover the number or the
+/// vacation's word.
+pub(crate) fn beside(
+    ui: &egui::Ui,
+    cell: Rect,
+    side: f32,
+    strip: Option<&Strip>,
+    ends: bool,
+) -> Option<[Rect; 2]> {
+    // An end of a box stays free to be pulled.
+    let right = cell.right() - if ends { 10. } else { 4. };
+    let places = button_row(cell.top() + MIDDLE - side / 2., right, side);
+    let word = strip.and_then(|s| s.word).filter(|w| cell.intersects(*w));
+    let number = number_at(ui, cell).x + 9.;
+    let taken = word.map_or(number, |w| number.max(w.right() + 2.));
+    (taken <= places[0].left()).then_some(places)
+}
+
+pub(crate) fn button_row(top: f32, right: f32, side: f32) -> [Rect; 2] {
+    let plus = Rect::from_min_size(pos2(right - side, top), Vec2::splat(side));
+    [plus.translate(Vec2::new(-side - 2., 0.)), plus]
 }
 
 impl App {
@@ -101,18 +148,19 @@ impl App {
 
     /// The buttons of the day under the pointer, over the bands of its memos.
     pub(crate) fn date_buttons(&mut self, ui: &mut egui::Ui, grid: Grid, strips: &[Strip]) {
-        if !self.stand_allows(crate::calendar_dock::StandFeature::NewMemo)
-            || self.extra.vacations.busy(ui.ctx().viewport_id())
-        {
-            return;
-        }
         for slot in 0..grid.rows * 7 {
             let (day, rect) = grid.cell(slot);
-            if ui.rect_contains_pointer(rect) {
+            if self.buttons_come(ui, rect) {
                 let strip = strips.iter().find(|s| s.covers(slot));
                 self.day_buttons(ui, slot, day, rect, strip);
             }
         }
+    }
+
+    fn buttons_come(&self, ui: &egui::Ui, cell: Rect) -> bool {
+        ui.rect_contains_pointer(cell)
+            && self.stand_allows(crate::calendar_dock::StandFeature::NewMemo)
+            && !self.extra.vacations.busy(ui.ctx().viewport_id())
     }
 
     fn date_line(
@@ -150,20 +198,11 @@ impl App {
         }
         .gamma_multiply(fade);
         let number = number_at(ui, rect);
-        if weekday == 0 {
-            ui.painter().text(
-                pos2(number.x, rect.top() + WEEK),
-                egui::Align2::CENTER_CENTER,
-                format!("W{}", week_of(day)),
-                FontId::proportional(7.5),
-                tone.faint,
-            );
-        }
         let today = day == Local::now().date_naive();
         let on_green = today && strip.is_some();
         if today {
             let mark = if on_green { Color32::WHITE } else { today_mark };
-            ui.painter().circle_filled(number, 10.5, mark);
+            ui.painter().circle_filled(number, ROUND, mark);
         }
         ui.painter().text(
             number,
@@ -176,14 +215,31 @@ impl App {
                 _ => datecolor,
             },
         );
-        let mut end = number.x + if today { 10.5 } else { 8. };
+        let mut end = number.x + if today { ROUND } else { 8. };
+        // The week, faint, at the far end of its Sunday. All else ends before
+        // it, but in a narrow day the names need its room.
+        let mut week = (weekday == 0 && rect.width() >= WEEK_FROM).then(|| {
+            let week = format!("W{}", week_of(day));
+            (ui.painter()).layout_no_wrap(week, FontId::proportional(8.), tone.faint)
+        });
+        let closes = strip.as_ref().is_some_and(|s| s.ends_at(slot));
+        let edge = rect.right() - if closes { 9. } else { 6. };
+        if rect.width() < WEEK_FIRST {
+            let words = (strip.as_ref()).and_then(|s| self.extra.vacations.on(s.first));
+            let word = words.map_or(0., |v| 4. + text_width(ui, v.word(), 11.));
+            let named = names.holiday.is_some() || !names.special.is_empty();
+            let name = day_words(ui, &names, &tone, sun, sat, fade, f32::INFINITY);
+            let name = name.filter(|_| named).map_or(0., |w| 4. + w.size().x);
+            week = week.filter(|w| end + word + name + 4. <= edge - w.size().x);
+        }
+        let room = (week.as_ref()).map_or(rect.right(), |w| edge - w.size().x - 1.);
         if let Some(strip) = strip.as_deref_mut().filter(|s| s.from == slot) {
-            end = self.vacation_word(ui, strip, day, pos2(end + 4., number.y), rect);
+            end = self.vacation_word(ui, strip, day, pos2(end + 4., number.y), room);
         }
         if names.holiday.is_some() || !names.special.is_empty() {
             // Beside the number, cut to the cell.
             let left = end + 4.;
-            let words = day_words(ui, &names, &tone, sun, sat, fade, rect.right() - left - 3.);
+            let words = day_words(ui, &names, &tone, sun, sat, fade, room - left - 3.);
             let cut = words.as_ref().is_none_or(|w| w.elided);
             if let Some(words) = words {
                 end = left + words.size().x;
@@ -192,7 +248,7 @@ impl App {
             }
             if cut {
                 let line = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + LINE));
-                match strip {
+                match strip.as_deref_mut() {
                     // It lies over the line and has the pointer.
                     Some(strip) if !strip.pointed() => strip.tell(line, &names.names()),
                     Some(_) => {}
@@ -203,12 +259,25 @@ impl App {
                 }
             }
         }
-        // The first day of each lunar month, faint, in the top right.
+        // The buttons take the place of what stands at the end.
+        let buttons = self.buttons_come(ui, rect)
+            && beside(ui, rect, button_side(rect), strip.as_deref(), closes).is_some();
+        if buttons {
+            return;
+        }
+        let mut edge = edge;
+        if let Some(week) = week {
+            edge -= week.size().x;
+            let at = pos2(edge, number.y - week.size().y / 2.);
+            ui.painter().galley(at, week, tone.faint);
+        }
+        // The first day of each lunar month, faint, at the end too.
         if let Some((month, leap)) = crate::holidays::lunar_month_start(day) {
             let faint = tone.faint.gamma_multiply(0.75);
             let text = format!("{} {month}.1", if leap { "윤" } else { "음" });
             let text = (ui.painter()).layout_no_wrap(text, FontId::proportional(10.), faint);
-            let at = rect.right_top() + Vec2::new(-6. - text.size().x, 9.);
+            let gap = if weekday == 0 { 4. } else { 0. };
+            let at = pos2(edge - gap - text.size().x, number.y - text.size().y / 2.);
             if at.x > end + 4. {
                 ui.painter().galley(at, text, faint);
             }
@@ -223,7 +292,7 @@ impl App {
         strip: &mut Strip,
         day: NaiveDate,
         at: egui::Pos2,
-        cell: Rect,
+        right: f32,
     ) -> f32 {
         let Some(vacation) = self.extra.vacations.on(strip.first) else {
             return at.x;
@@ -233,7 +302,7 @@ impl App {
             FontId::proportional(11.),
             Color32::WHITE,
         );
-        job.wrap = egui::text::TextWrapping::truncate_at_width((cell.right() - at.x - 3.).max(1.));
+        job.wrap = egui::text::TextWrapping::truncate_at_width((right - at.x - 3.).max(1.));
         let word = ui.fonts(|f| f.layout_job(job));
         let place = Rect::from_min_size(at - Vec2::new(0., word.size().y / 2.), word.size());
         strip.word = Some(place.expand2(Vec2::new(3., 3.)));
@@ -262,8 +331,7 @@ impl App {
         rect: Rect,
         strip: Option<&Strip>,
     ) {
-        // Narrow days have small ones: the number stays free.
-        let side = ((rect.width() - 33.) / 2.).clamp(15., 22.);
+        let side = button_side(rect);
         let ends = strip.is_some_and(|s| s.ends_at(slot));
         let Some([off, plus]) = self.button_places(ui, day, rect, side, strip, ends) else {
             return;
@@ -421,28 +489,76 @@ pub(crate) mod tests {
         assert!(tips > 0, "the tip came");
     }
 
-    /// The week's number is clear of the number below it, whatever the font
-    /// of the calendar and its size, and clear of the bands.
+    /// The week stands at the end of its Sunday, on the line of the number,
+    /// clear of all else there: names, a vacation, the lunar mark, buttons.
     #[test]
     fn the_week_number_touches_nothing() {
-        for (size, font, weeks) in [
-            (Vec2::new(480., 420.), 9., 0),
-            (Vec2::new(860., 720.), 14., 2),
-            (Vec2::new(1300., 800.), 18., 1),
+        for (width, font, weeks) in [
+            (340., 9., 0),
+            (480., 9., 0),
+            (600., 11.5, 0),
+            (860., 14., 2),
+            (1300., 18., 1),
         ] {
-            let mut a = App::sample(d("2026-12-27"));
-            a.month = d("2026-12-01");
-            a.prefs.cal_font = font;
-            a.prefs.cal_weeks = weeks;
-            let ctx = egui::Context::default();
-            let mut texts = vec![];
-            for _ in 0..2 {
-                texts = grid_frame(&mut a, &ctx, size, vec![]);
+            for (named, vacation) in [(false, false), (true, false), (false, true), (true, true)] {
+                let mut a = App::sample(d("2026-12-13"));
+                a.month = d("2026-12-01");
+                a.prefs.cal_font = font;
+                a.prefs.cal_weeks = weeks;
+                a.data.notes = vec![].into();
+                a.extra.my_days.clear();
+                if named {
+                    a.extra.my_days.push(crate::anniversary::MyDay {
+                        id: 100,
+                        name: "아주 긴 이름을 가진 우리의 기념일과 또 다른 날".into(),
+                        date: d("2026-12-13"),
+                        ..Default::default()
+                    });
+                }
+                if vacation {
+                    let v = crate::vacation::Vacation {
+                        first: d("2026-12-11"),
+                        last: d("2026-12-13"),
+                        name: String::new(),
+                    };
+                    a.extra.vacations.list = vec![v];
+                }
+                a.own_days_changed();
+                let ctx = egui::Context::default();
+                let size = Vec2::new(width, 760.);
+                let mut texts = vec![];
+                for _ in 0..2 {
+                    texts = grid_frame(&mut a, &ctx, size, vec![]);
+                }
+                let what = format!("{width} {named} {vacation}");
+                let (_, cells) = a.cal_cells.values().next().unwrap();
+                let cell = cells.iter().find(|c| c.1 == d("2026-12-13")).unwrap().0;
+                let line = cell.with_max_y(cell.top() + LINE);
+                let inside: Vec<_> = texts.iter().filter(|t| line.contains_rect(t.1)).collect();
+                let find = |s: &str| inside.iter().find(|t| t.0 == s).map(|t| t.1);
+                let number = find("13").expect(&what);
+                match find("W51") {
+                    Some(week) => {
+                        assert!((week.center().y - number.center().y).abs() < 1.5, "{what}");
+                        assert!(cell.right() - week.right() < 11., "{what}");
+                        for other in inside.iter().filter(|t| t.0 != "W51") {
+                            assert!(other.1.right() + 2. <= week.left(), "{what} {}", other.0);
+                        }
+                    }
+                    None => assert!(
+                        width < 400. || (width < 640. && (named || vacation)),
+                        "{what}"
+                    ),
+                }
+                // The buttons take its place.
+                let over = egui::Event::PointerMoved(cell.center() + Vec2::new(0., 10.));
+                for events in [vec![over], vec![]] {
+                    texts = grid_frame(&mut a, &ctx, size, events);
+                }
+                let shown = |s: &str| texts.iter().any(|t| t.0 == s && line.contains_rect(t.1));
+                assert!(!(shown("휴") && shown("W51")), "{what}");
+                assert!(width < 640. || vacation || shown("휴"), "{what}");
             }
-            let find = |s: &str| texts.iter().find(|t| t.0 == s).map(|t| t.1);
-            let (week, number) = (find("W53").unwrap(), find("27").unwrap());
-            assert!(week.bottom() <= number.top(), "{week:?} {number:?}");
-            assert!((week.center().x - number.center().x).abs() < 1.);
         }
     }
 
