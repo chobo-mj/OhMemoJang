@@ -2,6 +2,8 @@
 //! parts of one. The program keeps them with the window (`SetPropW`, `src/win_style.rs`):
 //!
 //! * `OhMemoJang.ResizeEdges`: how many pixels from its edges the window can be resized.
+//! * `OhMemoJang.FixedEdges`: the sides that stay where they are (1 left, 2 top, 4 right,
+//!   8 bottom).
 //! * `OhMemoJang.MaximizeButton`: where the program draws its maximize button, as four 16-bit
 //!   numbers (left, top, right, bottom in client pixels).
 
@@ -23,7 +25,9 @@ pub(crate) unsafe fn hit_test(window: HWND, point: (i32, i32)) -> Option<u32> {
     if edges > 0 && unsafe { IsZoomed(window) } == 0 {
         let mut r: RECT = unsafe { std::mem::zeroed() };
         if unsafe { GetWindowRect(window, &mut r) } != 0 {
-            if let Some(edge) = edge_at((r.left, r.top, r.right, r.bottom), point, edges) {
+            let fixed = unsafe { property(window, "OhMemoJang.FixedEdges") } as u8;
+            let rect = (r.left, r.top, r.right, r.bottom);
+            if let Some(edge) = edge_at(rect, point, edges, fixed) {
                 return Some(edge);
             }
         }
@@ -48,20 +52,24 @@ fn edge_at(
     (left, top, right, bottom): (i32, i32, i32, i32),
     (x, y): (i32, i32),
     edge: i32,
+    fixed: u8,
 ) -> Option<u32> {
     if x < left || x >= right || y < top || y >= bottom {
         return None;
     }
     // Corners reach a little further: they are hard to hit otherwise.
     let corner = 2 * edge;
-    let near = |a: i32, b: i32, reach: i32| (a < reach, b < reach);
-    let (l, r) = near(x - left, right - 1 - x, edge);
-    let (t, b) = near(y - top, bottom - 1 - y, edge);
+    let across = |reach: i32| {
+        (x - left < reach && fixed & 1 == 0, right - 1 - x < reach && fixed & 4 == 0)
+    };
+    let along = |reach: i32| {
+        (y - top < reach && fixed & 2 == 0, bottom - 1 - y < reach && fixed & 8 == 0)
+    };
+    let ((l, r), (t, b)) = (across(edge), along(edge));
     if !(l || r || t || b) {
         return None;
     }
-    let (cl, cr) = near(x - left, right - 1 - x, corner);
-    let (ct, cb) = near(y - top, bottom - 1 - y, corner);
+    let ((cl, cr), (ct, cb)) = (across(corner), along(corner));
     Some(match (cl, cr, ct, cb) {
         (true, _, true, _) => HTTOPLEFT,
         (_, true, true, _) => HTTOPRIGHT,
@@ -81,7 +89,7 @@ mod tests {
     #[test]
     fn edges_and_corners_are_told_apart() {
         let w = (100, 200, 500, 600);
-        let at = |x, y| edge_at(w, (x, y), 6);
+        let at = |x, y| edge_at(w, (x, y), 6, 0);
         assert_eq!(at(102, 400), Some(HTLEFT));
         assert_eq!(at(499, 400), Some(HTRIGHT));
         assert_eq!(at(300, 200), Some(HTTOP));
@@ -93,6 +101,11 @@ mod tests {
         assert_eq!(at(300, 400), None);
         assert_eq!(at(109, 209), None, "inside, though near a corner");
         assert_eq!(at(500, 400), None, "already outside");
+        // Held at its left side, as high as the screen.
+        let at = |x, y| edge_at(w, (x, y), 6, 1 | 2 | 8);
+        assert_eq!(at(102, 400), None);
+        assert_eq!(at(101, 209), None);
+        assert_eq!(at(495, 201), Some(HTRIGHT));
     }
 
     #[test]

@@ -56,6 +56,9 @@ pub enum Icon {
     Restore2,
     Stand,
     SplitView,
+    /// An arrow to the edge of the screen: hide there; and away from it.
+    EdgeIn,
+    EdgeOut,
     /// A folder with a plus: new folder / new subfolder.
     FolderPlus,
     /// Lines of falling length beside a down arrow: sort order.
@@ -709,6 +712,16 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         Icon::SplitView => {
             rounded((3.5, 4.5), (20.5, 19.5), 2.5);
             line((14.5, 4.5), (14.5, 19.5));
+        }
+        Icon::EdgeIn => {
+            line((19.5, 4.5), (19.5, 19.5));
+            line((4.5, 12.), (15., 12.));
+            path(&[(11., 7.8), (15.2, 12.), (11., 16.2)]);
+        }
+        Icon::EdgeOut => {
+            line((19.5, 4.5), (19.5, 19.5));
+            line((4.8, 12.), (15.2, 12.));
+            path(&[(9., 7.8), (4.8, 12.), (9., 16.2)]);
         }
         Icon::Detach => {
             path(&[(14., 4.), (20., 4.), (20., 10.)]);

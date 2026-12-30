@@ -26,10 +26,14 @@ pub fn shape(ctx: &egui::Context, opacity: f32) {
 /// Lets the window `ctx` draws, which has no Windows frame, be resized at
 /// its edges like any other window: within `width` points of them.
 pub fn resize_edges(ctx: &egui::Context, width: f32) {
+    resize_free_edges(ctx, width, 0);
+}
+/// The same but for the sides in `fixed` (1 left, 2 top, 4 right, 8 bottom).
+pub fn resize_free_edges(ctx: &egui::Context, width: f32, fixed: u8) {
     #[cfg(windows)]
-    imp::resize_edges(ctx, width);
+    imp::resize_edges(ctx, width, fixed);
     #[cfg(not(windows))]
-    let _ = (ctx, width);
+    let _ = (ctx, width, fixed);
 }
 
 /// Tells Windows where the window's own maximize button is, so that resting
@@ -310,6 +314,30 @@ pub fn stand_on_desktop(hwnd: isize, keys: bool) {
 pub fn leave_desktop(hwnd: isize) {
     #[cfg(windows)]
     desk::leave(hwnd);
+    #[cfg(not(windows))]
+    let _ = hwnd;
+}
+
+/// A window that stood on the desktop goes: nothing keeps it there any more,
+/// and it is not brought to the front either.
+pub fn forget_desktop(hwnd: isize) {
+    #[cfg(windows)]
+    desk::forget(hwnd);
+    #[cfg(not(windows))]
+    let _ = hwnd;
+}
+
+/// Gives the keyboard to a window that had it before one of ours. Only the
+/// program that has it can do that.
+pub fn give_keys(hwnd: isize) {
+    #[cfg(windows)]
+    // SAFETY: plain calls; any handle value may be passed.
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SetForegroundWindow};
+        if alive(hwnd) && IsIconic(hwnd as _) == 0 {
+            SetForegroundWindow(hwnd as _);
+        }
+    }
     #[cfg(not(windows))]
     let _ = hwnd;
 }
@@ -637,8 +665,7 @@ mod desk {
         unsafe { GetWindowLongW(hwnd as HWND, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE != 0 }
     }
 
-    pub fn leave(hwnd: isize) {
-        let h = hwnd as HWND;
+    pub fn forget(hwnd: isize) {
         let left = STANDING.with(|s| {
             let mut s = s.borrow_mut();
             s.retain(|other| *other != hwnd);
@@ -647,6 +674,11 @@ mod desk {
         if left == 0 {
             stop();
         }
+    }
+
+    pub fn leave(hwnd: isize) {
+        let h = hwnd as HWND;
+        forget(hwnd);
         // SAFETY: calls on a window of this thread.
         unsafe {
             if IsWindow(h) == 0 {
@@ -834,6 +866,7 @@ mod imp {
         hwnd: isize,
         translucent: Option<bool>,
         edges: i32,
+        fixed: u8,
         button: [i16; 4],
     }
 
@@ -889,14 +922,15 @@ mod imp {
         unsafe { SetPropW(hwnd as HWND, name.as_ptr(), value as _) };
     }
 
-    pub fn resize_edges(ctx: &egui::Context, width: f32) {
+    pub fn resize_edges(ctx: &egui::Context, width: f32, fixed: u8) {
         let Some((key, mut t)) = told(ctx) else {
             return;
         };
         let px = (width * ctx.pixels_per_point()).round() as i32;
-        if t.edges != px {
-            t.edges = px;
+        if (t.edges, t.fixed) != (px, fixed) {
+            (t.edges, t.fixed) = (px, fixed);
             set_property(t.hwnd, "OhMemoJang.ResizeEdges", px as isize);
+            set_property(t.hwnd, "OhMemoJang.FixedEdges", fixed as isize);
             ctx.data_mut(|d| d.insert_temp(key, t));
         }
     }
