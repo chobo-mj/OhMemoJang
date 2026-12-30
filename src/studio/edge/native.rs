@@ -271,6 +271,26 @@ pub(in crate::studio) fn place(ctx: &eframe::egui::Context, rect: Rect) {
     let _ = (ctx, rect);
 }
 
+/// The window is one of this program.
+pub(super) fn ours(hwnd: isize) -> bool {
+    #[cfg(test)]
+    if told() {
+        // Those of others have small numbers.
+        return hwnd > 1000;
+    }
+    #[cfg(windows)]
+    unsafe {
+        let mut process = 0;
+        GetWindowThreadProcessId(hwnd as _, &mut process);
+        process == std::process::id()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        true
+    }
+}
+
 pub(super) fn capture_lost(owner: isize) -> bool {
     if told() {
         return false;

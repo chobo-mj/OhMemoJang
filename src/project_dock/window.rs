@@ -128,6 +128,11 @@ impl App {
         self.drop_questions(viewport());
     }
 
+    /// The memo is open in the notebook while that hides at an edge.
+    pub(crate) fn waits_in_hidden_dock(&self, id: usize) -> bool {
+        self.project_dock.selected == Some(id) && self.panel_hides(Panel::Notebook)
+    }
+
     /// Something in it goes with Escape first.
     pub(crate) fn dock_takes_escape(&self) -> bool {
         let dock = &self.project_dock;

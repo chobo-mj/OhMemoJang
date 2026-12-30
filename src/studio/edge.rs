@@ -1102,6 +1102,7 @@ impl App {
         }
         let over_body = body.is_some_and(|w| hit.is_some() && w.hwnd == hit);
         let over_memo = over_body
+            || hit.is_some_and(|h| state.panels.window(h))
             || self
                 .studio
                 .windows

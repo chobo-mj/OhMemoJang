@@ -243,7 +243,7 @@ impl App {
     }
 
     /// A new memo in a project or a folder of it.
-    fn new_dock_memo(&mut self, branch: ProjectBranch) {
+    pub(crate) fn new_dock_memo(&mut self, branch: ProjectBranch) {
         let Some(id) = self.new_memo_in(branch) else {
             return;
         };

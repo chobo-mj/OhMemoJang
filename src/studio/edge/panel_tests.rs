@@ -966,9 +966,226 @@ fn the_settings_of_the_edges_open_from_a_panel() {
     h.p.settle(0.2);
     let title = "화면 끝 숨기기 설정";
     let page = h.p.windows().iter().find(|w| w.1 == title).unwrap().0;
+    // The windows of a test have no owner: it is told.
+    let of = crate::ui::dialog_of(told_window(BOOK.viewport()));
+    h.p.ctx.data_mut(|d| d.insert_temp(of, u64::MAX));
+    h.p.give_keys(Some(page));
     h.away(2.);
     assert!(h.open(BOOK), "it is about this window");
     h.p.press(page, "모니터 1 오른쪽");
     assert_eq!(h.edge(BOOK), Some(("A".into(), Side::Right)));
+    // What is chosen can be tried while the page is still open: it belongs to
+    // the window that was, not to the new one.
+    h.p.ctx.data_mut(|d| d.remove::<u64>(of));
+    h.p.give_keys(None);
+    h.away(1.);
+    h.hover(BOOK, 0.5);
+    assert!(h.open(BOOK));
+    h.away(2.);
+    assert!(!h.open(BOOK) && h.shown(page));
     assert_eq!(h.p.trouble(), Vec::<String>::new());
+}
+
+fn flat() -> Screen {
+    let mut s = main();
+    s.work.max.y = 100.;
+    s
+}
+
+/// While there is no edge for it, it is an ordinary window with all that can
+/// be done to one.
+#[test]
+fn what_is_done_to_it_while_it_has_no_edge() {
+    let mut h = Hand::new();
+    h.put(CAL, main(), Side::Left);
+    h.put(BOOK, main(), Side::Right);
+    h.screens(vec![flat()]);
+    assert!(h.open(CAL) && h.open(BOOK));
+    // The box it folds to goes with the return of the edge.
+    let small = h.p.find(CAL.viewport(), "작은 캘린더 상자로 접기").unwrap();
+    h.p.click(CAL.viewport(), small);
+    assert_eq!(h.p.app.cal.state, DockState::Box);
+    h.screens(vec![main()]);
+    assert_eq!(h.p.app.cal.state, DockState::Hidden);
+    h.hover(CAL, 0.5);
+    assert!(h.open(CAL));
+    h.away(2.);
+    // Stood on the desktop it stays there, and has no edge any more.
+    h.screens(vec![flat()]);
+    h.p.app.cal.stand_soon();
+    h.p.app.project_dock.prefs.pinned = true;
+    h.p.settle(0.2);
+    h.screens(vec![main()]);
+    for panel in [CAL, BOOK] {
+        assert!(h.open(panel) && !h.p.app.panel_hides(panel), "{panel:?}");
+    }
+    assert!(h.p.app.cal.stands() && h.p.app.project_dock.prefs.pinned);
+}
+
+/// The keyboard goes back to the window used last, not to the one of hours
+/// ago.
+#[test]
+fn the_keyboard_goes_back_to_the_window_used_last() {
+    let mut h = Hand::new();
+    h.put(CAL, main(), Side::Left);
+    h.hover(CAL, 0.5);
+    h.press(CAL, "열어 두기");
+    let back = |h: &Hand| h.p.app.studio.edge.panels.back(CAL);
+    let front = |h: &mut Hand, to: isize| {
+        TOLD.with_borrow_mut(|t| t.as_mut().unwrap().pointer.front = Some(to));
+        h.p.frame();
+    };
+    assert_eq!(back(&h), Some(99));
+    front(&mut h, 98);
+    front(&mut h, told_window(CAL.viewport()));
+    assert_eq!(back(&h), Some(98));
+    // Not its tab.
+    front(&mut h, told_window(tab_id(CAL)));
+    front(&mut h, told_window(CAL.viewport()));
+    assert_eq!(back(&h), Some(98));
+}
+
+/// Tabs of memos do not come up over a panel that reaches their edge.
+#[test]
+fn no_tab_of_a_memo_covers_a_panel() {
+    let mut h = Hand::new();
+    h.p.app.desktop.edge.enabled = true;
+    h.p.app.desktop.panels.full = true;
+    let mut w = Window::new(Mode::Sticker);
+    w.last_pos = Some(pos2(140., 220.));
+    h.p.app.studio.windows.insert(0, w);
+    commit(&mut h.p.app.studio.windows, 0, &main().key(Side::Top), 0);
+    h.put(CAL, main(), Side::Left);
+    let top = pos2(400., 0.);
+    h.point(top, None, 0.3);
+    let strip = |h: &Hand| h.p.app.studio.edge.lane.is_some();
+    assert!(strip(&h));
+    h.away(1.);
+    h.hover(CAL, 0.5);
+    h.point(pos2(400., 300.), Some(calendar()), 0.3);
+    h.point(top, Some(calendar()), 0.5);
+    assert!(h.open(CAL) && !strip(&h));
+}
+
+/// A hand that shakes does not tear the window off its edge.
+#[test]
+fn its_bar_has_to_be_dragged_a_little_way() {
+    let mut h = Hand::new();
+    h.put(CAL, main(), Side::Left);
+    h.hover(CAL, 0.5);
+    let drag = |h: &mut Hand, by: f32| {
+        // The windows of a test have no place: they count from 0.
+        let from = pos2(300., 12.);
+        let at = from;
+        h.point(at, Some(calendar()), 0.1);
+        h.p.point(calendar(), from);
+        h.button(true);
+        h.p.button(calendar(), from, true);
+        h.p.point(calendar(), from + vec2(by, 0.));
+        assert_eq!(h.p.app.studio.edge.panels.held(), Some(at));
+        h.point(at + vec2(by, 0.), Some(calendar()), 0.1);
+        h.button(false);
+        h.p.button(calendar(), from + vec2(by, 0.), false);
+        h.p.give_keys(None);
+        h.p.settle(0.1);
+    };
+    drag(&mut h, 9.);
+    assert!(h.p.app.panel_hides(CAL) && h.open(CAL));
+    h.away(2.);
+    assert!(!h.open(CAL), "nor does it hold it open");
+    h.hover(CAL, 0.5);
+    drag(&mut h, 60.);
+    assert!(!h.p.app.panel_hides(CAL) && h.open(CAL));
+}
+
+/// A new memo that is still empty waits in the hidden notebook.
+#[test]
+fn an_empty_new_memo_waits_in_the_hidden_notebook() {
+    let mut h = Hand::new();
+    h.p.app.put_in_project_dock(0, true);
+    h.put(BOOK, main(), Side::Left);
+    h.hover(BOOK, 0.5);
+    let n = h.p.app.data.notes.len();
+    h.p.app
+        .new_dock_memo(crate::catalog::ProjectBranch::Project(0));
+    let id = n;
+    h.p.settle(0.3);
+    h.p.give_keys(None);
+    h.away(3.);
+    assert!(!h.open(BOOK));
+    assert!(!h.p.app.data.notes[id].purged);
+    h.hover(BOOK, 0.5);
+    assert!(h.p.app.project_dock.holds(id));
+}
+
+/// Slid along the edge it has only borrowed, it still goes home.
+#[test]
+fn a_guest_slid_along_its_edge_goes_home() {
+    let mut h = Hand::new();
+    h.put(CAL, second(), Side::Left);
+    h.screens(vec![main()]);
+    let tab = h.tab(CAL).center();
+    h.p.app.desktop.panels.show_after = 1.;
+    h.hover(CAL, 0.1);
+    h.button(true);
+    let [press, _] = crate::picture::Camera::click(pos2(12., 50.));
+    h.p.send(tab_id(CAL), press);
+    h.point(tab, Some(tab_id(CAL)), 0.05);
+    h.point(pos2(3., 600.), Some(tab_id(CAL)), 0.2);
+    h.button(false);
+    h.point(pos2(3., 600.), None, 0.1);
+    assert!((h.tab(CAL).center().y - 600.).abs() < 2.);
+    h.screens(vec![main(), second()]);
+    assert_eq!(h.edge(CAL), Some(("B".into(), Side::Left)));
+}
+
+/// A question holds it, and lets it go once it is answered.
+#[test]
+fn it_waits_for_the_answer_to_its_question() {
+    let mut h = Hand::new();
+    h.put(CAL, main(), Side::Left);
+    h.p.give_keys(None);
+    h.hover(CAL, 0.5);
+    h.p.app.pending_date_drop = Some((0, h.p.app.day));
+    h.away(20.);
+    assert!(h.open(CAL));
+    let all = h.p.windows();
+    let ask = all.iter().find(|w| w.1 == "일정으로 추가").unwrap().0;
+    h.p.press(ask, "취소");
+    h.p.give_keys(None);
+    h.wait(3.);
+    assert!(h.p.app.pending_date_drop.is_none() && !h.open(CAL));
+}
+
+/// Pulled by its free borders, the window is where the user has it: at both
+/// sides, also where it did not begin beside its tab.
+#[test]
+fn a_window_that_is_pulled_stays_under_the_hand() {
+    let mut h = Hand::new();
+    for (side, scale) in [(Side::Left, 1.), (Side::Right, 1.5)] {
+        for along in [0., 0.5, 1.] {
+            h.p.app.desktop.panels = Panels::default();
+            let mut screen = main();
+            screen.scale = scale;
+            TOLD.with_borrow_mut(|t| t.as_mut().unwrap().screens = vec![screen.clone()]);
+            h.put(CAL, screen.clone(), side);
+            let mut place = h.p.app.desktop.panels.place_along(CAL, along);
+            let beside = h.p.app.beside_tab(CAL, &place, 1.).unwrap();
+            let (at, size) = beside.window(CAL, &place);
+            // The lower border up, the upper one down, the free one inwards.
+            for (top, less) in [(0., 90.), (60., 60.), (0., 0.)] {
+                let size = size - vec2(30., less / scale);
+                let top = at.y + top;
+                beside.pulled(CAL, &mut place, size, Some(top));
+                let (now, known) = beside.window(CAL, &place);
+                assert_eq!((now.y, known), (top, size), "{side:?} {along}");
+                let (tab, right) = (h.tab(CAL), now.x + (known.x * scale).round());
+                let gap = match side {
+                    Side::Left => now.x - tab.right(),
+                    _ => tab.left() - right,
+                };
+                assert_eq!(gap, 0., "{side:?} {along}");
+            }
+        }
+    }
 }

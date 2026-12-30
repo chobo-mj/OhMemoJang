@@ -1258,6 +1258,16 @@ fn dialog_screen(_: Pos2) -> Option<crate::studio::edge::Screen> {
     let work = Rect::from_min_size(Pos2::ZERO, Vec2::new(2560., 1400.));
     Some(crate::studio::edge::Screen::sample(work, 1.))
 }
+/// Where it is noted when a dialog of this window was there last.
+pub fn dialog_of(owner: isize) -> Id {
+    Id::new(("dialog_of", owner))
+}
+/// A dialog that was opened from this window is there.
+pub fn has_dialog(ctx: &egui::Context, owner: isize) -> bool {
+    let pass = ctx.cumulative_pass_nr_for(ViewportId::ROOT);
+    ctx.data(|d| d.get_temp::<u64>(dialog_of(owner)))
+        .is_some_and(|last| pass <= last.saturating_add(1))
+}
 /// How much more room than usual a window of a fixed size gives to the
 /// letters of the program: they can be chosen as large as 16 points.
 fn room_for_letters(ctx: &egui::Context) -> f32 {
@@ -1316,7 +1326,12 @@ pub fn dialog<R>(
             pass,
         }
     });
-    ctx.data_mut(|d| d.insert_temp(key, DialogShown { pass, ..shown }));
+    ctx.data_mut(|d| {
+        d.insert_temp(key, DialogShown { pass, ..shown });
+        if let Some(owner) = shown.owner {
+            d.insert_temp(dialog_of(owner), pass);
+        }
+    });
     let cramped = shown.size.y + 1. < wanted.y;
     let on_top = on_top || shown.owner.is_some_and(crate::win_style::on_top);
     let builder = ViewportBuilder::default()

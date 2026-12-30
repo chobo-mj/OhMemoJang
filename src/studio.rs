@@ -1335,6 +1335,7 @@ impl App {
             // It may still be written in the notebook, or in a list's preview.
             let open = self.studio.windows.get(&i).is_some_and(|w| w.open)
                 || self.project_dock.holds(i)
+                || self.waits_in_hidden_dock(i)
                 || self.catalog.selected == Some(i);
             if open {
                 self.drafts.push(i);

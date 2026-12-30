@@ -16,6 +16,8 @@ use std::time::Duration;
 
 /// The tab is seen this long before it opens, unless "나오는 시간" is 0.
 const SEEN: f64 = 0.1;
+/// So many pixels its bar has to be dragged before the window goes along.
+const BAR: f32 = 32.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Panel {
@@ -57,7 +59,7 @@ impl Panel {
 
 /// Where a panel hides, and how large it is when it comes out.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Place {
+pub(super) struct Place {
     monitor: String,
     side: Side,
     /// How far along the edge its tab is, from 0 to 1.
@@ -338,6 +340,9 @@ struct Tab {
 struct Carry {
     panel: Panel,
     origin: Pos2,
+    /// By its bar: that is pressed for other reasons, too, and has to be
+    /// dragged a little way.
+    bar: bool,
     started: bool,
     owner: Option<isize>,
 }
@@ -365,8 +370,52 @@ pub(crate) struct Spot {
     pub fixed: u8,
     /// The least size it can be pulled to: less on a small monitor.
     pub least: Vec2,
-    at: Pos2,
     size: Vec2,
+    beside: Beside,
+}
+
+/// What the place of a window beside its tab depends on.
+#[derive(Clone, Copy)]
+pub(super) struct Beside {
+    tab: Rect,
+    side: Side,
+    work: Rect,
+    /// Pixels in a point.
+    scale: f32,
+    /// As high as the work area.
+    full: bool,
+}
+impl Beside {
+    /// What there is for the window, in points.
+    fn room(&self) -> Vec2 {
+        (self.work.size() - Vec2::new(self.tab.width(), 0.)) / self.scale
+    }
+    /// Where the window goes, and its size in points.
+    pub(super) fn window(&self, panel: Panel, place: &Place) -> (Pos2, Vec2) {
+        let (usual, least) = panel.sizes();
+        let room = self.room();
+        let mut size = place.size.map_or(usual, Vec2::from).max(least);
+        if self.full {
+            size.y = room.y;
+        }
+        let size = size.min(room);
+        let left = match self.side {
+            Side::Left => self.tab.right(),
+            _ => self.tab.left() - (size.x * self.scale).round(),
+        };
+        let lowest = self.work.bottom() - (size.y * self.scale).round();
+        let top = (self.tab.top() - place.above * self.scale).round();
+        let at = Pos2::new(left, top.min(lowest).max(self.work.top()));
+        (at, size)
+    }
+    /// The user has pulled it to this size, and its top is there now.
+    pub(super) fn pulled(&self, panel: Panel, place: &mut Place, size: Vec2, top: Option<f32>) {
+        let own = place.size.map_or(panel.sizes().0.y, |s| s[1]);
+        place.size = Some([size.x, if self.full { own } else { size.y }]);
+        if let Some(top) = top.filter(|_| !self.full) {
+            place.above = (self.tab.top() - top) / self.scale;
+        }
+    }
 }
 
 /// A button for the edges in a panel's bar was pressed.
@@ -650,6 +699,17 @@ impl App {
         }
     }
 
+    pub(super) fn beside_tab(&self, panel: Panel, place: &Place, zoom: f32) -> Option<Beside> {
+        let (screen, side) = self.studio.edge.edge_of(panel)?;
+        Some(Beside {
+            tab: screen.tab(side, place.along, self.desktop.edge, zoom)?,
+            side,
+            work: screen.work,
+            scale: screen.scale * zoom,
+            full: self.desktop.panels.full,
+        })
+    }
+
     /// Where the panel's window is at its edge; `None`: it is an ordinary
     /// window. Call it before the window is shown: it is put there.
     pub(crate) fn place_panel(
@@ -659,25 +719,9 @@ impl App {
         new: bool,
     ) -> Option<Spot> {
         let place = self.desktop.panels.place(panel)?;
-        let (screen, side) = self.studio.edge.edge_of(panel)?;
-        let zoom = root.zoom_factor();
-        let tab = screen.tab(side, place.along, self.desktop.edge, zoom)?;
-        let scale = screen.scale * zoom;
-        let (usual, least) = panel.sizes();
-        let room = (screen.work.size() - Vec2::new(tab.width(), 0.)) / scale;
-        let mut size = place.size.map_or(usual, Vec2::from).max(least);
-        let full = self.desktop.panels.full;
-        if full {
-            size.y = room.y;
-        }
-        let size = size.min(room);
-        let left = match side {
-            Side::Left => tab.right(),
-            _ => tab.left() - (size.x * scale).round(),
-        };
-        let lowest = screen.work.bottom() - (size.y * scale).round();
-        let top = (tab.top() - place.above * scale).round();
-        let at = Pos2::new(left, top.min(lowest).max(screen.work.top()));
+        let beside = self.beside_tab(panel, place, root.zoom_factor())?;
+        let (side, full) = (beside.side, beside.full);
+        let (at, size) = beside.window(panel, place);
         let out = &mut self.studio.edge.panels.out[panel as usize];
         if new || out.put != Some((at, size)) {
             crate::native_window::put(root, panel.viewport(), at, Some(size));
@@ -685,12 +729,11 @@ impl App {
         }
         // The side with the tab stays where it is.
         let fixed = if side == Side::Left { 1 } else { 4 } | if full { 2 | 8 } else { 0 };
-        let least = least.min(room);
         Some(Spot {
             fixed,
-            least,
-            at,
+            least: panel.sizes().1.min(beside.room()),
             size,
+            beside,
         })
     }
 
@@ -733,20 +776,16 @@ impl App {
         let Some(size) = known.filter(|s| (*s - spot.size).abs().max_elem() > 1.) else {
             return;
         };
-        let full = self.desktop.panels.full;
         let top = crate::win_style::window_rect(ctx).map(|r| r.top());
-        let scale = ctx.pixels_per_point();
         if let Some(p) = self.desktop.panels.slot(panel) {
-            let height = p.size.map_or(panel.sizes().0.y, |s| s[1]);
-            p.size = Some([size.x, if full { height } else { size.y }]);
-            if let Some(top) = top.filter(|t| !full && (*t - spot.at.y).abs() > 1.) {
-                p.above += (spot.at.y - top) / scale;
+            let before = p.clone();
+            spot.beside.pulled(panel, p, size, top);
+            // It is where the user has it: nothing is asked of the window.
+            out.put = Some(spot.beside.window(panel, p));
+            if *p != before {
+                crate::storage::INPUT.store(true, Relaxed);
             }
-            crate::storage::INPUT.store(true, Relaxed);
         }
-        // It is where the user has it: nothing is asked of the window.
-        let at = Pos2::new(spot.at.x, top.unwrap_or(spot.at.y));
-        out.put = Some((at, size));
     }
 }
 
@@ -808,7 +847,8 @@ impl App {
                 self.studio.edge.panels.carry = Some(Carry {
                     panel,
                     origin,
-                    started: true,
+                    bar: true,
+                    started: false,
                     owner,
                 });
             }
@@ -882,6 +922,11 @@ impl App {
 
 #[cfg(test)]
 impl Panels {
+    pub(super) fn place_along(&mut self, panel: Panel, along: f32) -> Place {
+        let place = self.slot(panel).as_mut().unwrap();
+        place.along = along;
+        place.clone()
+    }
     pub(super) fn along_of(&self, panel: Panel) -> f32 {
         self.place(panel).unwrap().along
     }
@@ -891,12 +936,22 @@ impl Panels {
 }
 #[cfg(test)]
 impl Run {
+    pub(super) fn back(&self, panel: Panel) -> Option<isize> {
+        self.out[panel as usize].back
+    }
+    pub(super) fn held(&self) -> Option<Pos2> {
+        self.carry.map(|c| c.origin)
+    }
     pub(super) fn put_at(&self, panel: Panel) -> Option<(Pos2, Vec2)> {
         self.out[panel as usize].put
     }
 }
 
 impl Run {
+    /// The window of one of them.
+    pub(super) fn window(&self, hwnd: isize) -> bool {
+        self.out.iter().any(|o| o.hwnd == Some(hwnd))
+    }
     fn forget(&mut self, panel: Panel) {
         self.out[panel as usize] = Out::default();
         self.tab[panel as usize] = None;
@@ -911,9 +966,22 @@ impl App {
     pub(super) fn follow_monitors(&mut self, root: &egui::Context, state: &mut Runtime) {
         for panel in Panel::ALL {
             let k = panel as usize;
-            let now = self
+            let mut now = self
                 .panel_hides(panel)
                 .then(|| state.edge_of(panel).is_some());
+            if state.panels.at[k] == Some(false) {
+                // What was done to the window without an edge.
+                match self.panel_state(panel) {
+                    // It has its place on the desktop.
+                    Was::Desktop => {
+                        *self.desktop.panels.slot(panel) = None;
+                        self.edges_changed(state);
+                        now = None;
+                    }
+                    Was::Box if now == Some(true) => self.cal.state = DockState::Hidden,
+                    _ => {}
+                }
+            }
             let before = std::mem::replace(&mut state.panels.at[k], now);
             match (before, now) {
                 (None | Some(true), Some(false)) => {
@@ -1057,21 +1125,34 @@ impl App {
             tab.rests = None;
         }
 
+        // A window somebody works in: no menu, dialog or tab of the program.
+        let user = s.front.is_some_and(|f| {
+            !native::ours(f)
+                || self.solid.values().any(|(_, hwnd)| *hwnd == f)
+                || self.studio.windows.values().any(|w| w.hwnd == Some(f))
+        });
         let mut near = on_tab || (at_once && band && !look.blocked);
         if open && !carried {
             let out = &mut run.out[k];
             let over = out.hwnd.is_some() && out.hwnd == s.hit;
             let keys = out.hwnd.is_some() && out.hwnd == s.front;
+            if let Some(front) = s.front.filter(|_| !keys && user) {
+                out.back = Some(front);
+            }
             out.used |= over || keys;
             near |= over;
             let held = out.keep
                 || self.drag.is_some()
                 || self.studio.drag.is_some()
                 || self.edge_dialog()
-                || self.desktop.settings_dialog.is_some()
                 || self.jobs.asking();
             let asked = out.asked && (keys || !out.used);
-            if held || near || asked || out.hwnd.is_none() {
+            let dialog = out.hwnd.is_some_and(|h| crate::ui::has_dialog(root, h));
+            if dialog {
+                // Nobody tells when it has gone.
+                out.idle = None;
+                wait = wait.min(1.);
+            } else if held || near || asked || out.hwnd.is_none() {
                 out.idle = None;
             } else if s.down || out.busy {
                 out.idle = None;
@@ -1155,6 +1236,7 @@ impl App {
                 run.carry = Some(Carry {
                     panel,
                     origin: look.s.pos,
+                    bar: false,
                     started: false,
                     owner: hwnd,
                 });
@@ -1217,11 +1299,14 @@ impl App {
             run.blocked_at = Some(p);
             return;
         }
-        carry.started |= p.distance(carry.origin) >= 4.;
+        carry.started |= p.distance(carry.origin) >= if carry.bar { BAR } else { 4. };
         if !carry.started {
             if s.down {
                 run.carry = Some(carry);
                 root.request_repaint_after(Duration::from_millis(30));
+                return;
+            }
+            if carry.bar {
                 return;
             }
             // The tab has the keyboard now: the window is to have it.
@@ -1266,8 +1351,12 @@ impl App {
         match to {
             Goes::Edge(at, along) => {
                 if let Some(place) = self.desktop.panels.slot(panel) {
-                    place.monitor.clone_from(&at.screen.id);
-                    (place.side, place.along, place.above) = (at.side, along, 0.);
+                    // Only slid along the edge it borrows, it still goes home.
+                    if at.screen.side_of(panel) != Some(at.side) {
+                        place.monitor.clone_from(&at.screen.id);
+                        place.side = at.side;
+                    }
+                    (place.along, place.above) = (along, 0.);
                 }
                 let out = &mut run.out[panel as usize];
                 if !out.keep {

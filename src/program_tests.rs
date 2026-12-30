@@ -165,6 +165,9 @@ impl Program {
     /// The user pulls a window to this size.
     pub fn resize(&mut self, window: ViewportId, size: Vec2) {
         self.windows.borrow_mut().size.insert(window, size);
+        // The pointer is there: the window does not rest.
+        let border = Event::PointerMoved(size.to_pos2());
+        self.send(window, vec![border, Event::PointerGone]);
     }
     /// Windows that blinked or were made anew.
     pub fn trouble(&self) -> Vec<String> {
