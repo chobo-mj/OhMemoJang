@@ -1094,6 +1094,111 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
         l(a.a(), b.a()),
     )
 }
+/// Scrolls up and down with the bar in the margin at the right, not over
+/// what is scrolled.
+pub fn scroll_beside<R>(ui: &mut Ui, area: egui::ScrollArea, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let rect = ui.available_rect_before_wrap();
+    let wide = rect.with_max_x(rect.right() + 12.);
+    let layout = egui::Layout::top_down(egui::Align::LEFT);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(wide).layout(layout));
+    let shown = area.auto_shrink([false, true]).show(&mut child, |ui| {
+        ui.set_max_width(rect.width());
+        add(ui)
+    });
+    ui.allocate_rect(rect, Sense::hover());
+    shown.inner
+}
+
+/// A word is written over right away, as when a file is renamed.
+pub fn select_all(ui: &Ui, mut field: egui::text_edit::TextEditOutput, text: &str) {
+    field.response.request_focus();
+    let all = egui::text::CCursorRange::two(
+        egui::text::CCursor::new(0),
+        egui::text::CCursor::new(text.chars().count()),
+    );
+    field.state.cursor.set_char_range(Some(all));
+    field.state.store(ui.ctx(), field.response.id);
+}
+
+/// A name being written in its place, `fresh` in the first frame. Tells where
+/// it is and whether it is done: Escape and an empty name leave the old one.
+pub fn rename_field(ui: &mut Ui, name: &mut String, fresh: &mut bool, width: f32) -> (Rect, bool) {
+    let field = egui::TextEdit::singleline(name).desired_width(width);
+    let out = field.show(ui);
+    let (rect, id) = (out.response.rect, out.response.id);
+    let was = id.with("name_before");
+    if std::mem::take(fresh) {
+        ui.data_mut(|d| d.insert_temp(was, name.clone()));
+        select_all(ui, out, name);
+        return (rect, false);
+    }
+    let done = out.response.lost_focus();
+    if done {
+        let was = ui.data_mut(|d| d.remove_temp::<String>(was));
+        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        *name = match was {
+            Some(was) if escaped || name.trim().is_empty() => was,
+            _ => name.trim().to_owned(),
+        };
+    }
+    (rect, done)
+}
+
+/// What is taken hold of to share the width between the panes beside it. A
+/// double click (`double_clicked`) is for the usual share.
+pub fn pane_handle(ui: &mut egui::Ui, handle: egui::Rect, id: egui::Id, tip: &str) -> Response {
+    let r = ui
+        .interact(handle, id, egui::Sense::click_and_drag())
+        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+        .on_hover_text(format!("{tip} · 더블클릭하면 기본값"));
+    if r.hovered() || r.dragged() {
+        ui.painter().line_segment(
+            [handle.center_top(), handle.center_bottom()],
+            egui::Stroke::new(2.0_f32, accent(ui).gamma_multiply(0.6)),
+        );
+    }
+    r
+}
+
+/// The line between the folders and the memos without one below them, to be
+/// dragged up and down. `share` is the folders' part of the height of `both`;
+/// 0 is the usual one, which a double click brings back.
+pub fn shelf_border(ui: &mut egui::Ui, both: egui::Rect, border: egui::Rect, share: &mut f32) {
+    let r = ui
+        .interact(
+            border,
+            ui.id().with("shelf_border"),
+            egui::Sense::click_and_drag(),
+        )
+        .on_hover_cursor(egui::CursorIcon::ResizeVertical)
+        .on_hover_text("드래그해서 폴더와 미분류 메모의 높이 조절 · 더블클릭하면 기본값");
+    r.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "폴더와 미분류 경계")
+    });
+    let color = if r.hovered() || r.dragged() {
+        accent(ui)
+    } else {
+        t(ui).line
+    };
+    let line = egui::Stroke::new(1.0_f32, color);
+    ui.painter()
+        .hline(border.x_range(), border.center().y, line);
+    let height = both.height() - border.height();
+    if r.double_clicked() {
+        *share = 0.;
+    } else if r.dragged() && height > 0. {
+        // Held where it was taken, also when the pointer comes back from
+        // beyond the least height of a side.
+        let grip = r.id.with("grip");
+        let (from, at) = ui.input(|i| (i.pointer.press_origin(), i.pointer.interact_pos()));
+        if let Some(from) = from.filter(|_| r.drag_started()) {
+            ui.data_mut(|d| d.insert_temp(grip, from.y - border.top()));
+        }
+        if let Some((at, grip)) = at.zip(ui.data(|d| d.get_temp::<f32>(grip))) {
+            *share = ((at.y - grip - both.top()) / height).clamp(0.05, 0.95);
+        }
+    }
+}
 
 /// A thin full-width divider.
 pub fn divider(ui: &mut Ui) {

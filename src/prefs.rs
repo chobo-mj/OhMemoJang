@@ -17,6 +17,9 @@ pub struct MainWidths {
     pub memo_columns: [f32; crate::catalog::COLUMN_COUNT],
     pub wiki_tree: f32,
     pub wiki_detail: f32,
+    /// The folder tree's share of the height above the unfiled memos (0–1).
+    /// 0: the usual one.
+    pub wiki_shelf: f32,
     /// Panes of the development project and folder views.
     pub catalog: CatalogPanes,
 }
@@ -32,6 +35,7 @@ impl Default for MainWidths {
             memo_columns: [0.; crate::catalog::COLUMN_COUNT],
             wiki_tree: 0.,
             wiki_detail: 0.,
+            wiki_shelf: 0.,
             catalog: CatalogPanes::default(),
         }
     }

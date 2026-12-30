@@ -30,6 +30,23 @@ fn wiki_left_col_width(requested: f32, inner_width: f32) -> f32 {
         (inner_width * 0.22).clamp(210., 280.).min(max)
     }
 }
+/// The line between the wiki's folders and the unfiled memos below them, and
+/// the height of the heading of either.
+const WIKI_BORDER: f32 = 8.;
+const WIKI_HEADING: f32 = 44.;
+/// The height of the wiki's folder tree of `height`. A side without anything
+/// in it is no more than its heading.
+fn wiki_tree_height(share: f32, height: f32, filed: bool, unfiled: bool) -> f32 {
+    let room = (height - WIKI_BORDER).max(0.);
+    let least = 72_f32.min(room / 2.);
+    let heading = WIKI_HEADING.min(room / 2.);
+    let tree = match (filed, unfiled) {
+        (true, false) => room - heading,
+        (false, true) => heading,
+        _ => (room * if share > 0. { share } else { 0.58 }).clamp(least, room - least),
+    };
+    tree.round()
+}
 /// Valid width range for the wiki's left column, leaving at least 260px
 /// for the two content panes to its right.
 fn wiki_left_col_bounds(inner_width: f32) -> (f32, f32) {
@@ -370,6 +387,13 @@ impl App {
         }
         id
     }
+    /// A new folder in the tree, to be named right away as those of the
+    /// projects are.
+    fn name_wiki_folder(&mut self, parent: Option<usize>) {
+        let f = self.create_wiki_folder(parent);
+        self.extra.wiki_rename = Some(crate::extras::WikiRename::Folder(f));
+        self.extra.wiki_rename_focus = true;
+    }
     /// Delete a wiki folder. Its memos and subfolders move up into the
     /// folder above (or the tab's top level), so nothing is lost.
     pub fn delete_wiki_folder(&mut self, f: usize) {
@@ -490,17 +514,12 @@ impl App {
         } else {
             ui.painter().rect_filled(left, 8., tone.sidebar);
         }
-        let tree_h = (left.height() * 0.58).round();
-        let tree_rect = egui::Rect::from_min_size(left.min, Vec2::new(left_w, tree_h));
-        let unfiled_rect =
-            egui::Rect::from_min_max(egui::pos2(left.left(), left.top() + tree_h + 1.), left.max);
-        ui.painter().line_segment(
-            [
-                egui::pos2(left.left() + 6., left.top() + tree_h),
-                egui::pos2(left.right() - 6., left.top() + tree_h),
-            ],
-            egui::Stroke::new(1.0_f32, tone.line),
-        );
+        let (any_filed, any_unfiled) = self.wiki_filled();
+        let share = self.prefs.main_widths.wiki_shelf;
+        let tree_h = wiki_tree_height(share, left.height(), any_filed, any_unfiled);
+        let (tree_rect, rest) = left.split_top_bottom_at_y(left.top() + tree_h);
+        let (border, unfiled_rect) = rest.split_top_bottom_at_y(rest.top() + WIKI_BORDER);
+        let border = border.shrink2(Vec2::new(6., 0.));
         let left_handle = egui::Rect::from_min_max(
             egui::pos2(left.right() + 1., rect.top()),
             egui::pos2(left.right() + 7., rect.bottom()),
@@ -509,10 +528,10 @@ impl App {
             .interact(
                 left_handle,
                 ui.id().with("wiki_left_splitter"),
-                egui::Sense::drag(),
+                egui::Sense::click_and_drag(),
             )
             .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
-            .on_hover_text("드래그해서 위키 목록 너비 조절 · 더블클릭으로 기본값");
+            .on_hover_text("드래그해서 위키 목록 너비 조절 · 더블클릭하면 기본값");
         ui.painter().line_segment(
             [
                 egui::pos2(left.right() + 4., rect.top()),
@@ -542,6 +561,15 @@ impl App {
         self.in_rect(ui, unfiled_rect, "wiki_unfiled_area", |a, ui| {
             a.wiki_unfiled(ui)
         });
+        if any_filed == any_unfiled {
+            let share = &mut self.prefs.main_widths.wiki_shelf;
+            crate::ui::shelf_border(ui, left, border, share);
+        } else {
+            // One side is empty and only its heading is left to show.
+            let line = egui::Stroke::new(1.0_f32, tone.line);
+            ui.painter()
+                .hline(border.x_range(), border.center().y, line);
+        }
         let right =
             egui::Rect::from_min_max(egui::pos2(left.right() + 12., inner.top()), inner.max);
         let gap = 10.;
@@ -562,20 +590,8 @@ impl App {
             egui::pos2(pane_rects[0].right(), right.top()),
             egui::pos2(pane_rects[1].left(), right.bottom()),
         );
-        let drag = ui
-            .interact(
-                pane_handle,
-                ui.id().with("wiki_pane_splitter"),
-                egui::Sense::drag(),
-            )
-            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
-            .on_hover_text("드래그해서 두 위키 영역 너비 조절 · 더블클릭으로 균등 분할");
-        if drag.hovered() || drag.dragged() {
-            ui.painter().line_segment(
-                [pane_handle.center_top(), pane_handle.center_bottom()],
-                egui::Stroke::new(2.0_f32, crate::ui::accent(ui).gamma_multiply(0.6)),
-            );
-        }
+        let id = ui.id().with("wiki_pane_splitter");
+        let drag = crate::ui::pane_handle(ui, pane_handle, id, "드래그해서 두 영역 너비 조절");
         if drag.dragged() {
             let pane_min = 160.;
             let new_pane0 = (pane0_w + drag.drag_delta().x)
@@ -692,7 +708,7 @@ impl App {
             self.ask_delete(crate::catalog::Holder::WikiFolder(f));
         }
         if let Some(folder) = new_folder {
-            self.create_wiki_folder(folder);
+            self.name_wiki_folder(folder);
         }
         if let Some(folder) = new_note {
             let i = self.new_wiki_note(
@@ -725,6 +741,15 @@ impl App {
         });
         self.lists = cache;
         index
+    }
+    /// Whether the chosen tab has anything in it, and whether there are
+    /// memos in none.
+    fn wiki_filled(&mut self) -> (bool, bool) {
+        let index = self.wiki_index();
+        let tab = self.extra.wiki_tab;
+        let folder = self.extra.folders.iter().any(|f| f.tab == tab);
+        let notes = index.tabs.get(&tab).is_some_and(|n| !n.is_empty());
+        (folder || notes, !index.unfiled.is_empty())
     }
     /// ② Wiki memos not filed in any tab, newest first.
     fn wiki_unfiled(&mut self, ui: &mut egui::Ui) {
@@ -793,7 +818,7 @@ impl App {
         let (tab, folder) = (self.data.notes[i].wiki_tab, self.data.notes[i].folder);
         r.context_menu(|ui| {
             if ui.button("새 폴더").clicked() {
-                self.create_wiki_folder(folder);
+                self.name_wiki_folder(folder);
                 ui.close_menu();
             }
             if ui.button("새 위키 메모").clicked() {
@@ -891,7 +916,9 @@ impl App {
         });
         let body = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.top() + 32.), rect.max);
         if focused {
-            ui.painter().rect_stroke(
+            // Around the area, so beyond what is drawn in it.
+            let around = ui.painter().with_clip_rect(rect.expand(4.));
+            around.rect_stroke(
                 body.expand(1.),
                 12.,
                 egui::Stroke::new(1.5_f32, tone.accent_soft),
@@ -1021,13 +1048,9 @@ impl App {
             .cloned()
             .unwrap_or_default();
         if self.extra.wiki_rename == Some(crate::extras::WikiRename::Folder(f)) {
-            let r = ui.add(
-                egui::TextEdit::singleline(&mut self.extra.folders[f].title)
-                    .desired_width(f32::INFINITY),
-            );
-            if std::mem::take(&mut self.extra.wiki_rename_focus) {
-                r.request_focus();
-            } else if r.lost_focus() {
+            let name = &mut self.extra.folders[f].title;
+            let fresh = &mut self.extra.wiki_rename_focus;
+            if crate::ui::rename_field(ui, name, fresh, f32::INFINITY).1 {
                 self.extra.wiki_rename = None;
             }
         } else {
@@ -1246,16 +1269,15 @@ impl App {
                             self.open_note_on(i, d);
                         }
                     });
-                    ui.add_space(2.);
-                    ui.label(
-                        RichText::new(if self.data.notes[i].locked {
-                            "잠긴 메모".to_owned()
-                        } else {
-                            crate::composer::strip_pictures(&self.data.notes[i].body)
-                        })
-                        .size(13.)
-                        .color(tone.muted),
-                    );
+                    let text = if self.data.notes[i].locked {
+                        "잠긴 메모".to_owned()
+                    } else {
+                        crate::composer::strip_pictures(&self.data.notes[i].body)
+                    };
+                    if !text.trim().is_empty() {
+                        ui.add_space(2.);
+                        ui.label(RichText::new(text).size(13.).color(tone.muted));
+                    }
                     ui.add_space(4.);
                     let open = *self
                         .extra
@@ -1464,6 +1486,142 @@ mod tests {
         assert_eq!(a.extra.folders[0].tab, 1);
         assert_eq!(a.data.notes[0].wiki_tab, Some(1));
         assert_eq!(a.extra.wiki_panes, [Some(1), Some(blank)]);
+    }
+    /// A new folder is named right away, written over; Escape and nothing
+    /// leave the name it had.
+    #[test]
+    fn a_new_wiki_folder_is_named_at_once() {
+        let mut a = app();
+        a.page = 1;
+        let ctx = egui::Context::default();
+        let frame = |a: &mut App, events: Vec<egui::Event>| {
+            let size = Vec2::new(1200., 800.);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| a.main_ui(ctx));
+        };
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        a.extra.wiki_tab = 0;
+        for (typed, end, want) in [
+            ("회의", egui::Key::Enter, "회의"),
+            (" ", egui::Key::Enter, "새 폴더"),
+            ("회의", egui::Key::Escape, "새 폴더"),
+        ] {
+            a.name_wiki_folder(None);
+            frame(&mut a, vec![]);
+            frame(&mut a, vec![egui::Event::Text(typed.into())]);
+            frame(&mut a, vec![key(end)]);
+            frame(&mut a, vec![]);
+            assert!(a.extra.wiki_rename.is_none());
+            let name = &a.extra.folders.last().unwrap().title;
+            assert!(name.starts_with(want), "{name}");
+        }
+    }
+    #[test]
+    fn a_side_of_the_wiki_without_anything_is_its_heading() {
+        assert_eq!(wiki_tree_height(0., 608., true, true), 348.);
+        assert_eq!(wiki_tree_height(0.9, 608., true, false), 556.);
+        assert_eq!(wiki_tree_height(0.9, 608., false, true), WIKI_HEADING);
+        // Neither side goes away, in a low window too.
+        for height in [0., 5., 60., 150., 600.] {
+            for share in [0., 0.01, 0.5, 0.99] {
+                let tree = wiki_tree_height(share, height, true, true);
+                assert!(tree >= 0. && tree <= height, "{height} {share}");
+                assert!(height < 160. || (72. ..=height - 80.).contains(&tree));
+            }
+        }
+    }
+    /// The line between the folders and the unfiled memos follows the
+    /// pointer, stays where it was let go also after a restart, and a double
+    /// click brings the usual share back.
+    #[test]
+    fn the_line_above_the_unfiled_wiki_memos_can_be_dragged() {
+        use crate::picture::Camera;
+        let mut a = app();
+        a.page = 1;
+        // The first one is in a folder already.
+        a.data.notes[1].wiki = true;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut time = 0.;
+        let mut frame = |a: &mut App, events: Vec<egui::Event>| {
+            time += 0.1;
+            let size = Vec2::new(1200., 800.);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| a.main_ui(ctx));
+            let tree = out.platform_output.accesskit_update.unwrap();
+            let line = (tree.nodes.iter()).find(|(_, n)| n.label() == Some("폴더와 미분류 경계"));
+            line.map(|(_, n)| {
+                let b = n.bounds().unwrap();
+                egui::pos2(((b.x0 + b.x1) / 2.) as f32, ((b.y0 + b.y1) / 2.) as f32)
+            })
+        };
+        let to = egui::Event::PointerMoved;
+        frame(&mut a, vec![]);
+        let line = frame(&mut a, vec![]).unwrap();
+        // Taken a little beside its middle, far beyond the end, and back.
+        let at = line + Vec2::new(0., 2.);
+        let [press, release] = Camera::click(at);
+        frame(&mut a, press);
+        for dy in [-40., -90., -2000., -100.] {
+            frame(&mut a, vec![to(at + Vec2::new(0., dy))]);
+        }
+        let moved = frame(&mut a, vec![]).unwrap();
+        assert!((moved.y - line.y + 100.).abs() < 1.5, "{line:?} {moved:?}");
+        let at = at - Vec2::new(0., 100.);
+        let mut release = release;
+        if let egui::Event::PointerButton { pos, .. } = &mut release[0] {
+            *pos = at;
+        }
+        frame(&mut a, release);
+        let share = a.prefs.main_widths.wiki_shelf;
+        let saved = crate::prefs::Prefs::from_text(&a.prefs.to_text());
+        assert!(share > 0. && saved.main_widths.wiki_shelf == share);
+        for _ in 0..10 {
+            frame(&mut a, vec![]);
+        }
+        for events in [Camera::click(moved), Camera::click(moved)].concat() {
+            frame(&mut a, events);
+        }
+        assert_eq!(a.prefs.main_widths.wiki_shelf, 0.);
+        assert_eq!(frame(&mut a, vec![]), Some(line));
+        // So do the lines beside the list and between the areas.
+        a.extra.wiki_left_width = 300.;
+        a.extra.wiki_detail_width = 200.;
+        frame(&mut a, vec![]);
+        let left = frame(&mut a, vec![]).unwrap().x - 150.;
+        let mut usual = vec![];
+        for x in [left + 304., left + 312. + 205.] {
+            for _ in 0..10 {
+                frame(&mut a, vec![]);
+            }
+            let at = egui::pos2(x, 400.);
+            for events in [Camera::click(at), Camera::click(at)].concat() {
+                frame(&mut a, events);
+            }
+            usual.push((a.extra.wiki_left_width, a.extra.wiki_detail_width));
+            a.extra.wiki_left_width = 300.;
+        }
+        assert_eq!(usual, [(0., 200.), (300., 0.)]);
+        // Nothing unfiled: nothing to share the height with.
+        a.data.notes[1].wiki = false;
+        crate::lists::CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        frame(&mut a, vec![]);
+        assert_eq!(frame(&mut a, vec![]), None);
     }
     #[test]
     fn three_day_scope_does_not_complete_without_choice() {

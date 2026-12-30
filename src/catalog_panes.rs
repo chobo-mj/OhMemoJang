@@ -1097,35 +1097,12 @@ impl App {
                 at,
                 projection.sections_end,
             );
-            let (border, r) = pane.allocate_exact_size(
-                Vec2::new(pane.available_width(), GAP),
-                Sense::click_and_drag(),
-            );
-            let r = r
-                .on_hover_cursor(egui::CursorIcon::ResizeVertical)
-                .on_hover_text("드래그해서 폴더와 미분류 메모의 높이 조절 · 더블클릭하면 기본값");
-            r.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "폴더와 미분류 경계")
-            });
-            let tone = ui::t(&pane);
-            pane.painter().hline(
-                border.x_range(),
-                border.center().y,
-                Stroke::new(
-                    1.0_f32,
-                    if r.hovered() || r.dragged() {
-                        ui::accent(&pane)
-                    } else {
-                        tone.line
-                    },
-                ),
-            );
-            if r.double_clicked() {
-                self.catalog.panes.folder_share = 0.;
-            } else if r.dragged() && remaining > GAP {
-                let new = (top + r.drag_delta().y) / (remaining - GAP);
-                self.catalog.panes.folder_share = new.clamp(0.05, 0.95);
-            }
+            let size = Vec2::new(pane.available_width(), GAP);
+            let (border, _) = pane.allocate_exact_size(size, Sense::hover());
+            let share = &mut self.catalog.panes.folder_share;
+            let from = pos2(rect.left(), border.top() - top);
+            let both = Rect::from_min_size(from, Vec2::new(rect.width(), remaining));
+            ui::shelf_border(&mut pane, both, border, share);
             let rest = (rect.bottom() - pane.cursor().min.y).max(0.);
             let at = find(inbox, projection.inbox_start);
             self.revamp_tree(&mut pane, rest, "inbox", inbox, at, 0);

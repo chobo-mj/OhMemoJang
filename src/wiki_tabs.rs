@@ -186,15 +186,13 @@ impl App {
             ui.spacing_mut().item_spacing.x = 4.;
             for &t in &row {
                 if self.extra.wiki_rename == Some(WikiRename::Tab(t)) {
-                    let r = ui.add(
-                        egui::TextEdit::singleline(&mut self.extra.wiki_tabs[t]).desired_width(90.),
-                    );
-                    if std::mem::take(&mut self.extra.wiki_rename_focus) {
-                        r.request_focus();
-                    } else if r.lost_focus() {
+                    let name = &mut self.extra.wiki_tabs[t];
+                    let fresh = &mut self.extra.wiki_rename_focus;
+                    let (rect, done) = ui::rename_field(ui, name, fresh, 90.);
+                    if done {
                         self.extra.wiki_rename = None;
                     }
-                    places.push((t, r.rect));
+                    places.push((t, rect));
                     continue;
                 }
                 let away = carried.is_some_and(|c| c.tab == t);

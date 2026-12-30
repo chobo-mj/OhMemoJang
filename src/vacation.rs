@@ -2,6 +2,7 @@
 //! stretch of days is one box, whose ends and place are changed with the
 //! pointer like those of a schedule; its word is written in place.
 use crate::date_line::{vacation_box, Grid, LINE};
+use crate::ui::select_all;
 use crate::*;
 use calendar_dock::StandFeature;
 use egui::{pos2, Color32, FontId, Rect, Sense, Stroke};
@@ -161,17 +162,6 @@ impl Vacations {
     pub fn writing(&self, viewport: egui::ViewportId, day: NaiveDate) -> bool {
         (self.edit.as_ref()).is_some_and(|e| e.viewport == viewport && e.at == day)
     }
-}
-
-/// A word is written over right away, as when a file is renamed.
-fn select_all(ui: &egui::Ui, mut field: egui::text_edit::TextEditOutput, text: &str) {
-    field.response.request_focus();
-    let all = egui::text::CCursorRange::two(
-        egui::text::CCursor::new(0),
-        egui::text::CCursor::new(text.chars().count()),
-    );
-    field.state.cursor.set_char_range(Some(all));
-    field.state.store(ui.ctx(), field.response.id);
 }
 
 /// The part of a box in one row of the calendar.
@@ -1068,7 +1058,7 @@ mod tests {
                 let cells = h.app.cal_cells.values().next().unwrap().1.clone();
                 let (cell, day) = cells[roll(cells.len())];
                 let (over, target) = cells[roll(cells.len())];
-                let line = |r: Rect| pos2(r.right() - 14., r.top() + 26.);
+                let line = |r: Rect| pos2(r.right() - 14., r.top() + LINE - 7.);
                 let here = h.app.extra.vacations.on(day).cloned();
                 let what = roll(6);
                 let was = model.clone();
@@ -1102,7 +1092,7 @@ mod tests {
                             continue;
                         };
                         let x = if left { r.left() + 4. } else { r.right() - 4. };
-                        h.drag(pos2(x, r.top() + 26.), line(over));
+                        h.drag(pos2(x, r.top() + LINE - 7.), line(over));
                         h.drop(line(over));
                         for d in v.first.iter_days().take_while(|d| *d <= v.last) {
                             model.remove(&d);
@@ -1157,7 +1147,7 @@ mod tests {
     /// the year's end.
     #[test]
     fn a_box_goes_into_a_month_turned_to_meanwhile() {
-        let line = |r: Rect| pos2(r.center().x, r.top() + 26.);
+        let line = |r: Rect| pos2(r.center().x, r.top() + LINE - 7.);
         for (end, want) in [
             (false, ("2027-01-14", "2027-01-15")),
             (true, ("2026-12-28", "2027-01-15")),
@@ -1168,7 +1158,7 @@ mod tests {
             h.frame(vec![]);
             let r = h.cell("2026-12-29");
             let from = if end {
-                pos2(r.right() - 4., r.top() + 26.)
+                pos2(r.right() - 4., r.top() + LINE - 7.)
             } else {
                 line(r)
             };
