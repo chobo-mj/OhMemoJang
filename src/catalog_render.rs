@@ -2474,37 +2474,35 @@ mod tests {
         ] {
             by_label(&buttons, label);
         }
-        // The dialogs: confirm and cancel are icons whose names say what
-        // happens; colors are named choices.
+        // The dialogs end with words, as all of the program's; colors are
+        // named choices.
+        let answers = |out: &egui::FullOutput| {
+            let buttons = nodes(out, Role::Button);
+            by_label(&buttons, "적용");
+            by_label(&buttons, "취소");
+            buttons
+        };
         app.catalog.selection.clear();
         app.revamp_open_style_dialog();
         let out = settle(&mut app, &ctx, 1200.);
-        let buttons = icon_only_where(&out, DIALOG);
-        by_label(&buttons, "적용 — 이 색과 글꼴 설정을 저장해요");
-        by_label(&buttons, "취소 — 바꾸지 않고 닫아요");
-        by_label(&buttons, "기본값 복원 — ");
+        by_label(&answers(&out), "기본값");
         let swatches = nodes(&out, Role::RadioButton);
         assert!(swatches.values().any(|n| n.label == "색 #E57373"));
         app.catalog.revamp.style_dialog = None;
         app.catalog.set_project_color(0, Some(style::PALETTE[0]));
         app.revamp_open_color_apply(vec![0, 1, 2]);
         let out = settle(&mut app, &ctx, 1200.);
-        let buttons = icon_only_where(&out, DIALOG);
-        by_label(&buttons, "적용 — 메모 2개의 색을 바꿔요");
-        by_label(&buttons, "취소 — 메모 색을 바꾸지 않고 닫아요");
+        answers(&out);
         app.catalog.revamp.color_apply = None;
         app.catalog.tab = FOLDER_TAB;
         app.catalog.folder_selected = Some(0);
         app.revamp_open_style_dialog();
-        let out = settle(&mut app, &ctx, 1200.);
-        icon_only_where(&out, DIALOG);
+        answers(&settle(&mut app, &ctx, 1200.));
         // The completion range asked by the toolbar's Done menu.
         app.catalog.revamp.style_dialog = None;
         app.catalog.batch_completion = Some((vec![0], true));
         let out = settle(&mut app, &ctx, 1200.);
-        let buttons = icon_only_where(&out, DIALOG);
-        by_label(&buttons, "적용 — 메모 1개를 고른 범위로 완료 처리해요");
-        by_label(&buttons, "취소 — 바꾸지 않고 닫아요");
+        answers(&out);
         assert!(nodes(&out, Role::RadioButton)
             .values()
             .any(|n| n.label == "기준 회차 이후 모두"));
@@ -2542,12 +2540,6 @@ mod tests {
         .iter()
         .any(|p| n.label.starts_with(p))
     }
-
-    const DIALOG: fn(&Node) -> bool = |n| {
-        ["적용 — ", "취소 — ", "기본값 복원 — "]
-            .iter()
-            .any(|p| n.label.starts_with(p))
-    };
 
     #[test]
     fn v05_colored_rows_keep_text_contrast_in_every_theme() {

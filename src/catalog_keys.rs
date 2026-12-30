@@ -313,18 +313,15 @@ impl App {
         }
     }
 
-    /// F2: rename the selected folder or project folder. A project is
-    /// renamed in the project manager, which opens.
+    /// F2: rename the selected folder, project or folder of a project.
     fn revamp_rename_key(&mut self) {
         match self.revamp_key_group() {
             Some(Location::Folder(Some(f))) => {
                 self.catalog.rename = Some(f);
                 self.catalog.rename_focus = true;
             }
-            Some(Location::Project(ProjectBranch::Folder(f))) => self.rename_project_folder(f),
-            Some(Location::Project(ProjectBranch::Project(_))) => {
-                self.extra.project_manager = true;
-                self.toast = "프로젝트 이름은 프로젝트 관리에서 바꿔요".into();
+            Some(Location::Project(branch)) if branch != ProjectBranch::Unfiled => {
+                self.rename_branch(branch);
             }
             _ => self.toast = "이름을 바꿀 그룹을 먼저 고르세요".into(),
         }
@@ -523,6 +520,6 @@ mod tests {
             1200.,
             press(egui::Key::F2, egui::Modifiers::NONE),
         );
-        assert!(app.extra.project_manager);
+        assert!(app.project_rename.as_ref().is_some_and(|r| r.0 == 0));
     }
 }

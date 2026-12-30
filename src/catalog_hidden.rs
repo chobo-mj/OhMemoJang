@@ -281,58 +281,46 @@ impl Dialog {
         ui.add_space(6.);
         if self.confirm_all {
             ui.label(format!(
-                "숨긴 폴더 {}개를 모두 나타낼까요? 폴더와 메모는 바뀌지 않으며 ‘실행 취소’로 되돌릴 수 있어요.",
+                "숨긴 폴더 {}개를 모두 나타낼까요? 폴더와 메모는 그대로고, 되돌릴 수 있어요.",
                 view.hidden_count
             ));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icons::icon_button(ui, Icon::Close, "전체 나타내기 취소").clicked() {
-                    self.confirm_all = false;
-                }
-                if icons::icon_button(ui, Icon::Check, "숨긴 폴더 모두 나타내기 확인").clicked()
+            ui.with_layout(
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| match ui::answers(ui, "모두 나타내기", "숨긴 폴더를 모두 나타내요", None)
                 {
-                    command = Some(Command::RevealAll);
-                }
-            });
+                    (true, _) => command = Some(Command::RevealAll),
+                    (_, true) => self.confirm_all = false,
+                    _ => {}
+                },
+            );
             return command;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if icons::icon_button(ui, Icon::Close, "취소 — 바꾸지 않고 닫기").clicked() {
-                command = Some(Command::Cancel);
-            }
             let verb = match self.tab {
                 DialogTab::Reveal => "나타내기",
                 DialogTab::Hide => "숨기기",
             };
-            let apply = ui
-                .add_enabled_ui(!ids.is_empty() && !view.read_only, |ui| {
-                    icons::icon_button(
-                        ui,
-                        Icon::Check,
-                        &format!("선택한 {}개 폴더 {verb}", ids.len()),
-                    )
-                })
-                .inner
-                .on_disabled_hover_text(if view.read_only {
-                    "숨김을 바꿀 수 없는 상태예요"
-                } else {
-                    "선택한 폴더가 없어요"
-                });
-            if apply.clicked() {
+            let why = if view.read_only {
+                Some("숨김을 바꿀 수 없는 상태예요")
+            } else {
+                ids.is_empty().then_some("고른 폴더가 없어요")
+            };
+            let tip = format!("고른 폴더 {}개 {verb}", ids.len());
+            let (apply, cancel) = ui::answers(ui, verb, &tip, why);
+            if cancel {
+                command = Some(Command::Cancel);
+            }
+            if apply {
                 command = Some(match self.tab {
                     DialogTab::Reveal => Command::Reveal(ids.clone(), self.include_descendants),
                     DialogTab::Hide => Command::Hide(ids.clone()),
                 });
             }
+            let some = view.hidden_count > 0 && !view.read_only;
             if self.tab == DialogTab::Reveal
                 && ui
-                    .add_enabled_ui(view.hidden_count > 0 && !view.read_only, |ui| {
-                        icons::icon_button(
-                            ui,
-                            Icon::EyeAll,
-                            &format!("숨긴 폴더 {}개 모두 나타내기", view.hidden_count),
-                        )
-                    })
-                    .inner
+                    .add_enabled(some, egui::Button::new("모두 나타내기"))
+                    .on_hover_text(format!("숨긴 폴더 {}개를 모두 나타내요", view.hidden_count))
                     .clicked()
             {
                 self.confirm_all = true;

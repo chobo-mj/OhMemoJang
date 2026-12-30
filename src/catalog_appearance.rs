@@ -248,13 +248,8 @@ impl StyleDialog {
         ui.add_space(10.);
         let hex_ok = self.hex_ok();
         ui.horizontal(|ui| {
-            if icons::icon_button(
-                ui,
-                Icon::Restore2,
-                "기본값 복원 — 이 그룹의 개별 색과 글꼴 설정을 지워요 (적용해야 저장)",
-            )
-            .clicked()
-            {
+            let tip = "이 그룹의 색과 글꼴을 기본값으로 · 적용해야 저장돼요";
+            if icons::text_button(ui, Icon::Restore2, "기본값", tip).clicked() {
                 self.draft = GroupStyle {
                     other: std::mem::take(&mut self.draft.other),
                     ..Default::default()
@@ -264,18 +259,11 @@ impl StyleDialog {
                 self.subtree = false;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let apply = ui
-                    .add_enabled_ui(hex_ok, |ui| {
-                        icons::icon_button(ui, Icon::Check, "적용 — 이 색과 글꼴 설정을 저장해요")
-                    })
-                    .inner
-                    .on_disabled_hover_text("적용 — HEX 값을 #RRGGBB 형식으로 고치세요");
-                if apply.clicked() {
-                    command = Some(StyleCommand::Apply);
-                }
-                if icons::icon_button(ui, Icon::Close, "취소 — 바꾸지 않고 닫아요").clicked()
-                {
-                    command = Some(StyleCommand::Cancel);
+                let why = (!hex_ok).then_some("HEX 값을 #RRGGBB 형식으로 고치세요");
+                match ui::answers(ui, "적용", "이 색과 글꼴을 저장해요", why) {
+                    (true, _) => command = Some(StyleCommand::Apply),
+                    (_, true) => command = Some(StyleCommand::Cancel),
+                    _ => {}
                 }
             });
         });
@@ -630,22 +618,12 @@ fn color_apply_ui(ui: &mut egui::Ui, selected: usize, plan: &ColorPlan) -> Optio
     ui.add_space(12.);
     let mut command = None;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let apply = ui
-            .add_enabled_ui(changing > 0, |ui| {
-                icons::icon_button(
-                    ui,
-                    Icon::Check,
-                    &format!("적용 — 메모 {changing}개의 색을 바꿔요"),
-                )
-            })
-            .inner
-            .on_disabled_hover_text("적용 — 바꿀 메모가 없어요");
-        if apply.clicked() {
-            command = Some(StyleCommand::Apply);
-        }
-        if icons::icon_button(ui, Icon::Close, "취소 — 메모 색을 바꾸지 않고 닫아요").clicked()
-        {
-            command = Some(StyleCommand::Cancel);
+        let why = (changing == 0).then_some("바꿀 메모가 없어요");
+        let tip = format!("메모 {changing}개의 색을 바꿔요");
+        match ui::answers(ui, "적용", &tip, why) {
+            (true, _) => command = Some(StyleCommand::Apply),
+            (_, true) => command = Some(StyleCommand::Cancel),
+            _ => {}
         }
     });
     command

@@ -335,6 +335,27 @@ pub fn check_item(ui: &mut Ui, icon: Icon, label: &str, on: bool) -> Response {
     response.on_hover_cursor(pointer(enabled))
 }
 
+/// `menu_item` that opens a menu beside it.
+#[cfg_attr(not(feature = "catalog-revamp"), allow(dead_code))]
+pub fn menu_more<R>(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
+    let inner = ui.scope(|ui| {
+        ui.spacing_mut().button_padding.x = 29.;
+        ui.menu_button(label, add)
+    });
+    let out = inner.inner;
+    let rect = out.response.rect;
+    let ink = ui.visuals().text_color();
+    let place = Pos2::new(rect.left() + 13., rect.center().y);
+    let place = Rect::from_center_size(place, Vec2::splat(16.));
+    paint_icon(ui.painter(), place, icon, ink);
+    out.inner
+}
+
 /// `small_icon` that opens a menu.
 #[cfg_attr(not(feature = "catalog-revamp"), allow(dead_code))]
 pub fn small_menu(ui: &mut Ui, icon: Icon, tooltip: &str, add: impl FnOnce(&mut Ui)) {

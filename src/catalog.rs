@@ -1235,16 +1235,8 @@ impl App {
                     egui::pos2(list_rect.right() + 2., rect.top()),
                     egui::pos2(list_rect.right() + 14., rect.bottom()),
                 );
-                let drag = ui
-                    .interact(handle, ui.id().with("preview_splitter"), Sense::drag())
-                    .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
-                    .on_hover_text("드래그해서 미리보기 너비 조절");
-                if drag.hovered() || drag.dragged() {
-                    ui.painter().line_segment(
-                        [handle.center_top(), handle.center_bottom()],
-                        Stroke::new(2.0_f32, ui::accent(ui).gamma_multiply(0.6)),
-                    );
-                }
+                let id = ui.id().with("preview_splitter");
+                let drag = ui::pane_handle(ui, handle, id, "드래그해서 미리보기 너비 조절");
                 if drag.dragged() {
                     self.catalog.preview_width =
                         (preview_width - drag.drag_delta().x).clamp(240., preview_max);
@@ -1357,16 +1349,8 @@ impl App {
                         egui::pos2(cells[idx].left() - 3., rect.top()),
                         egui::pos2(cells[idx].left() + 3., rect.bottom()),
                     );
-                    let drag = ui
-                        .interact(handle, ui.id().with(("column_resize", idx)), Sense::drag())
-                        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
-                        .on_hover_text("드래그해서 열 너비 조절 · 더블클릭으로 기본값");
-                    if drag.hovered() || drag.dragged() {
-                        ui.painter().line_segment(
-                            [handle.center_top(), handle.center_bottom()],
-                            Stroke::new(2.0_f32, ui::accent(ui).gamma_multiply(0.6)),
-                        );
-                    }
+                    let id = ui.id().with(("column_resize", idx));
+                    let drag = ui::pane_handle(ui, handle, id, "드래그해서 열 너비 조절");
                     if drag.dragged() {
                         drag_border(
                             &mut self.catalog,
@@ -1510,7 +1494,7 @@ impl App {
             };
             format!("{} - {}", n.title, t.title)
         } else if let TableRow::Child(_, g) = row {
-            format!("      {}", self.group_member_title(g, i))
+            self.group_member_title(g, i)
         } else if trash {
             self.bin_prefix(i).unwrap_or_else(|| n.title.clone())
         } else {
@@ -1688,7 +1672,11 @@ impl App {
                 }
             }
             {
-                let mut c = table_cell(ui, cells[2], "title");
+                let mut place = cells[2];
+                if matches!(row, TableRow::Child(..)) {
+                    place.min.x += 24.;
+                }
+                let mut c = table_cell(ui, place, "title");
                 let mut text = RichText::new(&title);
                 if done {
                     text = text.strikethrough().color(MUTED);
@@ -2707,10 +2695,10 @@ impl App {
                     &self.catalog.folders[f].title,
                 )
             });
+            let toggled =
+                (r.interact_pointer_pos()).is_some_and(|p| chevron.expand(4.).contains(p));
             if r.clicked() {
-                if r.interact_pointer_pos()
-                    .is_some_and(|p| chevron.expand(4.).contains(p))
-                {
+                if toggled {
                     self.catalog.folders[f].open = !self.catalog.folders[f].open;
                 } else {
                     if self.catalog.folder_selected != Some(f) {
@@ -2725,7 +2713,7 @@ impl App {
                     }
                 }
             }
-            if r.double_clicked() {
+            if r.double_clicked() && !toggled {
                 self.catalog.rename = Some(f);
                 self.catalog.rename_focus = true;
             }

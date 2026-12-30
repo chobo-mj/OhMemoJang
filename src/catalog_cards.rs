@@ -1159,6 +1159,10 @@ impl App {
             |ui| {
                 let group = Location::Project(ProjectBranch::Project(p));
                 let act = self.revamp_group_menu(ui, group);
+                if icons::menu_item(ui, Icon::Edit, "이름 바꾸기", None).clicked() {
+                    ui.close_menu();
+                    return Some(super::panes::GroupAct::Rename);
+                }
                 ui.separator();
                 if icons::menu_item(ui, Icon::Trash, "삭제", None).clicked() {
                     ui.close_menu();

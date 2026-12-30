@@ -290,7 +290,10 @@ impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Result<Self, String> {
         system::log_display();
         // Ctrl and + or − is for the text of a memo, not for all windows.
-        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        cc.egui_ctx.options_mut(|o| {
+            o.zoom_with_keyboard = false;
+            o.input_options.max_double_click_delay = system::double_click_time();
+        });
         // One style for all windows, whatever Windows itself is set to: the
         // program's own setting decides between light and dark.
         cc.egui_ctx.set_theme(egui::Theme::Light);
@@ -1016,6 +1019,9 @@ impl App {
             self.content_purge.clear();
             self.desktop.trash_selection.clear();
             self.desktop.trash_selected_groups.clear();
+            if matches!(page, 2 | 3) {
+                self.choose_to_do(page);
+            }
         }
         self.page = page;
         self.settings = false;

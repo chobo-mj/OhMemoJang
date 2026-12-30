@@ -447,6 +447,19 @@ impl App {
         self.catalog_preview(&mut preview, height);
         ui.allocate_rect(rect, Sense::hover());
     }
+    /// The memo beside the to-dos is one of them, not what was looked at on
+    /// another page: the uppermost one.
+    pub(crate) fn choose_to_do(&mut self, page: usize) {
+        let today = Local::now().date_naive();
+        let rows = self.agenda_rows(page, today);
+        if rows.iter().any(|r| Some(r.0) == self.catalog.selected) {
+            return;
+        }
+        let starred = rows.iter().find(|r| self.data.notes[r.0].starred);
+        let due = || rows.iter().find(|r| r.1.is_none_or(|d| d >= today));
+        let first = starred.or_else(due).or(rows.last());
+        self.catalog.selected = first.map(|r| r.0);
+    }
     /// Memo rows of the agenda (each day of a multi-day memo is a row),
     /// filtered and sorted.
     fn agenda_rows(&self, mode: usize, today: NaiveDate) -> Vec<(usize, Option<NaiveDate>)> {
@@ -1880,6 +1893,17 @@ impl App {
         self.journal_v2(ui);
     }
 }
+/// What the board shows first: the uppermost card at the top, and beside it
+/// as far left as there is another one in sight. Old cards that are done and
+/// gone leave the beginning of the board empty.
+fn first_view(cards: &[Vec2], size: Vec2) -> Rect {
+    let top = cards.iter().map(|at| at.y).fold(f32::INFINITY, f32::min);
+    let near = cards.iter().filter(|at| at.y < top + size.y * 0.5);
+    let left = near.map(|at| at.x).fold(f32::INFINITY, f32::min);
+    let from = Vec2::new(left, top) - Vec2::splat(30.);
+    Rect::from_min_size(from.max(Vec2::ZERO).to_pos2(), size)
+}
+
 impl App {
     /// What stands at the end of the board's first row, or of a row of its own
     /// where the choices leave it no room.
@@ -2107,8 +2131,39 @@ impl App {
         );
         ui.add_space(8.);
         self.extra.scene_size = ui.available_size();
-        if !self.extra.scene_initialized {
-            self.extra.scene = Rect::from_min_size(egui::Pos2::ZERO, self.extra.scene_size);
+        let cards: Vec<Vec2> = (0..self.data.notes.len())
+            .filter(|&i| self.board_project_matches(i))
+            .filter(|i| self.board_filter == 0 || self.picked.contains(i))
+            .map(|i| self.data.notes[i].pos)
+            .collect();
+        if cards.is_empty() {
+            let (title, how) = if self.board_filter == 0 {
+                (
+                    "보여 줄 메모가 없어요",
+                    "‘+ 메모’를 누르면 여기에 새 카드가 생겨요",
+                )
+            } else {
+                (
+                    "선택한 메모가 없어요",
+                    "‘모든 메모’에서 카드의 네모를 눌러 고르세요",
+                )
+            };
+            ui::empty_state(ui, crate::icons::Icon::Arrange, title, how);
+            return;
+        }
+        // Come here, or the cards are others: some of them have to be in view.
+        let seen = (self.board_project_filter, self.board_filter);
+        let last = egui::Id::new("board_shown");
+        let pass = ui.ctx().cumulative_pass_nr();
+        let before = ui.data_mut(|d| d.get_temp::<(u64, (Option<usize>, usize))>(last));
+        ui.data_mut(|d| d.insert_temp(last, (pass, seen)));
+        let anew = before.is_none_or(|(at, what)| at + 2 < pass || what != seen);
+        let in_view = |at: &Vec2| {
+            let card = Rect::from_min_size(at.to_pos2(), Vec2::new(254., 152.));
+            self.extra.scene.intersects(card)
+        };
+        if !self.extra.scene_initialized || anew && !cards.iter().any(in_view) {
+            self.extra.scene = first_view(&cards, self.extra.scene_size / self.extra.zoom);
             self.extra.scene_initialized = true;
         }
         let mut scene = self.extra.scene;
@@ -2747,6 +2802,62 @@ mod schedule_button_tests {
                 }
             }
         }
+    }
+    #[test]
+    fn the_memo_beside_the_to_dos_is_one_of_them() {
+        let today = Local::now().date_naive();
+        let mut a = App::sample(today);
+        for n in a.data.notes.iter_mut() {
+            (n.date, n.done, n.starred, n.recurring) = (None, false, false, false);
+        }
+        a.data.notes[2].date = Some(today - chrono::Duration::days(3));
+        a.data.notes[3].date = Some(today);
+        a.catalog.selected = Some(0);
+        a.page = 4;
+        a.open_page(2);
+        assert_eq!(a.catalog.selected, Some(3), "today's before the late one");
+        a.catalog.selected = Some(2);
+        a.page = 4;
+        a.open_page(2);
+        assert_eq!(a.catalog.selected, Some(2), "it is one of them");
+        a.open_page(3);
+        assert_eq!(a.catalog.selected, None, "nothing comes next");
+    }
+    /// The first memos are the guide's, or long gone: the cards of the others
+    /// begin far below, and the board was empty when it was opened.
+    #[test]
+    fn the_board_opens_where_the_cards_are() {
+        let mut a = App::sample(Local::now().date_naive());
+        for (k, n) in a.data.notes.iter_mut().enumerate() {
+            n.pos = Vec2::new(30. + (k % 3) as f32 * 300., 1230. + (k / 3) as f32 * 240.);
+        }
+        let ctx = egui::Context::default();
+        let frame = |a: &mut App| {
+            let size = Vec2::new(900., 600.);
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| a.board(ui));
+            });
+            a.extra.scene
+        };
+        frame(&mut a);
+        let scene = frame(&mut a);
+        assert!((scene.left(), scene.top()) == (0., 1200.), "{scene:?}");
+        // Gone elsewhere on purpose, it stays there; a project whose cards
+        // are not there is looked for.
+        a.extra.scene = scene.translate(Vec2::new(0., 5000.));
+        frame(&mut a);
+        assert!(frame(&mut a).top() > 6000.);
+        let p = a.data.notes.iter().find_map(|n| n.project).unwrap();
+        a.board_project_filter = Some(p);
+        frame(&mut a);
+        let scene = frame(&mut a);
+        let there =
+            |n: &Note| n.project == Some(p) && scene.contains(n.pos.to_pos2() + Vec2::splat(50.));
+        assert!(a.data.notes.iter().any(there), "{scene:?}");
     }
     #[test]
     fn new_schedule_button_creates_a_dated_note_and_opens_its_editor() {

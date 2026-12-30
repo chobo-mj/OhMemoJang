@@ -1565,6 +1565,19 @@ pub fn search_field(
     )
 }
 
+/// "취소" and the word that does it, at the right end of a dialog's last row
+/// (in a layout from the right). `tip` is what the word means, `why` why it
+/// cannot be pressed now. Returns (confirm, cancel).
+#[cfg_attr(not(feature = "catalog-revamp"), allow(dead_code))]
+pub fn answers(ui: &mut Ui, word: &str, tip: &str, why: Option<&str>) -> (bool, bool) {
+    let button = ui.add_enabled_ui(why.is_none(), |ui| primary(ui, word));
+    let button = match why {
+        None => button.inner.on_hover_text(tip),
+        Some(why) => button.inner.on_disabled_hover_text(why),
+    };
+    (button.clicked(), ui.button("취소").clicked())
+}
+
 /// Two buttons aligned right at the bottom of a dialog. Returns (confirm, cancel).
 pub fn dialog_buttons(ui: &mut Ui, confirm: &str, cancel: &str) -> (bool, bool) {
     let mut out = (false, false);
@@ -1902,6 +1915,40 @@ pub fn paint_banner(ui: &Ui, rect: Rect, opacity: f32) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Two rows clicked one after the other, however fast, are two clicks. In
+    /// one place they are a double click, and a third one makes it three.
+    #[test]
+    fn clicks_in_different_places_are_no_double_click() {
+        let ctx = egui::Context::default();
+        let mut time = 10.;
+        let mut frame = |events: Vec<egui::Event>| {
+            time += 0.02;
+            let input = egui::RawInput {
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut count = 0;
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let r = ui.interact(ui.max_rect(), ui.id().with("all"), Sense::click());
+                    let kinds = [r.clicked(), r.double_clicked(), r.triple_clicked()];
+                    count = kinds.iter().rposition(|&k| k).map_or(0, |k| k + 1);
+                });
+            });
+            count
+        };
+        frame(vec![]);
+        let mut click = |x: f32, y: f32| {
+            let [press, release] = crate::picture::Camera::click(Pos2::new(x, y));
+            frame(press) + frame(release)
+        };
+        let rows = [40., 70., 70., 70.].map(|y| click(40., y));
+        assert_eq!(rows, [1, 1, 2, 3]);
+        let near = [(40., 40.), (43., 41.), (40., 70.)].map(|(x, y)| click(x, y));
+        assert_eq!(near, [1, 2, 1]);
+    }
 
     /// Most dialogs end with a button of their own: the caller then no longer
     /// calls [`dialog`]. The next time it is a new one, which has to be put

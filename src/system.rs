@@ -389,6 +389,21 @@ pub fn alert_sound() {
     }
 }
 
+/// How soon a second click makes a double click, in seconds: as set in
+/// Windows for the mouse.
+pub fn double_click_time() -> f64 {
+    #[cfg(windows)]
+    {
+        // SAFETY: reads a setting only.
+        let ms = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
+        (f64::from(ms) / 1000.).clamp(0.2, 0.9)
+    }
+    #[cfg(not(windows))]
+    {
+        0.5
+    }
+}
+
 /// The mouse pointer on the screen, in physical pixels.
 pub fn cursor_pos() -> Option<(i32, i32)> {
     #[cfg(windows)]

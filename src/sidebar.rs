@@ -614,6 +614,7 @@ impl App {
         let mut any = false;
         let mut chosen = None;
         let mut noted = None;
+        let mut rename = None;
         let mut delete = None;
         for (i, p) in self.data.projects.iter().enumerate() {
             if self.extra.hidden_projects.contains(&i) || self.extra.deleted_projects.contains(&i) {
@@ -631,6 +632,9 @@ impl App {
                 if let Some(show) = self.project_dock_item(ui, i) {
                     noted = Some((i, show));
                 }
+                if icons::menu_item(ui, Icon::Edit, "이름 바꾸기", None).clicked() {
+                    rename = Some(i);
+                }
                 ui.separator();
                 if icons::menu_item(ui, Icon::Trash, "삭제", None).clicked() {
                     delete = Some(i);
@@ -642,6 +646,9 @@ impl App {
         }
         if let Some((p, show)) = noted {
             self.put_in_project_dock(p, show);
+        }
+        if let Some(p) = rename {
+            self.ask_project_name(p);
         }
         if let Some(p) = delete {
             self.ask_delete(catalog::Holder::Project(p));

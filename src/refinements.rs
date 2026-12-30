@@ -1143,6 +1143,16 @@ impl App {
         }
     }
 }
+/// The day, or the month, beside the one the journal shows.
+fn journal_step(from: NaiveDate, month: bool, step: i64) -> NaiveDate {
+    let one = chrono::Months::new(1);
+    match (month, step > 0) {
+        (false, _) => from.checked_add_signed(chrono::Duration::days(step)),
+        (true, true) => from.checked_add_months(one),
+        (true, false) => from.checked_sub_months(one),
+    }
+    .unwrap_or(from)
+}
 impl App {
     pub fn journal_v2(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
@@ -1161,6 +1171,15 @@ impl App {
                     }
                 })
                 .unwrap_or("날짜 선택".into());
+            let (before, after) = if self.journal_month {
+                ("지난달", "다음 달")
+            } else {
+                ("전날", "다음 날")
+            };
+            let mut step = 0;
+            if crate::icons::icon_button(ui, crate::icons::Icon::ChevronLeft, before).clicked() {
+                step = -1;
+            }
             if crate::icons::text_button(ui, crate::icons::Icon::Calendar, &label, "날짜 선택")
                 .clicked()
             {
@@ -1169,6 +1188,13 @@ impl App {
                     date.unwrap_or(Local::now().date_naive()),
                     chrono::NaiveTime::MIN,
                 ));
+            }
+            if crate::icons::icon_button(ui, crate::icons::Icon::ChevronRight, after).clicked() {
+                step = 1;
+            }
+            if step != 0 {
+                let from = date.unwrap_or(Local::now().date_naive());
+                self.journal_date = journal_step(from, self.journal_month, step).to_string();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if crate::ui::pill(ui, self.extra.journal_all, "댓글도 보기").clicked() {
@@ -1529,6 +1555,16 @@ mod tests {
             let name = &a.extra.folders.last().unwrap().title;
             assert!(name.starts_with(want), "{name}");
         }
+    }
+    #[test]
+    fn the_journal_goes_a_day_or_a_month_on() {
+        let day = |m, d| NaiveDate::from_ymd_opt(2026, m, d).unwrap();
+        assert_eq!(journal_step(day(3, 1), false, -1), day(2, 28));
+        assert_eq!(journal_step(day(3, 31), true, -1), day(2, 28));
+        assert_eq!(journal_step(day(1, 31), true, 1), day(2, 28));
+        assert_eq!(journal_step(day(1, 31), false, 1), day(2, 1));
+        // As it is written in the journal's own field.
+        assert_eq!(day(2, 1).to_string(), "2026-02-01");
     }
     #[test]
     fn a_side_of_the_wiki_without_anything_is_its_heading() {

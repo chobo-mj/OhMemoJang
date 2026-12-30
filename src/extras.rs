@@ -929,7 +929,7 @@ impl App {
                 });
             },
         );
-        self.extra.project_manager = open;
+        let closed = std::mem::replace(&mut self.extra.project_manager, open) && !open;
         if let Some((p, mut name)) = self.project_rename.take() {
             let mut open = true;
             let mut keep_editing = true;
@@ -963,10 +963,15 @@ impl App {
                     keep_editing &= !cancel;
                 },
             );
-            if open && keep_editing && self.extra.project_manager {
+            if open && keep_editing && !closed {
                 self.project_rename = Some((p, name));
             }
         }
+    }
+    /// "이름 바꾸기" of a project, from its menu or with F2.
+    pub(crate) fn ask_project_name(&mut self, p: usize) {
+        let name = self.data.projects.get(p).cloned();
+        self.project_rename = name.map(|name| (p, name));
     }
     fn project_with_name(&self, source: usize, name: &str) -> Option<usize> {
         self.data

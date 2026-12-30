@@ -860,6 +860,10 @@ pub struct PointerState {
     /// Used to check for triple-clicks.
     last_last_click_time: f64,
 
+    /// OhMemoJang: where, and with which button, the pointer clicked last.
+    /// Two clicks in different places are not a double-click.
+    last_click_at: Option<(Pos2, PointerButton)>,
+
     /// When was the pointer last moved?
     /// Used for things like showing hover ui/tooltip with a delay.
     last_move_time: f64,
@@ -891,6 +895,7 @@ impl Default for PointerState {
             started_decidedly_dragging: false,
             last_click_time: f64::NEG_INFINITY,
             last_last_click_time: f64::NEG_INFINITY,
+            last_click_at: None,
             last_move_time: f64::NEG_INFINITY,
             pointer_events: vec![],
             input_options: Default::default(),
@@ -967,10 +972,17 @@ impl PointerState {
                         let clicked = self.could_any_button_be_click();
 
                         let click = if clicked {
-                            let double_click = (time - self.last_click_time)
-                                < self.input_options.max_double_click_delay;
-                            let triple_click = (time - self.last_last_click_time)
-                                < (self.input_options.max_double_click_delay * 2.0);
+                            // OhMemoJang: only in the same place.
+                            let same = self.last_click_at.is_some_and(|(at, with)| {
+                                with == button
+                                    && at.distance(pos) <= self.input_options.max_click_dist
+                            });
+                            let double_click = same
+                                && (time - self.last_click_time)
+                                    < self.input_options.max_double_click_delay;
+                            let triple_click = double_click
+                                && (time - self.last_last_click_time)
+                                    < (self.input_options.max_double_click_delay * 2.0);
                             let count = if triple_click {
                                 3
                             } else if double_click {
@@ -979,8 +991,13 @@ impl PointerState {
                                 1
                             };
 
-                            self.last_last_click_time = self.last_click_time;
+                            self.last_last_click_time = if double_click {
+                                self.last_click_time
+                            } else {
+                                f64::NEG_INFINITY
+                            };
                             self.last_click_time = time;
+                            self.last_click_at = Some((pos, button));
 
                             Some(Click {
                                 pos,
@@ -1436,6 +1453,7 @@ impl PointerState {
             started_decidedly_dragging,
             last_click_time,
             last_last_click_time,
+            last_click_at,
             pointer_events,
             last_move_time,
             input_options: _,
@@ -1461,6 +1479,7 @@ impl PointerState {
         ));
         ui.label(format!("last_click_time: {last_click_time:#?}"));
         ui.label(format!("last_last_click_time: {last_last_click_time:#?}"));
+        ui.label(format!("last_click_at: {last_click_at:?}"));
         ui.label(format!("last_move_time: {last_move_time:#?}"));
         ui.label(format!("pointer_events: {pointer_events:?}"));
     }

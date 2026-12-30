@@ -396,9 +396,13 @@ impl App {
             egui::pos2(split, full.bottom()),
         );
         let response = ui
-            .interact(handle, ui.id().with("project_splitter"), Sense::drag())
+            .interact(
+                handle,
+                ui.id().with("project_splitter"),
+                Sense::click_and_drag(),
+            )
             .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
-            .on_hover_text("드래그해서 메모 영역 너비 조절");
+            .on_hover_text("드래그해서 메모 영역 너비 조절 · 더블클릭하면 기본값");
         ui.painter().vline(
             handle.center().x,
             handle.y_range(),
@@ -578,7 +582,7 @@ impl App {
                     ProjectBranch::Folder(id) => self.catalog.project_folders[id].title.clone(),
                 };
                 #[cfg(not(feature = "catalog-revamp"))]
-                let (response, _) = ui::tree_row(
+                let (response, toggled) = ui::tree_row(
                     ui,
                     ui.id().with("branch"),
                     self.catalog.project_branch == Some(branch),
@@ -587,10 +591,8 @@ impl App {
                     &title,
                     0,
                 );
-                if response.double_clicked() {
-                    if let ProjectBranch::Folder(id) = branch {
-                        self.rename_project_folder(id);
-                    }
+                if response.double_clicked() && !toggled {
+                    self.rename_branch(branch);
                 } else if response.clicked() {
                     // The chevron opens and closes; the name selects (and
                     // opens a closed branch in the tree with memos).
@@ -645,12 +647,9 @@ impl App {
                             self.create_project_folder(location);
                             ui.close_menu();
                         }
-                        if let ProjectBranch::Folder(id) = branch {
-                            if menu_cmd(ui, crate::icons::Icon::Edit, "이름 바꾸기").clicked()
-                            {
-                                self.rename_project_folder(id);
-                                ui.close_menu();
-                            }
+                        if menu_cmd(ui, crate::icons::Icon::Edit, "이름 바꾸기").clicked() {
+                            self.rename_branch(branch);
+                            ui.close_menu();
                         }
                         ui.separator();
                         if menu_cmd(ui, crate::icons::Icon::Trash, "삭제").clicked() {
@@ -680,6 +679,15 @@ impl App {
         return self.revamp_indent(ui, depth);
         #[cfg(not(feature = "catalog-revamp"))]
         (depth as f32 * 16.).min(ui.available_width() * 0.5)
+    }
+
+    /// A folder gets its new name in its row, a project in a small dialog.
+    pub(super) fn rename_branch(&mut self, branch: ProjectBranch) {
+        match branch {
+            ProjectBranch::Project(p) => self.ask_project_name(p),
+            ProjectBranch::Folder(f) => self.rename_project_folder(f),
+            ProjectBranch::Unfiled => {}
+        }
     }
 
     fn project_tree_rename_input(&mut self, ui: &mut egui::Ui, id: usize) -> bool {

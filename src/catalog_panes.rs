@@ -230,6 +230,7 @@ pub(super) enum GroupAct {
     Dock(bool),
     /// A project's color and look.
     Style,
+    Rename,
     Delete,
 }
 
@@ -1446,7 +1447,7 @@ impl App {
                     }
                 }
             }
-            if r.double_clicked() && editable {
+            if r.double_clicked() && !toggled && editable {
                 act = Some(super::smart::MineAct::Edit);
             }
             r.context_menu(|ui| {
@@ -1645,7 +1646,7 @@ impl App {
                 act = Some(GroupAct::Style);
             }
             let current = self.catalog.nav.status(p);
-            ui.menu_button("프로젝트 상태", |ui| {
+            icons::menu_more(ui, Icon::Flag, "프로젝트 상태", |ui| {
                 for status in ProjectStatus::ALL {
                     if icons::menu_item(ui, Icon::Flag, status.title(), Some(status == current))
                         .clicked()
@@ -1718,6 +1719,11 @@ impl App {
                 if let Location::Project(branch) = node {
                     self.catalog.project_branch = Some(branch);
                     self.revamp_open_style_dialog();
+                }
+            }
+            GroupAct::Rename => {
+                if let Location::Project(branch) = node {
+                    self.rename_branch(branch);
                 }
             }
             GroupAct::Delete => {
@@ -1939,7 +1945,7 @@ impl App {
                 true,
                 &mut open,
                 |ui| {
-                    ui.label(RichText::new(format!("‘{name}’을(를) 완료로 바꿔요")).strong());
+                    ui.label(RichText::new(format!("‘{name}’ 프로젝트를 완료로 바꿔요")).strong());
                     ui.add_space(6.);
                     ui.label(format!(
                         "아직 완료하지 않은 메모 {}개가 있어요. 프로젝트 상태만 ‘완료’로 바꾸고 메모는 그대로 둬요.",
@@ -1947,19 +1953,11 @@ impl App {
                     ));
                     ui.add_space(10.);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icons::icon_button(
-                            ui,
-                            Icon::Check,
-                            "적용 — 프로젝트 상태를 완료로 바꿔요 (메모는 바꾸지 않음)",
-                        )
-                        .clicked()
-                        {
-                            choice = Some(true);
-                        }
-                        if icons::icon_button(ui, Icon::Close, "취소 — 바꾸지 않고 닫아요")
-                            .clicked()
-                        {
-                            choice = Some(false);
+                        let tip = "프로젝트 상태만 바꾸고 메모는 그대로 둬요";
+                        match ui::answers(ui, "완료로 바꾸기", tip, None) {
+                            (true, _) => choice = Some(true),
+                            (_, true) => choice = Some(false),
+                            _ => {}
                         }
                     });
                 },
@@ -2014,23 +2012,14 @@ impl App {
                         });
                     ui.add_space(12.);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icons::icon_button(ui, Icon::Check, "적용 — 설명과 대표 메모를 저장해요")
-                            .clicked()
+                        match ui::answers(ui, "적용", "설명과 대표 메모를 저장해요", None)
                         {
-                            done = Some(true);
+                            (true, _) => done = Some(true),
+                            (_, true) => done = Some(false),
+                            _ => {}
                         }
-                        if icons::icon_button(ui, Icon::Close, "취소 — 바꾸지 않고 닫아요")
-                            .clicked()
-                        {
-                            done = Some(false);
-                        }
-                        if icons::icon_button(
-                            ui,
-                            Icon::Restore2,
-                            "지우기 — 설명과 대표 메모를 비워요 (적용해야 저장)",
-                        )
-                        .clicked()
-                        {
+                        let tip = "설명과 대표 메모를 비워요 · 적용해야 저장돼요";
+                        if icons::text_button(ui, Icon::Restore2, "비우기", tip).clicked() {
                             dialog.text.clear();
                             dialog.pinned = None;
                         }
@@ -2654,7 +2643,7 @@ pub(super) mod tests {
         assert!(texts(&out)
             .iter()
             .any(|(t, _)| t.contains("완료하지 않은 메모 2개")));
-        let cancel = button(&out, "취소 — 바꾸지 않고 닫아요").center();
+        let cancel = button(&out, "취소").center();
         click(&mut app, &ctx, 1200., cancel);
         assert!(app.catalog.revamp.status_dialog.is_none());
         assert_eq!(
@@ -2664,7 +2653,7 @@ pub(super) mod tests {
         );
         app.revamp_set_status(0, ProjectStatus::Done);
         let out = run(&mut app, &ctx, 1200., vec![]);
-        let ok = button(&out, "적용 — 프로젝트 상태를 완료로").center();
+        let ok = button(&out, "완료로 바꾸기").center();
         click(&mut app, &ctx, 1200., ok);
         assert_eq!(app.catalog.nav.status(0), ProjectStatus::Done);
         assert_eq!(memo_state(&app), memos, "memos are never completed for it");

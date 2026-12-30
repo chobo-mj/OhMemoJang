@@ -411,10 +411,9 @@ impl MenuRoot {
             }
 
             return MenuResponse::Create(pos, id);
-        } else if button
-            .ctx
-            .input(|i| i.pointer.any_pressed() && i.pointer.primary_down())
-        {
+        } else if button.ctx.input(|i| i.pointer.primary_pressed()) {
+            // OhMemoJang: also when the button is up again in the same frame,
+            // as with a tap on a touchpad.
             if let Some(pos) = button.ctx.input(|i| i.pointer.interact_pos()) {
                 if let Some(root) = root.inner.as_mut() {
                     if root.id == id {

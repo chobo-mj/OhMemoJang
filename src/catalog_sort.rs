@@ -957,34 +957,19 @@ impl SortDialog {
                 format!("하위 그룹 {below}개도 이 설정을 따르게 하기"),
             );
         }
-        ui.add_space(8.);
+        let last = ui.spacing().interact_size.y + 6.;
+        ui.add_space((ui.available_height() - last).max(8.));
         let ok = self.policy().valid();
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let apply = ui
-                .add_enabled_ui(ok, |ui| {
-                    crate::icons::icon_button(
-                        ui,
-                        crate::icons::Icon::Check,
-                        "적용 — 이 그룹의 정렬을 저장해요",
-                    )
-                })
-                .inner
-                .on_disabled_hover_text("기준을 하나 이상 고르세요");
-            if apply.clicked() {
-                done = Some(true);
+            let why = (!ok).then_some("기준을 하나 이상 고르세요");
+            match crate::ui::answers(ui, "적용", "이 그룹의 정렬을 저장해요", why) {
+                (true, _) => done = Some(true),
+                (_, true) => done = Some(false),
+                _ => {}
             }
-            if crate::icons::icon_button(ui, crate::icons::Icon::Close, "취소 — 바꾸지 않고 닫아요")
-                .clicked()
-            {
-                done = Some(false);
-            }
-            if crate::icons::icon_button(
-                ui,
-                crate::icons::Icon::Restore2,
-                "초기화 — 보기 기본값으로 (적용해야 저장)",
-            )
-            .clicked()
-            {
+            let tip = "보기의 정렬을 따르게 해요 · 적용해야 저장돼요";
+            let icon = crate::icons::Icon::Restore2;
+            if crate::icons::text_button(ui, icon, "기본값", tip).clicked() {
                 self.mode = SortPolicy::View;
                 self.below = false;
             }

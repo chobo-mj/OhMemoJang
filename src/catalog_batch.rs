@@ -287,9 +287,9 @@ impl App {
         let mut open = true;
         let mut choice = None;
         let mut cancel = false;
-        // The development project and folder views: the range is a choice,
-        // confirmed and cancelled with icons. All memos keeps its buttons.
-        let icons = cfg!(feature = "catalog-revamp") && self.catalog.tab <= FOLDER_TAB;
+        // The project and folder views: the range is a choice, then applied.
+        // All memos keeps its buttons.
+        let chosen = cfg!(feature = "catalog-revamp") && self.catalog.tab <= FOLDER_TAB;
         let range = egui::Id::new("catalog_batch_completion_range");
         ui::dialog(
             ctx,
@@ -302,7 +302,7 @@ impl App {
                 ui.label(format!(
                     "메모 {count}개 중 기간 일정의 완료 범위를 선택하세요."
                 ));
-                if icons {
+                if chosen {
                     if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
                         cancel = true;
                     }
@@ -312,20 +312,10 @@ impl App {
                     ui.data_mut(|d| d.insert_temp(range, future));
                     let verb = if value { "완료" } else { "미완료" };
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icons::icon_button(
-                            ui,
-                            icons::Icon::Check,
-                            &format!("적용 — 메모 {count}개를 고른 범위로 {verb} 처리해요"),
-                        )
-                        .clicked()
-                        {
-                            choice = Some(future);
-                        }
-                        if icons::icon_button(ui, icons::Icon::Close, "취소 — 바꾸지 않고 닫아요")
-                            .clicked()
-                        {
-                            cancel = true;
-                        }
+                        let tip = format!("메모 {count}개를 고른 범위로 {verb} 처리해요");
+                        let (apply, no) = ui::answers(ui, "적용", &tip, None);
+                        choice = apply.then_some(future);
+                        cancel |= no;
                     });
                     return;
                 }
