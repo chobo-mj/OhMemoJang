@@ -990,6 +990,8 @@ impl App {
             || self.extra.picker.is_some()
             || self.extra.completion_scope.is_some()
             || self.studio.font_dialog.is_some()
+            // Left open beside the program it holds no tab shut.
+            || (self.extra.project_manager && self.studio.edge.reveal.current.is_some())
             || self.desktop.monitor_pick
             || self.desktop.size_probe
             || self.desktop.swatch_probe

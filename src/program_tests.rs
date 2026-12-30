@@ -566,6 +566,43 @@ fn the_tools_of_a_table_come_to_rest() {
     p.assert_rests("another program is used");
 }
 
+/// The projects are managed from the list at the foot of a sticker, also
+/// while the main window is closed.
+#[test]
+fn a_sticker_opens_the_projects_from_its_project_menu() {
+    let mut p = program();
+    p.app.main_open = false;
+    let i = p.app.new_sticker();
+    let memo = studio::viewport(i);
+    p.settle(1.);
+    for from_panel in [false, true] {
+        if from_panel {
+            p.press(memo, "더보기");
+        } else {
+            p.press(memo, "프로젝트 선택");
+        }
+        let menu = |p: &Program| p.windows().into_iter().find(|w| w.1 == "메모 메뉴");
+        let id = menu(&p).expect("the menu").0;
+        if from_panel {
+            p.press(id, "프로젝트");
+        }
+        let (row, first) = (p.find(id, "프로젝트 관리"), p.text(id, "없음"));
+        assert!(row.unwrap().y < first.unwrap().y, "above the projects");
+        p.press(id, "프로젝트 관리");
+        p.settle(1.);
+        assert!(menu(&p).is_none(), "the menu is done with");
+        let (dialog, ..) = p
+            .windows()
+            .into_iter()
+            .find(|w| w.1 == "프로젝트 관리")
+            .unwrap();
+        assert_eq!(p.windows().len(), 2, "the main window stays closed");
+        assert_eq!(p.windows.borrow().keys, Some(dialog), "it has the keyboard");
+        p.app.extra.project_manager = false;
+        p.settle(1.);
+    }
+}
+
 #[test]
 fn dialogs_and_messages_come_to_rest() {
     let mut p = program();

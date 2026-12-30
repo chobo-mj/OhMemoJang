@@ -252,7 +252,6 @@ fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: f32) {
 
 /// A menu command: its icon, then its name. `on` marks a setting that is
 /// switched on (a check is drawn at the right end, and it is told).
-#[cfg_attr(not(feature = "catalog-revamp"), allow(dead_code))]
 pub fn menu_item(ui: &mut Ui, icon: Icon, label: &str, on: Option<bool>) -> Response {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let enabled = ui.is_enabled();

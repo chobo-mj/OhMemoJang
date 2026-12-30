@@ -424,6 +424,7 @@ impl App {
             || d.purge_target.is_some()
             || d.settings_dialog.is_some()
             || self.studio.font_dialog.is_some()
+            || self.extra.project_manager
     }
 
     /// Everything a memo can do. Returns true once the panel should close.
@@ -537,7 +538,8 @@ impl App {
             .and_then(|p| self.data.projects.get(p))
             .map_or("없음".into(), |n| format!("# {n}"));
         if toggle(ui, Section::Project, Icon::Folder, "프로젝트", &name) {
-            self.project_items(ui, i);
+            done |= self.manage_projects_row(ui);
+            self.project_choices(ui, i);
         }
         let same = self.same_project(i);
         if !same.is_empty() {
@@ -765,9 +767,24 @@ impl App {
         self.memo_bars(ui, &linked)
     }
 
-    /// Picks the memo's project, or makes a new one for it. Returns true once
-    /// one is chosen.
+    /// Picks the memo's project, or makes a new one for it, with the way to
+    /// all of them first. Returns true once the list is done with.
     pub(crate) fn project_items(&mut self, ui: &mut egui::Ui, i: usize) -> bool {
+        let manage = self.manage_projects_row(ui);
+        self.project_choices(ui, i) || manage
+    }
+    /// Opens the window of all projects, over the memo it was asked for in.
+    fn manage_projects_row(&mut self, ui: &mut egui::Ui) -> bool {
+        let row = crate::icons::menu_item(ui, Icon::Settings, "프로젝트 관리", None);
+        ui.separator();
+        if row.clicked() {
+            self.extra.project_manager = true;
+            // It may be open already, behind something.
+            crate::ui::raise(ui.ctx(), "project_manager");
+        }
+        row.clicked()
+    }
+    fn project_choices(&mut self, ui: &mut egui::Ui, i: usize) -> bool {
         let mut picked = false;
         let current = self.data.notes[i].project;
         let mut choices = vec![(None, "없음".to_string())];
