@@ -920,7 +920,7 @@ mod imp {
 }
 
 #[cfg(all(test, windows))]
-mod tests {
+pub(crate) mod tests {
     use windows_sys::Win32::{
         Foundation::HWND,
         UI::WindowsAndMessaging::{
@@ -933,7 +933,7 @@ mod tests {
     const FLAGS: u32 = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
     /// The stacking order belongs to the whole desktop: one test at a time.
     static ORDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    fn alone() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn alone() -> std::sync::MutexGuard<'static, ()> {
         ORDER.lock().unwrap_or_else(|e| e.into_inner())
     }
 

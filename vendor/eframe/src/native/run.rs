@@ -71,6 +71,36 @@ const MIN_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
 /// windows' interfaces.
 const HOVER_FRAME: std::time::Duration = std::time::Duration::from_millis(33);
 
+/// OhMemoJang: windows that were asked to paint and have not done so yet.
+///
+/// Windows can lose the request. It is a paint message without anything to
+/// repaint, and the loop of a menu (that of the tray icon) takes such a
+/// message out of the queue without handing it on. egui does not ask twice,
+/// so nothing was drawn any more, and the program neither opened nor quit.
+#[derive(Default)]
+struct Asked(HashMap<WindowId, (Instant, u32)>);
+
+impl Asked {
+    fn note(&mut self, window: WindowId, now: Instant) {
+        let times = self.0.get(&window).map_or(0, |(_, times)| times + 1);
+        self.0.insert(window, (now, times));
+    }
+    fn painted(&mut self, window: WindowId) {
+        self.0.remove(&window);
+    }
+    /// When to ask again: soon, then less and less often.
+    fn again((at, times): &(Instant, u32)) -> Instant {
+        *at + std::time::Duration::from_millis(50 << times.min(&5))
+    }
+    fn next(&self) -> Option<Instant> {
+        self.0.values().map(Self::again).min()
+    }
+    fn overdue(&self, now: Instant) -> Vec<WindowId> {
+        let late = self.0.iter().filter(|(_, asked)| Self::again(asked) <= now);
+        late.map(|(window, _)| *window).collect()
+    }
+}
+
 /// Wraps a [`WinitApp`] to implement [`ApplicationHandler`]. This handles redrawing, exit states, and
 /// some events, but otherwise forwards events to the [`WinitApp`].
 struct WinitAppWrapper<T: WinitApp> {
@@ -78,6 +108,7 @@ struct WinitAppWrapper<T: WinitApp> {
     /// When each window last ran a frame (OhMemoJang: frames are spaced by
     /// at least [`MIN_FRAME`]).
     last_frames: HashMap<WindowId, Instant>,
+    asked: Asked,
     /// Mouse buttons held now.
     buttons_held: u32,
     /// The latest input was the mouse moving with no button held.
@@ -92,6 +123,7 @@ impl<T: WinitApp> WinitAppWrapper<T> {
         Self {
             windows_next_repaint_times: HashMap::default(),
             last_frames: HashMap::default(),
+            asked: Asked::default(),
             buttons_held: 0,
             hover_only: false,
             winit_app,
@@ -243,27 +275,36 @@ impl<T: WinitApp> WinitAppWrapper<T> {
     fn check_redraw_requests(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
 
+        for window_id in self.asked.overdue(now) {
+            log::debug!("{window_id:?} was asked to paint and did not");
+            self.windows_next_repaint_times.insert(window_id, now);
+        }
         self.windows_next_repaint_times
             .retain(|window_id, repaint_time| {
                 if now < *repaint_time {
                     return true; // not yet ready
                 };
 
-                event_loop.set_control_flow(ControlFlow::Poll);
-
                 if let Some(window) = self.winit_app.window(*window_id) {
                     log::trace!("request_redraw for {window_id:?}");
                     window.request_redraw();
+                    // Hidden and minimized windows are never told to paint.
+                    if window.is_visible() != Some(false) && window.is_minimized() != Some(true) {
+                        self.asked.note(*window_id, now);
+                    } else {
+                        self.asked.painted(*window_id);
+                    }
                 } else {
                     log::trace!("No window found for {window_id:?}");
+                    self.asked.painted(*window_id);
                 }
                 false
             });
 
+        // The paint message itself ends the wait.
         let next_repaint_time = self.windows_next_repaint_times.values().min().copied();
-        if let Some(next_repaint_time) = next_repaint_time {
-            event_loop.set_control_flow(ControlFlow::WaitUntil(next_repaint_time));
-        };
+        let next = next_repaint_time.into_iter().chain(self.asked.next()).min();
+        event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
 
@@ -374,6 +415,7 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
         event_loop_context::with_event_loop_context(event_loop, move || {
             let event_result = match event {
                 winit::event::WindowEvent::RedrawRequested => {
+                    self.asked.painted(window_id);
                     self.last_frames.insert(window_id, Instant::now());
                     self.winit_app.run_ui_and_paint(event_loop, window_id)
                 }

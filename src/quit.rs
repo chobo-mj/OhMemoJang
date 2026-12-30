@@ -148,6 +148,23 @@ impl Quit {
         self.terminated.load(Ordering::SeqCst)
     }
 
+    /// Leaves a line in `logs\crash.log`: what was changed last may not have
+    /// been saved. The disk may be what is stuck, so it gets half a second.
+    fn note(&self) {
+        let why = if self.stage.load(Ordering::SeqCst) == REQUESTED {
+            "화면이 응답하지 않아"
+        } else {
+            "저장이 끝나지 않아"
+        };
+        let (tell, told) = std::sync::mpsc::channel();
+        let _ = std::thread::Builder::new().spawn(move || {
+            let version = env!("CARGO_PKG_VERSION");
+            crate::system::log_line("crash.log", &format!("{version} 종료: {why} 강제로 끝냄"));
+            let _ = tell.send(());
+        });
+        let _ = told.recv_timeout(Duration::from_millis(500));
+    }
+
     /// Watches over the quit: ends the process when the frame loop does not
     /// do it in time.
     fn watch(&'static self, poll: Duration) {
@@ -160,6 +177,9 @@ impl Quit {
                     started = Instant::now();
                 }
                 if self.verdict(started.elapsed()) == Verdict::Terminate {
+                    if self.real {
+                        self.note();
+                    }
                     self.terminate();
                     return;
                 }

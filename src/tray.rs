@@ -284,3 +284,172 @@ pub fn single_instance() -> bool {
     #[cfg(not(windows))]
     true
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use eframe::egui;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+    use std::sync::{mpsc, Arc};
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+        EnumThreadWindows, GetClassNameW, IsWindowVisible, PostMessageW, SetWindowLongPtrW,
+        TrackPopupMenu, GWLP_WNDPROC, MF_STRING, WM_APP, WM_CANCELMODE, WS_POPUP,
+    };
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+
+    const OPEN_MENU: u32 = WM_APP + 1;
+
+    /// Shows a menu as the icon's own window does on a right click.
+    unsafe extern "system" fn menu_owner(
+        window: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == OPEN_MENU {
+            let menu = CreatePopupMenu();
+            let text: Vec<u16> = "OhMemoJang\0".encode_utf16().collect();
+            AppendMenuW(menu, MF_STRING, 1, text.as_ptr());
+            TrackPopupMenu(menu, 0, 0, 0, 0, window, std::ptr::null());
+            DestroyMenu(menu);
+            return 0;
+        }
+        DefWindowProcW(window, msg, wparam, lparam)
+    }
+    fn menu_open(thread: u32) -> bool {
+        unsafe extern "system" fn visit(window: HWND, found: LPARAM) -> BOOL {
+            let mut class = [0u16; 16];
+            let n = GetClassNameW(window, class.as_mut_ptr(), 16).max(0) as usize;
+            if String::from_utf16_lossy(&class[..n]) == "#32768" && IsWindowVisible(window) != 0 {
+                *(found as *mut bool) = true;
+            }
+            1
+        }
+        let mut found = false;
+        // SAFETY: `found` lives through the call that writes to it.
+        unsafe { EnumThreadWindows(thread, Some(visit), &mut found as *mut bool as LPARAM) };
+        found
+    }
+    fn within(longest: Duration, mut done: impl FnMut() -> bool) -> bool {
+        let begun = Instant::now();
+        while begun.elapsed() < longest {
+            if done() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        done()
+    }
+
+    struct Program {
+        frames: Arc<AtomicU32>,
+        quit: Arc<AtomicBool>,
+    }
+    impl eframe::App for Program {
+        fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+            self.frames.fetch_add(1, SeqCst);
+            if self.quit.load(SeqCst) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    /// The loop of a menu loses what a window is asked to paint. In 3.1.0
+    /// nothing was drawn any more after the tray's menu had been open: the
+    /// program neither opened nor quit, and kept a processor core busy.
+    #[test]
+    fn frames_go_on_after_a_menu_was_open() {
+        // Its window would come between those of the other tests.
+        let _alone = crate::win_style::tests::alone();
+        let (frames, quit) = (Arc::<AtomicU32>::default(), Arc::<AtomicBool>::default());
+        let program = Program {
+            frames: frames.clone(),
+            quit: quit.clone(),
+        };
+        let (tell, started) = mpsc::channel();
+        let ended = std::thread::spawn(move || {
+            let options = eframe::NativeOptions {
+                // The program's own invisible host window.
+                viewport: egui::ViewportBuilder::default()
+                    .with_inner_size([1., 1.])
+                    .with_position([0., 0.])
+                    .with_decorations(false)
+                    .with_transparent(true)
+                    .with_active(false)
+                    .with_taskbar(false),
+                vsync: false,
+                event_loop_builder: Some(Box::new(|builder| {
+                    // The other tests keep the scale they began with.
+                    builder.with_any_thread(true).with_dpi_aware(false);
+                })),
+                ..Default::default()
+            };
+            eframe::run_native(
+                "OhMemoJang test",
+                options,
+                Box::new(move |cc| {
+                    let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+                    // SAFETY: a window of this thread, which outlives its use.
+                    let (window, thread) = unsafe {
+                        let window = CreateWindowExW(
+                            0,
+                            class.as_ptr(),
+                            std::ptr::null(),
+                            WS_POPUP,
+                            0,
+                            0,
+                            0,
+                            0,
+                            std::ptr::null_mut(),
+                            std::ptr::null_mut(),
+                            std::ptr::null_mut(),
+                            std::ptr::null(),
+                        );
+                        SetWindowLongPtrW(window, GWLP_WNDPROC, menu_owner as *const () as isize);
+                        (window as isize, GetCurrentThreadId())
+                    };
+                    let _ = tell.send((cc.egui_ctx.clone(), window, thread));
+                    Ok(Box::new(program))
+                }),
+            )
+            .is_ok()
+        });
+        let Ok((ctx, window, thread)) = started.recv_timeout(Duration::from_secs(30)) else {
+            println!("no desktop to show a window on");
+            return;
+        };
+        // SAFETY: posting to a window is harmless even when it is gone.
+        let post = |msg| unsafe { PostMessageW(window as HWND, msg, 0, 0) };
+        let seen = || frames.load(SeqCst);
+        assert!(within(Duration::from_secs(20), || seen() > 0));
+        for _ in 0..3 {
+            // At rest first: a frame that comes anyway would hide the loss.
+            let mut before = u32::MAX;
+            assert!(within(Duration::from_secs(20), || {
+                std::thread::sleep(Duration::from_millis(200));
+                std::mem::replace(&mut before, seen()) == before
+            }));
+            post(OPEN_MENU);
+            if !within(Duration::from_secs(10), || menu_open(thread)) {
+                println!("no menu can be shown here");
+                break;
+            }
+            // As a shortcut, an alarm or the watch at the screen edge does.
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+            std::thread::sleep(Duration::from_millis(150));
+            post(WM_CANCELMODE);
+            assert!(within(Duration::from_secs(10), || !menu_open(thread)));
+            assert!(
+                within(Duration::from_secs(10), || seen() > before),
+                "the frame asked for while the menu was open never came"
+            );
+        }
+        quit.store(true, SeqCst);
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+        assert!(within(Duration::from_secs(20), || ended.is_finished()));
+        assert!(ended.join().unwrap());
+    }
+}

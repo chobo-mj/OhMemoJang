@@ -2856,7 +2856,7 @@ dependencies = [
 
 [[package]]
 name = "ohmemojang"
-version = "3.1.0"
+version = "3.1.1"
 dependencies = [
  "arboard",
  "chrono",
@@ -2877,6 +2877,7 @@ dependencies = [
  "tray-icon",
  "windows",
  "windows-sys 0.59.0",
+ "winit",
  "winresource",
 ]
 
