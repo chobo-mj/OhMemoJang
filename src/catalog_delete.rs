@@ -56,7 +56,7 @@ pub(super) struct Deletion {
     /// None: all of the project.
     folder: Option<usize>,
     with_notes: bool,
-    /// Memos and where they were.
+    /// Memos and where they were, also in a folder deleted before.
     memos: Vec<(usize, ProjectLocation)>,
     trashed: Vec<usize>,
     /// Folders that go with it, and those that only move up.
@@ -352,7 +352,8 @@ impl App {
                     self.delete_wiki_folder_with_notes(f);
                     let memos = held.memos;
                     if memos > 0 {
-                        format!("‘{name}’ 폴더와 메모 {memos}개를 휴지통으로 옮겼어요")
+                        // The trash has no wiki folders: only the memos.
+                        format!("‘{name}’ 폴더를 삭제했어요 · 메모 {memos}개는 휴지통에 있어요")
                     } else {
                         format!("‘{name}’ 폴더를 삭제했어요")
                     }
@@ -436,9 +437,17 @@ impl App {
         let notes = self.data.notes.iter().enumerate();
         notes
             .filter(|(_, n)| n.project == Some(project) && !n.purged)
-            .map(|(i, _)| (i, self.project_note_location(i)))
+            .map(|(i, _)| (i, self.filed_in_project(i)))
             .filter(|(_, at)| folder.is_none() || at.folder.is_some_and(|f| branch.contains(&f)))
             .collect()
+    }
+
+    /// Where a memo is filed, whether or not that is still there.
+    fn filed_in_project(&self, i: usize) -> ProjectLocation {
+        ProjectLocation {
+            project: self.data.notes[i].project,
+            folder: self.catalog.project_assignments.get(&i).copied(),
+        }
     }
 
     /// Deletes a project or a folder of it (`forward`), or brings it back.
@@ -479,8 +488,9 @@ impl App {
         if d.folder.is_none() {
             self.show_project(d, forward);
         }
-        // A memo in the trash keeps its folder, which comes back with it.
-        let keeps = d.folder.is_some() && d.with_notes;
+        // A memo in the trash keeps its project and folder, which come back
+        // with it.
+        let keeps = d.with_notes;
         for &(i, was) in d.memos.iter().filter(|_| !keeps) {
             let note = &self.data.notes[i];
             let now = ProjectLocation {
@@ -489,7 +499,7 @@ impl App {
             };
             if forward {
                 self.place_project_note(i, now);
-            } else if !note.purged && self.project_note_location(i) == now {
+            } else if !note.purged && self.filed_in_project(i) == now {
                 self.place_project_note(i, was);
             }
         }
@@ -787,6 +797,91 @@ mod tests {
         assert_eq!(&serde_json::from_str::<Inner>(&saved).unwrap(), folder);
     }
 
+    /// In the trash a project is a folder of its own; it comes back with it,
+    /// or with any of its memos, and each memo is where it was.
+    #[test]
+    fn a_project_comes_back_from_the_trash_with_its_memos() {
+        use crate::trash_groups::Group;
+        let group = Group::Project(0);
+        let mut a = app();
+        // Thrown away before: one of the project like the others.
+        a.trash_note(2);
+        let before = places(&app());
+        a.delete_holder(Project(0), true);
+        assert!(a.toast.contains("메모 2개를 휴지통으로"), "{}", a.toast);
+        let (groups, members) = a.trash_grouped_members();
+        assert_eq!(groups, [group]);
+        assert_eq!(members[&group], [2, 3, 4]);
+        assert_eq!(a.group_name(group), "가");
+        assert_eq!(a.group_member_title(group, 4), "안/더 안/메모 4");
+        a.catalog.undo.clear();
+        a.restore_note(4);
+        assert!(a.extra.deleted_projects.is_empty());
+        assert_eq!(places(&a)[4], before[4]);
+        assert!(a.data.notes[3].deleted, "one of them only");
+        assert!(a.trash_grouped_members().0.is_empty());
+
+        a.delete_holder(Project(0), true);
+        a.restore_group(group);
+        assert!(a.extra.deleted_projects.is_empty());
+        assert_eq!(places(&a), before);
+
+        // Without its memos those in the trash are nobody's, like the others.
+        a.trash_note(2);
+        a.delete_holder(Project(0), false);
+        assert!(a.trash_grouped_members().0.is_empty());
+        a.restore_note(2);
+        assert!(a.extra.deleted_projects.contains(&0));
+    }
+
+    /// A folder of a project and then the project, taken back one after the
+    /// other.
+    #[cfg(feature = "catalog-revamp")]
+    #[test]
+    fn a_folder_deleted_before_its_project_gets_its_memos_back() {
+        for with_notes in [false, true] {
+            let mut a = app();
+            let (memos, shelf) = (places(&a), shelves(&a));
+            a.delete_holder(ProjectFolder(0), true);
+            a.delete_holder(Project(0), with_notes);
+            a.catalog_history(false);
+            a.catalog_history(false);
+            assert_eq!(places(&a), memos, "{with_notes}");
+            assert_eq!(shelves(&a), shelf, "{with_notes}");
+        }
+    }
+
+    /// Ctrl+Z takes back what the message offers; pressed once more it does
+    /// not delete it again.
+    #[test]
+    fn a_second_undo_does_not_delete_again() {
+        for page in 0..4 {
+            let mut a = app();
+            a.page = page;
+            a.delete_holder(Project(0), true);
+            let ctx = egui::Context::default();
+            for _ in 0..3 {
+                undo_pressed(&mut a, &ctx);
+                assert_eq!(shelves(&a), shelves(&app()), "page {page}");
+                assert_eq!(places(&a), places(&app()), "page {page}");
+            }
+        }
+    }
+
+    fn undo_pressed(a: &mut App, ctx: &egui::Context) {
+        let input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| a.undo_key(ctx));
+    }
+
     /// Everything of the question is in its window, also with a long name
     /// and with the largest letters.
     #[test]
@@ -851,19 +946,20 @@ mod tests {
             if moved {
                 a.create_wiki_folder(None);
             }
-            let ctx = egui::Context::default();
-            let input = egui::RawInput {
-                events: vec![egui::Event::Key {
-                    key: egui::Key::Z,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::CTRL,
-                }],
-                ..Default::default()
-            };
-            let _ = ctx.run(input, |ctx| a.undo_key(ctx));
+            undo_pressed(&mut a, &egui::Context::default());
             assert_eq!(shelves(&a) == shelves(&app()), !moved);
         }
+        // Nor while the message is still there: a folder made since stays,
+        // with what was put in it.
+        let mut a = app();
+        a.page = 1;
+        a.delete_holder(WikiFolder(2), false);
+        a.create_wiki_folder(None);
+        let new = a.extra.folders.len() - 1;
+        a.data.notes[5].folder = Some(new);
+        undo_pressed(&mut a, &egui::Context::default());
+        assert_eq!(a.data.notes[5].folder, Some(new));
+        assert_eq!(a.extra.folders.len(), new + 1);
+        assert!(a.toast.contains("되돌릴 수 없어요"), "{}", a.toast);
     }
 }

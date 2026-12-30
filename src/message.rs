@@ -53,6 +53,9 @@ impl Schedule {
     }
 }
 
+/// The name of the button.
+pub(crate) const TAKE_BACK: &str = "되돌리기";
+
 /// What "되돌리기" takes back.
 pub enum Undo {
     Schedule(usize, Box<Schedule>),
@@ -135,16 +138,20 @@ impl App {
         self.message_pressed();
         true
     }
-    /// Ctrl+Z that nothing else wanted: what the message offers. On the
-    /// wiki page also later, as long as nothing was moved there since.
+    /// Ctrl+Z that nothing else wanted: what the message offers to take
+    /// back. On the wiki page also later, as long as nothing was moved there
+    /// since.
     pub(crate) fn undo_key(&mut self, ctx: &egui::Context) {
         let ctrl = egui::Modifiers::CTRL;
-        if ctx.memory(|m| m.focused().is_some() || m.any_popup_open())
-            || !ctx.input_mut(|i| i.consume_key(ctrl, egui::Key::Z))
-        {
+        // A folder of the wiki that was clicked has the keyboard for Delete.
+        let row = ctx.data(|d| d.get_temp::<egui::Id>(refinements::wiki_row_id()));
+        let busy =
+            |m: &egui::Memory| m.focused().is_some_and(|id| Some(id) != row) || m.any_popup_open();
+        if ctx.memory(busy) || !ctx.input_mut(|i| i.consume_key(ctrl, egui::Key::Z)) {
             return;
         }
-        if !self.toast.is_empty() && self.message_button().is_some() {
+        // "다시 실행" is not for Ctrl+Z: twice is not to and fro.
+        if !self.toast.is_empty() && self.message_button() == Some(TAKE_BACK) {
             self.message_pressed();
             return;
         }
@@ -174,6 +181,10 @@ impl App {
             Undo::ProjectColor => self.take_back_project_color(),
             #[cfg(not(feature = "catalog-revamp"))]
             Undo::Catalog => self.catalog_history(false),
+            Undo::Folders(was) if was.after != self.wiki_print() => {
+                self.toast = "그 뒤에 위키가 바뀌어 되돌릴 수 없어요".into();
+                return;
+            }
             Undo::Folders(was) => {
                 self.extra.folders = was.folders;
                 self.extra.folder_open = was.open;
@@ -234,7 +245,7 @@ impl App {
             return Some(name);
         }
         let mine = self.undo.as_ref().is_some_and(|(t, _)| *t == self.toast);
-        mine.then_some("되돌리기")
+        mine.then_some(TAKE_BACK)
     }
     fn message_pressed(&mut self) {
         #[cfg(feature = "catalog-revamp")]
@@ -243,8 +254,8 @@ impl App {
             return;
         }
         if let Some((_, undo)) = self.undo.take() {
-            self.take_back(undo);
             self.toast.clear();
+            self.take_back(undo);
         }
     }
 

@@ -1,11 +1,13 @@
-//! Recycle-bin groups. Deleting a wiki tab or a catalog folder together with
-//! its memos sends them to the bin as one "이름/" row that opens like a folder.
+//! Recycle-bin groups. Deleting a wiki tab, a catalog folder or a project
+//! together with its memos sends them to the bin as one "이름/" row that opens
+//! like a folder.
 //!
 //! Nothing extra is stored: a group is derived from what is already saved —
-//! a deleted wiki tab (`deleted_wiki_tabs`) or a deleted catalog folder, plus
-//! the deleted memos that belong to it. So memos deleted one by one before the
-//! tab was deleted join the same group, and restoring a single memo simply
-//! brings its tab or folder back.
+//! a deleted wiki tab (`deleted_wiki_tabs`), a deleted catalog folder or a
+//! deleted project (`deleted_projects`), plus the deleted memos that belong to
+//! it. So memos deleted one by one before the tab was deleted join the same
+//! group, and restoring a single memo simply brings its tab, folder or project
+//! back.
 use crate::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -15,6 +17,8 @@ pub enum Group {
     Wiki(usize),
     /// A deleted catalog folder (the top one of a deleted branch).
     Folder(usize),
+    /// A deleted project.
+    Project(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -350,11 +354,14 @@ impl App {
                     })
                     .collect()
             }
+            Group::Project(p) => (0..self.data.notes.len())
+                .filter(|&i| self.in_bin(i) && self.data.notes[i].project == Some(p))
+                .collect(),
         }
     }
 
-    /// Groups to show in the bin: deleted tabs and folders that still have
-    /// memos in the bin.
+    /// Groups to show in the bin: deleted tabs, folders and projects that
+    /// still have memos in the bin.
     #[cfg(test)]
     fn trash_groups(&self) -> Vec<Group> {
         let (groups, _) = self.trash_grouped_members();
@@ -381,13 +388,19 @@ impl App {
             }
         }
         let mut members = HashMap::<Group, Vec<_>>::new();
-        for (i, _) in self
+        for (i, n) in self
             .data
             .notes
             .iter()
             .enumerate()
             .filter(|(i, _)| self.in_bin(*i))
         {
+            if let Some(p) = n
+                .project
+                .filter(|p| self.extra.deleted_projects.contains(p))
+            {
+                members.entry(Group::Project(p)).or_default().push(i);
+            }
             if let Some(t) = self
                 .wiki_tab_of(i)
                 .filter(|t| self.extra.deleted_wiki_tabs.contains(t))
@@ -408,6 +421,7 @@ impl App {
         let groups = (0..self.extra.wiki_tabs.len())
             .map(Group::Wiki)
             .chain((0..folders.len()).map(Group::Folder))
+            .chain((0..self.data.projects.len()).map(Group::Project))
             .filter(|g| members.contains_key(g))
             .collect();
         (groups, members)
@@ -422,24 +436,39 @@ impl App {
                 .get(f)
                 .map(|f| f.title.clone())
                 .unwrap_or_default(),
+            Group::Project(p) => self.data.projects.get(p).cloned().unwrap_or_default(),
         }
     }
 
-    /// How a memo is named inside its group: below a folder's own level the
-    /// path of subfolders comes first ("하위/메모").
+    /// How a memo is named inside its group: below a folder's own level, and
+    /// in the folders of a project, their path comes first ("하위/메모").
     pub fn group_member_title(&self, g: Group, i: usize) -> String {
         let title = self.data.notes[i].title.clone();
-        let Group::Folder(top) = g else {
-            return title;
-        };
         let mut path = vec![];
-        let mut at = self.catalog.assignments.get(&i).copied();
-        while let Some(f) = at.filter(|&f| f != top) {
-            let Some(folder) = self.catalog.folders.get(f) else {
-                break;
-            };
-            path.push(folder.title.clone());
-            at = folder.parent;
+        match g {
+            Group::Wiki(_) => return title,
+            Group::Folder(top) => {
+                let mut at = self.catalog.assignments.get(&i).copied();
+                while let Some(f) = at.filter(|&f| f != top) {
+                    let Some(folder) = self.catalog.folders.get(f) else {
+                        break;
+                    };
+                    path.push(folder.title.clone());
+                    at = folder.parent;
+                }
+            }
+            Group::Project(p) => {
+                let mut at = self.catalog.project_assignments.get(&i).copied();
+                while let Some(f) = at {
+                    let folder = self.catalog.project_folders.get(f);
+                    let Some(folder) = folder.filter(|x| x.project == p) else {
+                        break;
+                    };
+                    path.push(folder.title.clone());
+                    // A parent is older than what is in it.
+                    at = folder.parent.filter(|&up| up < f);
+                }
+            }
         }
         path.reverse();
         path.push(title);
@@ -467,7 +496,8 @@ impl App {
         let members: Vec<usize> = (0..self.data.notes.len())
             .filter(|&i| self.wiki_tab_of(i) == Some(t))
             .collect();
-        let count = members.len();
+        let live = |i: &&usize| !self.data.notes[**i].deleted && !self.data.notes[**i].purged;
+        let count = members.iter().filter(live).count();
         for i in members {
             self.send_to_bin(i);
         }
@@ -475,7 +505,11 @@ impl App {
         // Had back from the bin, it is looked for in the bar.
         self.extra.hidden_wiki_tabs.remove(&t);
         let name = self.group_name(Group::Wiki(t));
-        self.toast = format!("‘{name}’ 탭과 메모 {count}개를 휴지통으로 옮겼어요");
+        self.toast = if count > 0 {
+            format!("‘{name}’ 탭과 메모 {count}개를 휴지통으로 옮겼어요")
+        } else {
+            format!("‘{name}’ 탭을 삭제했어요")
+        };
     }
 
     /// Delete a catalog folder, its subfolders and all their memos.
@@ -520,11 +554,14 @@ impl App {
         self.toast = format!("‘{name}’ 폴더와 메모 {count}개를 휴지통으로 옮겼어요");
     }
 
-    /// Bring back the tab or folders a memo lives in, so a restored memo is
-    /// never left in something that is gone.
+    /// Bring back the tab, the folders and the project a memo lives in, so a
+    /// restored memo is never left in something that is gone.
     pub fn revive_containers(&mut self, i: usize) {
         if let Some(t) = self.wiki_tab_of(i) {
             self.extra.deleted_wiki_tabs.remove(&t);
+        }
+        if let Some(p) = self.data.notes[i].project {
+            self.extra.deleted_projects.remove(&p);
         }
         let mut at = self.catalog.assignments.get(&i).copied();
         let mut seen = HashSet::new();
@@ -551,7 +588,7 @@ impl App {
         }
     }
 
-    /// Restore a whole group: the tab or folder and every memo in it.
+    /// Restore a whole group: the tab, folder or project and every memo in it.
     pub fn restore_group(&mut self, g: Group) {
         let members = self.group_members(g);
         let count = members.len();
@@ -560,7 +597,7 @@ impl App {
             self.restore_note(i);
         }
         let name = self.group_name(g);
-        self.toast = format!("‘{name}/’ 와 메모 {count}개를 복구했어요");
+        self.toast = format!("‘{name}’ · 메모 {count}개를 복구했어요");
     }
 
     fn revive_group_containers(&mut self, g: Group) {
@@ -572,6 +609,9 @@ impl App {
                 for b in self.deleted_branch(f) {
                     self.catalog.folders[b].deleted = false;
                 }
+            }
+            Group::Project(p) => {
+                self.extra.deleted_projects.remove(&p);
             }
         }
     }

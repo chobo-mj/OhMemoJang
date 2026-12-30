@@ -34,18 +34,25 @@ fn wiki_left_col_width(requested: f32, inner_width: f32) -> f32 {
 /// the height of the heading of either.
 const WIKI_BORDER: f32 = 8.;
 const WIKI_HEADING: f32 = 44.;
-/// The height of the wiki's folder tree of `height`. A side without anything
-/// in it is no more than its heading.
+/// The height of the wiki's folder tree of `height`. Without a `share` chosen
+/// a side that has nothing in it is no more than its heading.
 fn wiki_tree_height(share: f32, height: f32, filed: bool, unfiled: bool) -> f32 {
     let room = (height - WIKI_BORDER).max(0.);
-    let least = 72_f32.min(room / 2.);
-    let heading = WIKI_HEADING.min(room / 2.);
-    let tree = match (filed, unfiled) {
-        (true, false) => room - heading,
-        (false, true) => heading,
-        _ => (room * if share > 0. { share } else { 0.58 }).clamp(least, room - least),
+    // The heading, and a row of what there is.
+    let least = |any: bool| (if any { 72. } else { WIKI_HEADING }).min(room / 2.);
+    let share = match (filed, unfiled) {
+        _ if share > 0. => share,
+        (true, false) => 1.,
+        (false, true) => 0.,
+        _ => 0.58,
     };
-    tree.round()
+    (room * share)
+        .clamp(least(filed), room - least(unfiled))
+        .round()
+}
+/// Where the id of the folder's row that has the keyboard is kept.
+pub(crate) fn wiki_row_id() -> egui::Id {
+    egui::Id::new("wiki_row")
 }
 /// Valid width range for the wiki's left column, leaving at least 260px
 /// for the two content panes to its right.
@@ -561,15 +568,8 @@ impl App {
         self.in_rect(ui, unfiled_rect, "wiki_unfiled_area", |a, ui| {
             a.wiki_unfiled(ui)
         });
-        if any_filed == any_unfiled {
-            let share = &mut self.prefs.main_widths.wiki_shelf;
-            crate::ui::shelf_border(ui, left, border, share);
-        } else {
-            // One side is empty and only its heading is left to show.
-            let line = egui::Stroke::new(1.0_f32, tone.line);
-            ui.painter()
-                .hline(border.x_range(), border.center().y, line);
-        }
+        let share = &mut self.prefs.main_widths.wiki_shelf;
+        crate::ui::shelf_border(ui, left, border, share);
         let right =
             egui::Rect::from_min_max(egui::pos2(left.right() + 12., inner.top()), inner.max);
         let gap = 10.;
@@ -1080,6 +1080,7 @@ impl App {
             };
             if r.clicked() {
                 r.request_focus();
+                ui.data_mut(|d| d.insert_temp(wiki_row_id(), r.id));
             }
             let mut delete = false;
             r.context_menu(|ui| {
@@ -1106,9 +1107,12 @@ impl App {
                 }
             });
             // Delete is about the folder that was clicked last.
-            let key = ui.memory(|m| m.has_focus(r.id))
+            let key = self.extra.folder_selected == Some(f)
+                && ui.memory(|m| m.has_focus(r.id))
                 && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete));
             if delete || key {
+                // The next folder takes over the number, and with it the id.
+                r.surrender_focus();
                 self.extra.wiki_folder_delete = Some(f);
             }
             self.folder_source(ui, &r, f);
@@ -1529,8 +1533,12 @@ mod tests {
     #[test]
     fn a_side_of_the_wiki_without_anything_is_its_heading() {
         assert_eq!(wiki_tree_height(0., 608., true, true), 348.);
-        assert_eq!(wiki_tree_height(0.9, 608., true, false), 556.);
-        assert_eq!(wiki_tree_height(0.9, 608., false, true), WIKI_HEADING);
+        assert_eq!(wiki_tree_height(0., 608., true, false), 556.);
+        assert_eq!(wiki_tree_height(0., 608., false, true), WIKI_HEADING);
+        // Unless another height was chosen.
+        assert_eq!(wiki_tree_height(0.5, 608., true, false), 300.);
+        assert_eq!(wiki_tree_height(0.5, 608., false, true), 300.);
+        assert_eq!(wiki_tree_height(0.99, 608., true, false), 556.);
         // Neither side goes away, in a low window too.
         for height in [0., 5., 60., 150., 600.] {
             for share in [0., 0.01, 0.5, 0.99] {
@@ -1617,11 +1625,24 @@ mod tests {
             a.extra.wiki_left_width = 300.;
         }
         assert_eq!(usual, [(0., 200.), (300., 0.)]);
-        // Nothing unfiled: nothing to share the height with.
+        // Nothing unfiled: the line is lower, and can be taken there too.
         a.data.notes[1].wiki = false;
         crate::lists::CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         frame(&mut a, vec![]);
-        assert_eq!(frame(&mut a, vec![]), None);
+        let low = frame(&mut a, vec![]).unwrap();
+        assert!(low.y > line.y + 50., "{line:?} {low:?}");
+        let [press, mut release] = Camera::click(low);
+        frame(&mut a, press);
+        let up = low - Vec2::new(0., 120.);
+        for dy in [40., 120.] {
+            frame(&mut a, vec![to(low - Vec2::new(0., dy))]);
+        }
+        if let egui::Event::PointerButton { pos, .. } = &mut release[0] {
+            *pos = up;
+        }
+        frame(&mut a, release);
+        let now = frame(&mut a, vec![]).unwrap();
+        assert!((now.y - up.y).abs() < 1.5, "{up:?} {now:?}");
     }
     #[test]
     fn three_day_scope_does_not_complete_without_choice() {

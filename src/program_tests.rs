@@ -1349,4 +1349,33 @@ fn a_folder_of_the_wiki_is_deleted_and_taken_back_by_keys() {
         p.click(main, row);
         p.settle(0.5);
     }
+
+    // The keys are for the folder that was clicked, not for the one that has
+    // its place and number when it is gone.
+    let folder = |title: &str| extras::Folder {
+        title: title.into(),
+        description: String::new(),
+        parent: None,
+        tab: 0,
+    };
+    p.app.data.notes[0].folder = None;
+    p.app.extra.folders = ["첫 폴더", "둘째 폴더", "셋째 폴더"].map(folder).into();
+    p.app.extra.folder_selected = None;
+    lists::CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    p.settle(0.5);
+    let row = p.text(main, "첫 폴더").expect("its row");
+    p.click(main, row);
+    p.settle(0.5);
+    let left = |p: &Program| p.app.extra.folders.len();
+    for (pressed, modifiers, count) in [
+        (egui::Key::Delete, none, 2),
+        (egui::Key::Delete, none, 2),
+        (egui::Key::Z, egui::Modifiers::CTRL, 3),
+        (egui::Key::Z, egui::Modifiers::CTRL, 3),
+    ] {
+        p.send(main, key(pressed, modifiers));
+        p.settle(0.5);
+        assert_eq!(left(&p), count, "{pressed:?}: {}", p.app.toast);
+    }
+    assert_eq!(p.app.extra.folders[0].title, "첫 폴더");
 }
