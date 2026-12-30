@@ -841,17 +841,17 @@ impl<'a> Builder<'a> {
     }
 
     fn smart_lists(&self) -> Vec<Vec<usize>> {
-        let recent = self.app.catalog.m5.recent.sanitized();
-        // The summary's scopes are gathered only while one is selected.
-        let unlisted: u32 = Smart::ALL
-            .iter()
-            .filter(|s| !s.listed())
-            .map(|s| 1 << s.code())
+        let mut recent = self.app.catalog.m5.recent.sanitized();
+        // Those not listed (the summary's scopes, hidden ones) are gathered
+        // only while selected.
+        let mut keep = self.app.catalog.m5.smart_shown();
+        if let Scope::Smart(s) = self.local.scope {
+            keep |= s.bit();
+        }
+        let kept = Smart::RECENT.iter().enumerate();
+        recent.shown = kept
+            .map(|(k, s)| u8::from(keep & s.bit() != 0) << k)
             .sum();
-        let keep = match self.local.scope {
-            Scope::Smart(s) if !s.listed() => !0,
-            _ => !unlisted,
-        };
         let mut lists = vec![Vec::new(); Smart::ALL.len()];
         for (&node, members) in &self.index.groups {
             if !self.of_axis(node) || self.is_hidden(node) {
@@ -945,14 +945,16 @@ impl<'a> Builder<'a> {
             }
         }
         // The selected smart group shows (open) even where the smart
-        // section does not show it: a summary scope (M5-7), or the section
-        // off or folded.
+        // section does not show it: a summary scope (M5-7), a hidden one, or
+        // the section off or folded.
+        let shown = self.app.catalog.m5.smart_shown();
+        let listed = |kind: Smart| kind.listed() && shown & kind.bit() != 0;
         let selected = match self.local.scope {
             Scope::Smart(kind) => Some(kind),
             _ => None,
         };
         if let Some(kind) = selected {
-            if !(kind.listed() && self.nav.smart && !self.nav.fold_smart) {
+            if !(listed(kind) && self.nav.smart && !self.nav.fold_smart) {
                 let ids = smart[kind as usize].clone();
                 self.p.rows.push(Row::Smart(kind, ids.len()));
                 if !self.local.three {
@@ -964,13 +966,13 @@ impl<'a> Builder<'a> {
             let kinds = Smart::ALL
                 .iter()
                 .zip(smart)
-                .filter(|(kind, ids)| kind.listed() && !ids.is_empty())
+                .filter(|(kind, ids)| listed(**kind) && !ids.is_empty())
                 .count();
             self.p.rows.push(Row::Section(Section::Smart, kinds));
             if !self.nav.fold_smart {
                 for (k, kind) in Smart::ALL.into_iter().enumerate() {
                     let ids = &smart[k];
-                    if !kind.listed() || (ids.is_empty() && selected != Some(kind)) {
+                    if !listed(kind) || (ids.is_empty() && selected != Some(kind)) {
                         continue;
                     }
                     self.p.rows.push(Row::Smart(kind, ids.len()));

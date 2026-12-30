@@ -5,6 +5,7 @@
 //! later version added are kept; a section of a later schema is kept
 //! untouched and M5 changes are refused meanwhile (`read_only`). IDs only
 //! grow and are never reused. Nothing here changes memos or their places.
+use super::nav::Smart;
 use super::query::{Condition, QueryDef};
 use super::rules::{RuleDef, RULE_LIMIT};
 use super::sort::{SortPolicy, SortScope, MANUAL_LIMIT, MANUAL_TOTAL};
@@ -101,6 +102,9 @@ struct Rec {
     /// Which 최근 작업 groups show, and their periods (M5-4).
     #[serde(skip_serializing_if = "Option::is_none")]
     recent: Option<super::activity::Recent>,
+    /// The smart groups listed (bits by `Smart::code`), once chosen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    smart_groups: Option<u32>,
     /// How project cards look (M5-5).
     #[serde(skip_serializing_if = "Option::is_none")]
     cards: Option<super::cards::CardSettings>,
@@ -140,6 +144,8 @@ pub(crate) struct M5Store {
     pub(super) settled_rules: u64,
     /// The 최근 작업 groups' settings (M5-4).
     pub(super) recent: super::activity::Recent,
+    /// The smart groups listed, once chosen (see `smart_shown`).
+    smart_groups: Option<u32>,
     /// The project cards' settings (M5-5).
     pub(super) cards: super::cards::CardSettings,
     /// The work summary line is shown (M5-7).
@@ -208,6 +214,7 @@ impl M5Store {
         store.settled = settled.map(|(id, f, p)| (id, [f, p])).collect();
         store.settled_rules = rec.settled_rules;
         store.recent = rec.recent.unwrap_or_default();
+        store.smart_groups = rec.smart_groups;
         store.cards = rec.cards.unwrap_or_default().sanitized();
         store.summary = rec.summary;
         store.other = rec.other;
@@ -273,6 +280,7 @@ impl M5Store {
                 self.settled_rules
             },
             recent: (self.recent != Default::default()).then_some(self.recent),
+            smart_groups: self.smart_groups,
             cards: (self.cards != Default::default()).then_some(self.cards),
             summary: self.summary,
             other: self.other.clone(),
@@ -296,6 +304,7 @@ impl M5Store {
             && self.next_rule <= 1
             && self.settled.is_empty()
             && self.recent == super::activity::Recent::default()
+            && self.smart_groups.is_none()
             && self.cards == super::cards::CardSettings::default()
             && !self.summary
             && self.other.is_empty()
@@ -483,6 +492,35 @@ impl M5Store {
         }
         change(&mut self.recent);
         self.recent = self.recent.sanitized();
+        self.bump();
+        true
+    }
+
+    /// The smart groups listed, as bits by `Smart::code`. Until chosen a few;
+    /// whoever chose among 최근 작업 before there was this list keeps those.
+    pub(super) fn smart_shown(&self) -> u32 {
+        self.smart_groups.unwrap_or_else(|| {
+            let first = Smart::bits(&Smart::FIRST);
+            if self.recent.shown == super::activity::Recent::default().shown {
+                return first;
+            }
+            let chosen = Smart::RECENT.into_iter().enumerate();
+            let chosen = chosen.filter(|&(k, _)| self.recent.shows(k));
+            first & !Smart::bits(&Smart::RECENT) | chosen.map(|(_, s)| s.bit()).sum::<u32>()
+        })
+    }
+
+    /// List these smart groups. An older version finds the 최근 작업 ones
+    /// where it looks for them.
+    pub(super) fn show_smart(&mut self, groups: u32) -> bool {
+        if self.read_only() {
+            return false;
+        }
+        self.smart_groups = Some(groups);
+        let recent = Smart::RECENT.iter().enumerate();
+        self.recent.shown = recent
+            .map(|(k, s)| u8::from(groups & s.bit() != 0) << k)
+            .sum();
         self.bump();
         true
     }

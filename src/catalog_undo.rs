@@ -5,7 +5,7 @@
 //! shows. Completing memos (the toolbar, a memo's check) becomes undoable.
 
 use super::batch::Edit;
-use super::nav::{NavPrefs, ProjectStatus};
+use super::nav::{NavPrefs, ProjectStatus, Smart};
 use super::projects::ProjectBranch;
 use super::revamp::Options;
 use super::*;
@@ -51,6 +51,11 @@ pub(super) enum ViewUndo {
     Status {
         project: usize,
         status: ProjectStatus,
+    },
+    /// The smart groups listed, and the one open in each view.
+    Smart {
+        groups: u32,
+        open: [Option<Smart>; 2],
     },
 }
 
@@ -187,6 +192,14 @@ impl App {
                     self.catalog.nav.views[tab] = *nav;
                     self.catalog.nav.revision = self.catalog.nav.revision.wrapping_add(1);
                     self.catalog.set_view_style(tab, *style);
+                }
+            }
+            ViewUndo::Smart { groups, open } => {
+                if self.catalog.m5.show_smart(groups) {
+                    for (now, was) in self.catalog.revamp.smart.iter_mut().zip(open) {
+                        *now = now.or(was);
+                    }
+                    self.saving.request();
                 }
             }
             ViewUndo::Status { project, status } => {

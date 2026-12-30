@@ -1272,8 +1272,10 @@ impl App {
             Section::Mine => nav.fold_mine,
         };
         let look = self.catalog.revamp.look.clone();
-        // The smart sections end in a ＋ that makes a smart folder (M5-1).
+        // The smart sections end in a ＋ that makes a smart folder (M5-1),
+        // the program's own also in a gear that says which are listed.
         let plus = matches!(section, Section::Smart | Section::Mine);
+        let gear = section == Section::Smart;
         let (r, _) = self.revamp_group_row_reserving(
             ui,
             ui.id().with(("section", section)),
@@ -1283,8 +1285,24 @@ impl App {
             section.title(),
             (look.view.counts && count > 0 && section != Section::Mine).then(|| count.to_string()),
             &look.group,
-            if plus { 26. } else { 0. },
+            match (gear, plus) {
+                (true, _) => 48.,
+                (_, true) => 26.,
+                _ => 0.,
+            },
         );
+        let mut listed = None;
+        if gear {
+            let at = Rect::from_center_size(
+                pos2(r.rect.right() - 35., r.rect.center().y),
+                Vec2::splat(22.),
+            );
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at));
+            let shown = self.catalog.m5.smart_shown();
+            icons::small_menu(&mut child, Icon::Settings, "표시할 항목 고르기", |ui| {
+                listed = Self::revamp_smart_list(ui, shown);
+            });
+        }
         let mut hide_smart = false;
         let mut new_mine = false;
         if plus {
@@ -1327,11 +1345,64 @@ impl App {
             };
             *fold = !*fold;
         }
+        if let Some(kind) = listed {
+            self.revamp_list_smart(kind);
+        }
         if hide_smart {
             self.revamp_nav_mut().smart = false;
         }
         if new_mine {
             self.revamp_new_mine();
+        }
+    }
+
+    /// Every smart group with a box to list it or not; the one pressed. The
+    /// list stays open for the next.
+    fn revamp_smart_list(ui: &mut egui::Ui, shown: u32) -> Option<Smart> {
+        let mut pressed = None;
+        ui.set_max_width(200.);
+        ui.spacing_mut().item_spacing.y = 1.;
+        let all = Smart::ALL.into_iter().filter(|s| s.listed());
+        for kind in all {
+            if Some(kind) == Smart::RECENT.first().copied() {
+                ui.separator();
+            }
+            if icons::check_item(ui, kind.icon(), kind.title(), shown & kind.bit() != 0)
+                .on_hover_text(kind.rule())
+                .clicked()
+            {
+                pressed = Some(kind);
+            }
+        }
+        pressed
+    }
+
+    /// List a smart group, or no longer. The one that is open closes with
+    /// it: its group before shows again.
+    pub(super) fn revamp_list_smart(&mut self, kind: Smart) -> bool {
+        let shown = self.catalog.m5.smart_shown() ^ kind.bit();
+        if !self.catalog.m5.show_smart(shown) {
+            self.toast = "저장된 보기 설정을 이 버전이 읽을 수 없어 바꿀 수 없어요".into();
+            return false;
+        }
+        if shown & kind.bit() == 0 {
+            for open in &mut self.catalog.revamp.smart {
+                *open = open.filter(|&s| s != kind);
+            }
+        }
+        self.saving.request();
+        true
+    }
+
+    /// 이 항목 숨기기, with a way back in its message.
+    fn revamp_hide_smart(&mut self, kind: Smart) {
+        let was = super::undo::ViewUndo::Smart {
+            groups: self.catalog.m5.smart_shown(),
+            open: self.catalog.revamp.smart,
+        };
+        if self.revamp_list_smart(kind) {
+            self.toast = format!("‘{}’ 항목을 숨겼어요", kind.title());
+            self.revamp_offer(super::undo::ToastAction::View(Box::new(was)));
         }
     }
 
@@ -1525,6 +1596,15 @@ impl App {
                         self.catalog.revamp.options[tab].toggle(key, &nav);
                     }
                 }
+            }
+            // One that only shows while it is open has nothing to hide.
+            if self.catalog.m5.smart_shown() & smart.bit() != 0 {
+                r.context_menu(|ui| {
+                    if icons::menu_item(ui, Icon::EyeOff, "이 항목 숨기기", None).clicked() {
+                        self.revamp_hide_smart(smart);
+                        ui.close_menu();
+                    }
+                });
             }
         });
     }
@@ -3685,6 +3765,96 @@ pub(super) mod tests {
             }
         }
         all
+    }
+
+    fn smart_rows(app: &mut App) -> Vec<Smart> {
+        let rows = &app.revamp_projection(today()).1.rows;
+        let kinds = rows.iter().filter_map(|r| match r {
+            Row::Smart(kind, _) => Some(*kind),
+            _ => None,
+        });
+        kinds.collect()
+    }
+
+    /// A few smart groups to begin with; the list on the heading and the
+    /// menu of an entry say which there are, and it is kept.
+    #[test]
+    fn the_smart_groups_listed_are_the_users_choice() {
+        let mut app = app();
+        for n in app.data.notes.iter_mut() {
+            n.starred = true;
+        }
+        app.catalog.nav.views[FOLDER_TAB].fold_smart = false;
+        // All six are for today, important, and made today (not listed).
+        assert_eq!(smart_rows(&mut app), [Smart::DueToday, Smart::Starred]);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        run(&mut app, &ctx, 1200., vec![]);
+        let out = run(&mut app, &ctx, 1200., vec![]);
+        click(
+            &mut app,
+            &ctx,
+            1200.,
+            button(&out, "표시할 항목 고르기").center(),
+        );
+        let boxes = |out: &egui::FullOutput| {
+            let all = named(out).into_iter();
+            all.filter(|(role, ..)| *role == Role::CheckBox)
+                .collect::<Vec<_>>()
+        };
+        let out = run(&mut app, &ctx, 1200., vec![]);
+        let all = boxes(&out);
+        let at = |name: &str| all.iter().find(|(_, l, _)| l == name).unwrap().2.center();
+        for kind in Smart::ALL.iter().filter(|s| s.listed()) {
+            at(kind.title());
+        }
+        // At once, and the list stays for the next one.
+        click(&mut app, &ctx, 1200., at("오늘 만든 메모"));
+        let three = [Smart::Today, Smart::DueToday, Smart::Starred];
+        assert_eq!(smart_rows(&mut app), three);
+        click(&mut app, &ctx, 1200., at("오늘 일정"));
+        assert_eq!(smart_rows(&mut app), [Smart::Today, Smart::Starred]);
+        // The open one is hidden: its view closes with it, and comes back.
+        run(&mut app, &ctx, 1200., key(egui::Key::Escape));
+        app.revamp_select_smart(Smart::Starred);
+        app.revamp_hide_smart(Smart::Starred);
+        assert_eq!(smart_rows(&mut app), [Smart::Today]);
+        assert_eq!(
+            app.revamp_scope(),
+            Scope::Group(Location::Folder(app.catalog.folder_selected))
+        );
+        assert_eq!(app.catalog_toast_button(), Some("되돌리기"));
+        app.catalog_toast_press();
+        assert_eq!(app.revamp_scope(), Scope::Smart(Smart::Starred));
+        // One that is not listed still shows while it is open (the summary
+        // line, the way back).
+        app.revamp_list_smart(Smart::Starred);
+        app.revamp_select_smart(Smart::Starred);
+        assert_eq!(smart_rows(&mut app), [Smart::Starred, Smart::Today]);
+        // Kept with the workspace, and by an older version's fields.
+        let mut saved = serde_json::Map::new();
+        app.catalog.m5.write(&mut saved);
+        let read = super::super::m5::M5Store::read(&mut saved);
+        assert_eq!(read.smart_shown(), app.catalog.m5.smart_shown());
+        // None at all: the heading stays, with its list.
+        app.catalog.m5.show_smart(0);
+        app.catalog.revamp.smart = [None; 2];
+        assert!(smart_rows(&mut app).is_empty());
+        let rows = app.revamp_projection(today()).1.rows.clone();
+        let heading = |r: &Row| matches!(r, Row::Section(Section::Smart, 0));
+        assert!(rows.iter().any(heading));
+    }
+
+    /// Whoever chose his 최근 작업 groups before keeps them.
+    #[test]
+    fn an_earlier_choice_of_recent_groups_is_kept() {
+        let mut app = app();
+        assert_eq!(app.catalog.m5.smart_shown(), Smart::bits(&Smart::FIRST));
+        app.catalog.m5.set_recent(|r| r.shown = 0b0000_1001);
+        let shown = app.catalog.m5.smart_shown();
+        let has = |s: Smart| shown & s.bit() != 0;
+        assert!(has(Smart::RecentOpened) && has(Smart::RecentCompleted));
+        assert!(!has(Smart::RecentModified) && has(Smart::Starred));
     }
 
     /// The arrow keys go on in the list the memo was picked in, not from

@@ -303,8 +303,7 @@ pub(super) enum NavAct {
     Card(CardChange),
     /// The work summary line (M5-7).
     Summary,
-    /// 최근 작업 groups (M5-4): show or hide one, their periods.
-    RecentShow(u8),
+    /// The periods of the 최근 작업 groups (M5-4).
     RecentDays(u16),
     RecentOpened(u16),
     RecentStale(u16),
@@ -1721,15 +1720,6 @@ impl App {
                 }
                 ui.menu_button("최근 작업 그룹", |ui| {
                     let recent = self.catalog.m5.recent.sanitized();
-                    for (k, kind) in super::nav::Smart::RECENT.into_iter().enumerate() {
-                        if icons::menu_item(ui, kind.icon(), kind.title(), Some(recent.shows(k)))
-                            .on_hover_text(kind.rule())
-                            .clicked()
-                        {
-                            act = Some(Act::Nav(NavAct::RecentShow(k as u8)));
-                        }
-                    }
-                    ui.separator();
                     for (label, days, current) in [
                         ("기간 7일", 7, recent.days),
                         ("기간 30일", 30, recent.days),
@@ -1928,12 +1918,8 @@ impl App {
                     self.saving.request();
                 }
             }
-            NavAct::RecentShow(_)
-            | NavAct::RecentDays(_)
-            | NavAct::RecentOpened(_)
-            | NavAct::RecentStale(_) => {
+            NavAct::RecentDays(_) | NavAct::RecentOpened(_) | NavAct::RecentStale(_) => {
                 if self.catalog.m5.set_recent(|r| match change {
-                    NavAct::RecentShow(k) => r.shown ^= 1 << k,
                     NavAct::RecentDays(d) => r.days = d,
                     NavAct::RecentOpened(n) => r.opened = n,
                     NavAct::RecentStale(d) => r.stale = d,

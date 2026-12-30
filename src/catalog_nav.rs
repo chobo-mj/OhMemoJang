@@ -130,6 +130,26 @@ impl Smart {
         !matches!(self, Self::Active | Self::Unfiled)
     }
 
+    /// Those shown until somebody chooses for himself.
+    pub(super) const FIRST: [Self; 7] = [
+        Self::DueToday,
+        Self::Overdue,
+        Self::Unscheduled,
+        Self::Starred,
+        Self::Stickers,
+        Self::RecentModified,
+        Self::Completed,
+    ];
+
+    /// The groups of a set, as bits.
+    pub(super) fn bits(kinds: &[Self]) -> u32 {
+        kinds.iter().map(|s| s.bit()).sum()
+    }
+
+    pub(super) fn bit(self) -> u32 {
+        1 << self.code()
+    }
+
     /// The 최근 작업 groups, in `activity::Recent::shown` bit order.
     pub(super) const RECENT: [Self; 6] = [
         Self::RecentOpened,

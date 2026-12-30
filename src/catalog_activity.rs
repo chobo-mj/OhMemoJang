@@ -121,12 +121,12 @@ impl App {
     }
 }
 
-/// Which "최근 작업" smart groups show and their periods (workspace data,
-/// `m5.recent`).
+/// The periods of the "최근 작업" smart groups (workspace data, `m5.recent`).
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Recent {
-    /// Shown groups (bits by `RecentKind` order).
+    /// Groups worked out (bits by `Smart::RECENT` order). Which are listed
+    /// is `M5Store::smart_shown`; older versions read it here.
     pub shown: u8,
     /// 최근 열어본: how many.
     pub opened: u16,
@@ -554,6 +554,7 @@ mod tests {
         let mut app = app();
         app.catalog.tab = FOLDER_TAB;
         app.catalog.nav.views[FOLDER_TAB].fold_smart = false;
+        app.catalog.m5.show_smart(Smart::bits(&Smart::RECENT[..2]));
         let rows = |app: &mut App| -> Vec<(Smart, usize)> {
             let (_, p) = app.revamp_projection(today());
             p.rows

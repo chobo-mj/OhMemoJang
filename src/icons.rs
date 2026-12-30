@@ -300,6 +300,65 @@ pub fn menu_item(ui: &mut Ui, icon: Icon, label: &str, on: Option<bool>) -> Resp
     response.on_hover_cursor(pointer(enabled))
 }
 
+/// A line of a list to choose from: a box with a check, an icon and a name.
+#[cfg_attr(not(feature = "catalog-revamp"), allow(dead_code))]
+pub fn check_item(ui: &mut Ui, icon: Icon, label: &str, on: bool) -> Response {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let ink = ui.visuals().text_color();
+    let galley = ui.painter().layout_no_wrap(label.into(), font, ink);
+    let width = (galley.size().x + 62.).max(ui.available_width());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 26.), Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, enabled, on, label));
+    let painter = ui.painter();
+    if response.hovered() || response.has_focus() {
+        painter.rect_filled(rect, 4.0, ui.visuals().widgets.hovered.weak_bg_fill);
+    }
+    focus_ring(ui, &response, rect, 4.0);
+    let at = |x: f32, side: f32| {
+        Rect::from_center_size(Pos2::new(rect.left() + x, rect.center().y), Vec2::splat(side))
+    };
+    let accent = crate::ui::accent(ui);
+    if on {
+        painter.rect_filled(at(14., 16.), 4.0, accent);
+        paint_icon(painter, at(14., 12.), Icon::Check, Color32::WHITE);
+    } else {
+        let line = Stroke::new(1.0_f32, ui.visuals().weak_text_color());
+        painter.rect_stroke(at(14., 15.), 4.0, line, StrokeKind::Inside);
+    }
+    paint_icon(painter, at(37., 16.), icon, ink);
+    let text = Pos2::new(rect.left() + 52., rect.center().y - galley.size().y / 2.);
+    painter.galley(text, galley, ink);
+    response.on_hover_cursor(pointer(enabled))
+}
+
+/// `small_icon` that opens a menu.
+#[cfg_attr(not(feature = "catalog-revamp"), allow(dead_code))]
+pub fn small_menu(ui: &mut Ui, icon: Icon, tooltip: &str, add: impl FnOnce(&mut Ui)) {
+    // No letters: they would make it higher than the other small icons.
+    let button = egui::Button::new(egui::RichText::new("").size(1.))
+        .frame(false)
+        .min_size(Vec2::splat(22.));
+    ui.spacing_mut().button_padding = Vec2::ZERO;
+    ui.spacing_mut().interact_size.y = 22.;
+    let response = egui::menu::menu_custom_button(ui, button, add).response;
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, tooltip));
+    let rect = response.rect;
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 5.0, hover_fill(ui));
+    }
+    focus_ring(ui, &response, rect, 4.0);
+    let color = ui
+        .visuals()
+        .text_color()
+        .gamma_multiply(if response.hovered() { 0.95 } else { 0.55 });
+    paint_icon(ui.painter(), rect.shrink(4.0), icon, color);
+    response
+        .on_hover_cursor(pointer(enabled))
+        .on_hover_text(tooltip);
+}
+
 /// An icon-only button that opens a menu. Unlike `ui::icon_menu` it tells
 /// its name (the tooltip) to assistive technology and shows focus and the
 /// disabled state; `why` explains a disabled button.
