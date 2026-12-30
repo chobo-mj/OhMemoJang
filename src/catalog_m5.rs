@@ -119,6 +119,14 @@ fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
+/// A deleted smart folder: its place, and the order it had.
+pub(super) struct KeptSmart {
+    at: usize,
+    def: SmartDef,
+    sort: Option<SortPolicy>,
+    order: Option<Vec<usize>>,
+}
+
 /// The M5 section of one workspace.
 #[derive(Default)]
 pub(crate) struct M5Store {
@@ -373,6 +381,30 @@ impl M5Store {
         Some(self.smart.remove(at))
     }
 
+    /// A smart folder with its order, to have it back after a deletion.
+    pub(super) fn keep_smart(&self, id: u64) -> Option<KeptSmart> {
+        let at = self.smart.iter().position(|d| d.id == id)?;
+        Some(KeptSmart {
+            at,
+            def: self.smart[at].clone(),
+            sort: self.sort.get(&SortScope::Smart(id)).cloned(),
+            order: self.orders.get(&SortScope::Smart(id)).cloned(),
+        })
+    }
+
+    pub(super) fn put_smart_back(&mut self, kept: KeptSmart) -> bool {
+        let id = kept.def.id;
+        if !self.can_add() || self.smart(id).is_some() {
+            return false;
+        }
+        self.smart.insert(kept.at.min(self.smart.len()), kept.def);
+        let scope = SortScope::Smart(id);
+        self.sort.extend(kept.sort.map(|sort| (scope, sort)));
+        self.orders.extend(kept.order.map(|order| (scope, order)));
+        self.bump();
+        true
+    }
+
     /// How a group orders its memos (`View` when it has no setting).
     pub(super) fn policy(&self, scope: SortScope) -> SortPolicy {
         self.sort.get(&scope).cloned().unwrap_or_default()
@@ -567,6 +599,17 @@ impl M5Store {
         let at = self.rules.iter().position(|r| r.id == id)?;
         self.bump();
         Some(self.rules.remove(at))
+    }
+
+    /// A deleted rule in its place again.
+    pub(super) fn put_rule_back(&mut self, at: usize, rule: RuleDef) -> bool {
+        let full = self.rules.len() + self.raw_rules.len() >= RULE_LIMIT;
+        if self.read_only() || full || self.rule(rule.id).is_some() {
+            return false;
+        }
+        self.rules.insert(at.min(self.rules.len()), rule);
+        self.bump();
+        true
     }
 
     /// A copy right after it, named "… 사본", switched off.

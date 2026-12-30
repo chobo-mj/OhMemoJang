@@ -94,6 +94,10 @@ mod undo;
 #[path = "catalog_visibility.rs"]
 mod visibility;
 
+/// A title in a list keeps this much room beside what is told about it.
+#[cfg(feature = "catalog-revamp")]
+const TITLE_MIN: f32 = 90.;
+
 pub(crate) const PROJECT_TAB: usize = 0;
 pub(crate) const FOLDER_TAB: usize = 1;
 pub(crate) const ALL_MEMOS_TAB: usize = 2;
@@ -2962,14 +2966,16 @@ impl App {
         #[cfg(feature = "catalog-revamp")]
         let (meta, origin) = if self.catalog.revamp.row_origin {
             let (short, path) = self.revamp_memo_origin(i);
-            (
-                if meta.is_empty() {
-                    short
-                } else {
-                    format!("{short} · {meta}")
-                },
-                Some(path),
-            )
+            let both = if meta.is_empty() {
+                short
+            } else {
+                format!("{short} · {meta}")
+            };
+            // In a narrow list the title comes first; the tip says the rest.
+            let font = self.catalog.revamp.look.memo.meta.clone();
+            let width = ui.painter().layout_no_wrap(both.clone(), font, n.color);
+            let room = ui.available_width() - 60. - width.size().x;
+            (if room >= TITLE_MIN { both } else { meta }, Some(path))
         } else {
             (meta, None)
         };

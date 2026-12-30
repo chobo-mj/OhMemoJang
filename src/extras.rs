@@ -944,6 +944,10 @@ impl App {
                 &mut open,
                 |ui| {
                     let field = ui.text_edit_singleline(&mut name);
+                    // Ready to type in.
+                    if ui.memory(|m| m.focused().is_none()) && !field.lost_focus() {
+                        field.request_focus();
+                    }
                     let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     let merge = self.project_with_name(p, name.trim()).is_some();
                     if merge {

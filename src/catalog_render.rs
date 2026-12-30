@@ -1929,15 +1929,13 @@ impl App {
                 }
             }
             NavAct::DeletePreset(at) => {
-                let name = self
-                    .catalog
-                    .nav
-                    .presets
-                    .get(at)
-                    .map(|p| p.name.clone())
-                    .unwrap_or_default();
+                let Some(preset) = self.catalog.nav.presets.get(at).cloned() else {
+                    return;
+                };
                 self.catalog.nav.remove_preset(at);
-                self.toast = format!("보기 프리셋 ‘{name}’을(를) 지웠어요");
+                self.toast = format!("보기 프리셋 ‘{}’을(를) 지웠어요", preset.name);
+                let undo = super::undo::ViewUndo::PresetGone(at, Box::new(preset));
+                self.revamp_offer(super::undo::ToastAction::View(Box::new(undo)));
             }
             other => {
                 let nav = self.revamp_nav_mut();

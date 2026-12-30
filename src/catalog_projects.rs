@@ -697,7 +697,9 @@ impl App {
         };
         let response = ui.add_sized(
             [ui.available_width(), height],
-            egui::TextEdit::singleline(name).hint_text("폴더 이름"),
+            egui::TextEdit::singleline(name)
+                .vertical_align(egui::Align::Center)
+                .hint_text("폴더 이름"),
         );
         let just_opened = std::mem::take(request_focus);
         if just_opened {
@@ -795,6 +797,12 @@ impl App {
                         ui.painter()
                             .layout_no_wrap(short, egui::FontId::proportional(11.5), MUTED);
                     (galley, path)
+                });
+                // In a narrow list the title comes first.
+                #[cfg(feature = "catalog-revamp")]
+                let origin = origin.filter(|(galley, _)| {
+                    let rest = ui.available_width() - counter_width - galley.size().x;
+                    rest >= super::TITLE_MIN
                 });
                 #[cfg(feature = "catalog-revamp")]
                 let counter_width = counter_width

@@ -917,17 +917,16 @@ pub fn list_row_with(
     } else {
         meta_galley.size().x + 12.
     };
-    let title_galley = ui.painter().layout(
-        title.into(),
-        text.title.clone(),
-        if selected {
-            accent(ui)
-        } else {
-            text.color.unwrap_or(c.ink)
-        },
-        f32::INFINITY,
-    );
     let room = (rect.right() - 10. - meta_w - x).max(10.);
+    let ink = if selected {
+        accent(ui)
+    } else {
+        text.color.unwrap_or(c.ink)
+    };
+    // A long title ends in … rather than in half a letter.
+    let mut job = egui::text::LayoutJob::simple_singleline(title.into(), text.title.clone(), ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+    let title_galley = ui.fonts(|f| f.layout_job(job));
     let clip = egui::Rect::from_min_max(
         egui::pos2(x, rect.top()),
         egui::pos2(x + room, rect.bottom()),

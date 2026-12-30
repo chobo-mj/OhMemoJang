@@ -57,6 +57,12 @@ pub(super) enum ViewUndo {
         groups: u32,
         open: [Option<Smart>; 2],
     },
+    /// A view preset that was deleted, and its place.
+    PresetGone(usize, Box<super::nav::Preset>),
+    /// A rule that was deleted, and its place.
+    RuleGone(usize, Box<super::rules::RuleDef>),
+    /// A smart folder of the user that was deleted.
+    Mine(Box<super::m5::KeptSmart>),
 }
 
 impl App {
@@ -192,6 +198,24 @@ impl App {
                     self.catalog.nav.views[tab] = *nav;
                     self.catalog.nav.revision = self.catalog.nav.revision.wrapping_add(1);
                     self.catalog.set_view_style(tab, *style);
+                }
+            }
+            ViewUndo::PresetGone(at, preset) => {
+                if !read_only {
+                    let presets = &mut self.catalog.nav.presets;
+                    presets.insert(at.min(presets.len()), *preset);
+                    self.catalog.nav.revision = self.catalog.nav.revision.wrapping_add(1);
+                    self.saving.request();
+                }
+            }
+            ViewUndo::RuleGone(at, rule) => {
+                if self.catalog.m5.put_rule_back(at, *rule) {
+                    self.saving.request();
+                }
+            }
+            ViewUndo::Mine(kept) => {
+                if self.catalog.m5.put_smart_back(*kept) {
+                    self.saving.request();
                 }
             }
             ViewUndo::Smart { groups, open } => {

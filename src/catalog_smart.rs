@@ -487,6 +487,7 @@ impl App {
     /// Delete a smart folder (after its confirmation). Memos, folders and
     /// projects stay as they are.
     pub(super) fn revamp_delete_mine(&mut self, id: u64) {
+        let kept = self.catalog.m5.keep_smart(id);
         if let Some(def) = self.catalog.m5.remove_smart(id) {
             for scope in &mut self.catalog.revamp.mine {
                 if *scope == Some(id) {
@@ -497,6 +498,10 @@ impl App {
                 "‘{}’ 스마트 폴더를 삭제했어요 · 메모는 그대로예요",
                 def.name
             );
+            if let Some(kept) = kept {
+                let undo = super::undo::ViewUndo::Mine(Box::new(kept));
+                self.revamp_offer(super::undo::ToastAction::View(Box::new(undo)));
+            }
             self.saving.request();
         }
     }
@@ -511,7 +516,7 @@ impl App {
                     ctx,
                     "catalog_mine_delete",
                     "스마트 폴더 삭제",
-                    [420., 170.],
+                    [400., 120.],
                     true,
                     &mut open,
                     |ui| {
@@ -519,24 +524,13 @@ impl App {
                         {
                             choice = Some(false);
                         }
-                        ui.label(
-                            RichText::new(format!("‘{name}’ 스마트 폴더를 삭제해요")).strong(),
-                        );
-                        ui.add_space(4.);
-                        ui.label("조건만 지워져요. 메모와 폴더, 프로젝트는 바뀌지 않아요.");
-                        ui.add_space(10.);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if icons::icon_button(ui, Icon::Trash, "삭제 — 스마트 폴더를 지워요")
-                                .clicked()
-                            {
-                                choice = Some(true);
-                            }
-                            let cancel =
-                                icons::icon_button(ui, Icon::Close, "취소 — 지우지 않고 닫아요");
-                            if cancel.clicked() {
-                                choice = Some(false);
-                            }
-                        });
+                        let name = RichText::new(format!("‘{name}’")).strong();
+                        ui.add(egui::Label::new(name).truncate());
+                        ui::hint(ui, "메모는 그대로 남아요");
+                        let (delete, cancel) = ui::dialog_buttons(ui, "삭제", "취소");
+                        if delete || cancel {
+                            choice = Some(delete);
+                        }
                     },
                 );
                 match choice {
@@ -992,6 +986,28 @@ impl Editor {
         done
     }
 
+    /// A color to choose, or none.
+    fn color(&mut self, ui: &mut egui::Ui, color: Option<super::style::Rgb>) {
+        let on = self.draft.color == color;
+        let Some(rgb) = color else {
+            if icons::toggle_icon(ui, Icon::Minus, "색 없음 (테마 기본)", on).clicked() {
+                self.draft.color = None;
+            }
+            return;
+        };
+        let (rect, r) = ui.allocate_exact_size(Vec2::splat(20.), Sense::click());
+        let fill = super::style::rgb(rgb);
+        ui.painter().rect_filled(rect.shrink(2.), 4., fill);
+        if on {
+            let line = egui::Stroke::new(2.0_f32, ui::accent(ui));
+            let inside = egui::StrokeKind::Inside;
+            ui.painter().rect_stroke(rect, 4., line, inside);
+        }
+        if r.on_hover_text("이 색").clicked() {
+            self.draft.color = color;
+        }
+    }
+
     fn body(&mut self, ui: &mut egui::Ui, choices: &Choices, activity: bool, now: f64) {
         let mut changed = false;
         egui::Grid::new("mine_head")
@@ -1019,34 +1035,13 @@ impl Editor {
                 });
                 ui.end_row();
                 ui.label("색");
-                ui.horizontal_wrapped(|ui| {
-                    ui.set_max_width(400.);
-                    if icons::toggle_icon(
-                        ui,
-                        Icon::Minus,
-                        "색 없음 (테마 기본)",
-                        self.draft.color.is_none(),
-                    )
-                    .clicked()
-                    {
-                        self.draft.color = None;
-                    }
-                    for rgb in super::style::PALETTE {
-                        let on = self.draft.color == Some(rgb);
-                        let (rect, r) = ui.allocate_exact_size(Vec2::splat(20.), Sense::click());
-                        ui.painter()
-                            .rect_filled(rect.shrink(2.), 4., super::style::rgb(rgb));
-                        if on {
-                            ui.painter().rect_stroke(
-                                rect,
-                                4.,
-                                egui::Stroke::new(2.0_f32, ui::accent(ui)),
-                                egui::StrokeKind::Inside,
-                            );
-                        }
-                        if r.on_hover_text("이 색").clicked() {
-                            self.draft.color = Some(rgb);
-                        }
+                // Rows of its own: a grid does not see that a line wrapped, and
+                // the next one would lie on the second row of colors.
+                let colors = super::style::PALETTE.map(Some);
+                let colors: Vec<_> = std::iter::once(None).chain(colors).collect();
+                ui.vertical(|ui| {
+                    for row in colors.chunks(14) {
+                        ui.horizontal(|ui| row.iter().for_each(|&color| self.color(ui, color)));
                     }
                 });
                 ui.end_row();
@@ -2080,8 +2075,21 @@ mod tests {
         app.revamp_select_mine(a);
         app.revamp_mine_act(a, MineAct::Delete);
         assert_eq!(app.catalog.revamp.mine_delete, Some(a));
+        let defs = app.catalog.m5.smart.clone();
         app.revamp_delete_mine(a);
         assert!(app.catalog.m5.smart(a).is_none());
+        // Its message has it back, where it was.
+        app.catalog_toast_press();
+        assert_eq!(app.catalog.m5.smart, defs);
+        // So have the messages of a preset and of a rule.
+        let nav = app.catalog.nav.views[FOLDER_TAB].clone();
+        let preset = super::super::nav::Preset::capture("보기".into(), FOLDER_TAB, &nav, None);
+        assert!(app.catalog.nav.add_preset(preset));
+        app.revamp_nav_act(super::super::render::NavAct::DeletePreset(0));
+        assert!(app.catalog.nav.presets.is_empty());
+        app.catalog_toast_press();
+        assert_eq!(app.catalog.nav.presets[0].name, "보기");
+        app.revamp_delete_mine(a);
         assert_eq!(app.catalog.revamp.mine[FOLDER_TAB], None);
         let next = add(&mut app, IN_FOLDERS, all(vec![ACTIVE]));
         assert!(next > copy, "a deleted ID is not reused");

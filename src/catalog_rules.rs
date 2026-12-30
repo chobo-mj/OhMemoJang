@@ -1191,8 +1191,12 @@ impl App {
                 }
                 3 | 4 => store.move_rule(id, code == 3),
                 _ => {
-                    store.remove_rule(id);
+                    let gone = store.remove_rule(id);
                     self.toast = "규칙을 지웠어요 · 메모는 그대로예요".into();
+                    if let Some(rule) = gone {
+                        let undo = super::undo::ViewUndo::RuleGone(k, Box::new(rule));
+                        self.revamp_offer(super::undo::ToastAction::View(Box::new(undo)));
+                    }
                 }
             }
             self.saving.request();
