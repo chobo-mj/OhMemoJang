@@ -882,3 +882,93 @@ fn a_small_monitor_holds_it_too() {
         assert!(!h.open(panel));
     }
 }
+
+/// From the settings page to the hidden windows and back.
+#[test]
+fn the_edges_are_chosen_in_the_picture_of_the_settings() {
+    let mut h = Hand::new();
+    h.p.app.main_open = true;
+    h.p.app.settings = true;
+    h.p.app.desktop.settings_tab = crate::settings::EDGE;
+    h.p.settle(0.3);
+    let page = crate::ui::main_viewport();
+    let whose = |h: &mut Hand, name: &str| {
+        // "스티커" is the title of a group, too: the choice is beside this.
+        let beside = if name == "스티커" { 50. } else { 0. };
+        let name = if beside > 0. { "캘린더" } else { name };
+        let at = h.p.text(page, name).unwrap();
+        h.p.click(page, at - vec2(beside, 0.));
+    };
+    let at = |id: &str, side| Some((id.to_owned(), side));
+
+    whose(&mut h, "캘린더");
+    h.p.press(page, "모니터 1 위쪽");
+    assert!(!h.p.app.panel_hides(CAL), "left and right only");
+    h.p.press(page, "모니터 1 왼쪽");
+    assert_eq!(h.edge(CAL), at("A", Side::Left));
+    assert!(
+        !h.p.app.desktop.edge.enabled,
+        "the memos have their own switch"
+    );
+    whose(&mut h, "수첩");
+    h.p.press(page, "모니터 1 왼쪽");
+    assert_eq!(h.edge(BOOK), None, "the calendar is there");
+    h.p.press(page, "모니터 2 오른쪽");
+    assert_eq!(h.edge(BOOK), at("B", Side::Right));
+    h.p.press(page, "모니터 1 오른쪽");
+    assert_eq!(h.edge(BOOK), at("A", Side::Right), "it moves there");
+
+    // The memos: not where a panel is.
+    whose(&mut h, "스티커");
+    h.p.press(page, "모니터 1 왼쪽");
+    assert!(!h.p.app.desktop.edge.enabled);
+    h.p.press(page, "모니터 1 위쪽");
+    assert!(h.p.app.desktop.edge.enabled && h.p.app.desktop.edge_off.is_empty());
+    h.p.press(page, "모니터 1 위쪽");
+    assert!(!h
+        .p
+        .app
+        .memos_may_hide(&h.p.app.edge_screens()[0], Side::Top));
+
+    // It can be tried at once, also where the main window reaches the edge.
+    let edge = pos2(0., h.tab(CAL).center().y);
+    h.p.send(page, vec![Event::PointerMoved(pos2(1., edge.y))]);
+    h.point(edge, Some(page), 0.3);
+    assert!(h.shown(tab_id(CAL)));
+    h.point(h.tab(CAL).center(), Some(tab_id(CAL)), 0.5);
+    assert!(h.open(CAL));
+    h.away(2.);
+    assert!(!h.open(CAL));
+
+    // Pressed again it is let go: closed, as it was before.
+    whose(&mut h, "캘린더");
+    h.p.press(page, "모니터 1 왼쪽");
+    assert!(!h.p.app.panel_hides(CAL) && !h.open(CAL));
+    // One that is open hides at once, and is a window again then.
+    h.p.app.show_calendar();
+    h.p.settle(0.2);
+    h.p.press(page, "모니터 2 왼쪽");
+    assert!(h.edge(CAL) == at("B", Side::Left) && !h.open(CAL));
+    h.p.press(page, "모니터 2 왼쪽");
+    assert!(!h.p.app.panel_hides(CAL) && h.open(CAL));
+    assert_eq!(h.p.trouble(), Vec::<String>::new());
+}
+
+/// Its page of the settings is two steps away from a panel, with its places.
+#[test]
+fn the_settings_of_the_edges_open_from_a_panel() {
+    let mut h = Hand::new();
+    h.put(BOOK, main(), Side::Left);
+    h.hover(BOOK, 0.5);
+    h.press(BOOK, "표시할 프로젝트 고르기");
+    let menu = h.p.windows().iter().find(|w| w.1 == "메모 메뉴").unwrap().0;
+    h.p.press(menu, "화면 끝 숨기기 설정");
+    h.p.settle(0.2);
+    let title = "화면 끝 숨기기 설정";
+    let page = h.p.windows().iter().find(|w| w.1 == title).unwrap().0;
+    h.away(2.);
+    assert!(h.open(BOOK), "it is about this window");
+    h.p.press(page, "모니터 1 오른쪽");
+    assert_eq!(h.edge(BOOK), Some(("A".into(), Side::Right)));
+    assert_eq!(h.p.trouble(), Vec::<String>::new());
+}

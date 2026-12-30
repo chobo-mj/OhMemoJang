@@ -17,8 +17,9 @@ pub const SHORTCUTS: usize = 5;
 pub const DATA: usize = 6;
 /// The memo list's own look (with `catalog-revamp`); the others follow it.
 pub const LISTS: usize = 7;
-const LAB: usize = LISTS + cfg!(feature = "catalog-revamp") as usize;
-const ABOUT: usize = LAB + 1;
+/// 화면 끝 숨기기.
+pub const EDGE: usize = LISTS + cfg!(feature = "catalog-revamp") as usize;
+const ABOUT: usize = EDGE + 1;
 
 /// The pages in the order they are listed: number, name, icon.
 fn pages() -> Vec<(usize, &'static str, Icon)> {
@@ -34,7 +35,7 @@ fn pages() -> Vec<(usize, &'static str, Icon)> {
     if cfg!(feature = "catalog-revamp") {
         all.push((LISTS, "목록 모양", Icon::Notes));
     }
-    all.push((LAB, "실험실", Icon::Arrange));
+    all.push((EDGE, "화면 끝 숨기기", Icon::EdgeIn));
     all.push((ABOUT, "정보", Icon::Help));
     all
 }
@@ -126,9 +127,7 @@ impl App {
             ALARM => self.alarm_settings(ui),
             SHORTCUTS => self.shortcut_settings(ui),
             DATA => self.data_settings(ui),
-            LAB => {
-                group(ui, "", |ui| self.edge_settings(ui));
-            }
+            EDGE => self.edge_settings(ui),
             #[cfg(feature = "catalog-revamp")]
             LISTS => self.catalog_view_settings(ui),
             _ => self.about(ui),

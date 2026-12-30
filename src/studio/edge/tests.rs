@@ -599,26 +599,59 @@ fn a_side_turned_off_takes_no_memos_and_its_tabs_move_to_another_one() {
 
 #[test]
 fn the_sides_of_every_monitor_can_be_clicked_in_the_picture() {
-    let mut left = display();
-    left.id = "left".into();
-    let mut right = display();
-    right.id = "right".into();
-    right.full = right.full.translate(vec2(1200., 0.));
-    right.off[Side::Bottom as usize] = true;
-    let screens = [left, right];
+    use super::panel::Panel;
+    let mut screens = [display(), display(), display()];
+    for (k, s) in screens.iter_mut().enumerate() {
+        s.id = k.to_string();
+        s.full = s.full.translate(vec2(1200. * k as f32, 0.));
+    }
+    screens[1].off[Side::Bottom as usize] = true;
+    screens[0].panel[Side::Left as usize] = Some((Panel::Calendar, false));
+    screens[2].panel[Side::Right as usize] = Some((Panel::Notebook, false));
+    // Three monitors in a small window have small pictures.
+    for width in [330., 700.] {
+        for whose in [None, Some(Panel::Calendar), Some(Panel::Notebook)] {
+            for (k, s) in screens.iter().enumerate() {
+                for side in Side::ALL {
+                    let owner = s.panel[side as usize].map(|p| p.0);
+                    let can = match whose {
+                        None => owner.is_none(),
+                        Some(p) => side.vertical() && owner.is_none_or(|o| o == p),
+                    };
+                    let what = format!("{width} {whose:?} {k} {side:?}");
+                    let got = pressed_in_picture(&screens, width, whose, k, side);
+                    assert_eq!(got, can.then_some((k, side)), "{what}");
+                }
+            }
+        }
+    }
+}
+
+fn pressed_in_picture(
+    screens: &[Screen],
+    width: f32,
+    whose: Option<super::panel::Panel>,
+    k: usize,
+    side: Side,
+) -> Option<(usize, Side)> {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
+    let look = super::settings::Look {
+        panel: whose,
+        stickers: true,
+        colors: [egui::Color32::RED; 2],
+    };
     let draw = |events: Vec<egui::Event>| {
         let mut clicked = None;
         let out = ctx.run(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(700., 400.))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 400.))),
                 events,
                 ..Default::default()
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    if let Some(c) = super::settings::sides_map(ui, &screens, |_, _| 0) {
+                    if let Some(c) = super::settings::sides_map(ui, screens, look, |_, _| 0) {
                         clicked = Some(c);
                     }
                 });
@@ -627,24 +660,24 @@ fn the_sides_of_every_monitor_can_be_clicked_in_the_picture() {
         (clicked, out.platform_output.accesskit_update.unwrap().nodes)
     };
     let (_, nodes) = draw(vec![]);
-    for (k, side) in [(0, Side::Left), (1, Side::Bottom), (1, Side::Top)] {
-        let name = format!("모니터 {} {}", k + 1, side.name());
-        let node = nodes
-            .iter()
-            .find(|(_, n)| n.label() == Some(&name))
-            .unwrap_or_else(|| panic!("{name}"));
-        let b = node.1.bounds().unwrap();
-        let at = pos2((b.x0 + b.x1) as f32 / 2., (b.y0 + b.y1) as f32 / 2.);
-        let button = |pressed| egui::Event::PointerButton {
-            pos: at,
-            pressed,
-            button: egui::PointerButton::Primary,
-            modifiers: Default::default(),
-        };
-        draw(vec![egui::Event::PointerMoved(at)]);
-        draw(vec![button(true)]);
-        assert_eq!(draw(vec![button(false)]).0, Some((k, side)));
-    }
+    let name = format!("모니터 {} {}", k + 1, side.name());
+    let node = nodes
+        .iter()
+        .find(|(_, n)| n.label().is_some_and(|l| l.starts_with(&name)))
+        .unwrap_or_else(|| panic!("{name}"));
+    let b = node.1.bounds().unwrap();
+    let size = vec2((b.x1 - b.x0) as f32, (b.y1 - b.y0) as f32);
+    assert!(size.min_elem() >= 16., "{name}: {size}");
+    let at = pos2((b.x0 + b.x1) as f32 / 2., (b.y0 + b.y1) as f32 / 2.);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: Default::default(),
+    };
+    draw(vec![egui::Event::PointerMoved(at)]);
+    draw(vec![button(true)]);
+    draw(vec![button(false)]).0
 }
 
 #[test]

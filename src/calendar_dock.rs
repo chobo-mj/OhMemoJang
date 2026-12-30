@@ -623,7 +623,8 @@ impl App {
             }
             return false;
         }
-        let (mut separate, mut settings) = (false, false);
+        let (mut separate, mut settings, mut edge) = (false, false, false);
+        let at_edge = self.panel_has_edge(Panel::Calendar);
         crate::float::menu(ctx, id, |ui| {
             ui.label(RichText::new("보기 단위").size(12.).color(ui::t(ui).muted));
             for (k, label) in ["한 달", "1주", "2주"].into_iter().enumerate() {
@@ -646,7 +647,14 @@ impl App {
             }
             let entry = egui::Button::new("캘린더 설정").frame(false);
             settings = ui.add(entry).clicked();
+            if at_edge {
+                let entry = egui::Button::new("화면 끝 숨기기 설정").frame(false);
+                edge = ui.add(entry).clicked();
+            }
         });
+        if edge {
+            self.edge_settings_here(ctx, Panel::Calendar);
+        }
         if settings {
             self.settings_here(ctx, crate::settings::CALENDAR);
         }

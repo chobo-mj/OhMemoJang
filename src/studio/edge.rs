@@ -764,7 +764,7 @@ fn usable_screens(desktop: &crate::desktop::Desktop) -> Vec<Screen> {
 }
 
 impl App {
-    /// Turns hiding on a side of a monitor on or off (설정 › 실험실).
+    /// Turns hiding on a side of a monitor on or off (설정 › 화면 끝 숨기기).
     fn set_edge_side(&mut self, screen: &Screen, side: Side, on: bool) {
         let off = &mut self.desktop.edge_off;
         off.retain(|(m, at)| *at != side || (*m != screen.id && *m != screen.name));
@@ -840,7 +840,7 @@ impl App {
                     .map(|side| s.key(side))
             });
         let Some(lane) = lane else {
-            self.toast = "숨길 변이 모두 꺼져 있어요 · 설정의 실험실에서 켜 주세요".into();
+            self.toast = "스티커를 숨길 변이 없어요 · 설정 › 화면 끝 숨기기에서 켜 주세요".into();
             return;
         };
         let order = group(&self.studio.windows, &lane, None)

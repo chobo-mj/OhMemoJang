@@ -957,7 +957,9 @@ impl App {
             self.main_ui(ctx);
             self.picker_window(ctx);
             self.scope_dialog(ctx);
-            self.studio.edge.block_main_input(ctx, self.settings);
+            // On the page about the edges they can be tried at once.
+            let settings = self.settings && self.desktop.settings_tab != settings::EDGE;
+            self.studio.edge.block_main_input(ctx, settings);
         });
     }
     fn main_shortcuts(&mut self, ctx: &egui::Context) {

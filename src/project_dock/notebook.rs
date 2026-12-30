@@ -3,6 +3,7 @@
 use super::*;
 use crate::composer;
 use crate::icons::{self, Icon};
+use crate::studio::edge::Panel;
 use crate::{lists, ui as look, INK};
 use chrono::{Local, NaiveDate};
 use egui::{Align, FontId, Layout, RichText, Stroke, StrokeKind, TextEdit, UiBuilder};
@@ -303,6 +304,14 @@ impl App {
         if done.changed() || how.changed() {
             self.reconcile_dock_editor();
             self.saving.request();
+        }
+        if self.panel_has_edge(Panel::Notebook)
+            && ui
+                .add(egui::Button::new("화면 끝 숨기기 설정").frame(false))
+                .clicked()
+        {
+            ui.memory_mut(|m| m.close_popup());
+            self.edge_settings_here(ui.ctx(), Panel::Notebook);
         }
     }
 

@@ -34,7 +34,7 @@ impl Panel {
     fn object(self) -> &'static str {
         ["캘린더를", "수첩을"][self as usize]
     }
-    fn subject(self) -> &'static str {
+    pub(super) fn subject(self) -> &'static str {
         ["캘린더가", "수첩이"][self as usize]
     }
     pub(crate) fn icon(self) -> Icon {
@@ -408,7 +408,6 @@ impl App {
         usable_screens(&self.desktop)
     }
     /// The panel at this side of a monitor of [`Self::edge_screens`].
-    #[allow(dead_code)]
     pub(crate) fn panel_at(&self, screen: &Screen, side: Side) -> Option<Panel> {
         screen.panel[side as usize].map(|p| p.0)
     }
@@ -417,14 +416,13 @@ impl App {
         self.desktop.panels.place(panel).is_some()
     }
     /// Memos may hide there: the side is on, long enough, and has no panel.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn memos_may_hide(&self, screen: &Screen, side: Side) -> bool {
         screen.takes(side)
     }
     /// Puts a panel at a side of a monitor, where it hides at once, or with
     /// `None` takes it away: then it is a window again if it was one before.
     /// An error tells why it cannot be there.
-    #[allow(dead_code)]
     pub(crate) fn set_panel_edge(
         &mut self,
         panel: Panel,
@@ -1164,12 +1162,15 @@ impl App {
             }
         });
     }
-    /// A panel's tab: like that of a memo, with an icon.
-    fn paint_panel(&self, p: &egui::Painter, r: Rect, panel: Panel, active: bool) {
-        let color = match panel {
+    pub(super) fn panel_color(&self, panel: Panel) -> Color32 {
+        match panel {
             Panel::Calendar => self.cal.box_color,
             Panel::Notebook => crate::project_dock::COVER,
-        };
+        }
+    }
+    /// A panel's tab: like that of a memo, with an icon.
+    fn paint_panel(&self, p: &egui::Painter, r: Rect, panel: Panel, active: bool) {
+        let color = self.panel_color(panel);
         let title = self.desktop.edge.show_title;
         paint_tab(p, r, color, "", false, active);
         let ink = ink_on(color);
