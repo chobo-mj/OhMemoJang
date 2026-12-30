@@ -15,7 +15,7 @@ struct Page {
 
 /// Raised whenever the guide text changes; guide memos written for an older
 /// version are replaced the next time the program starts.
-pub const GUIDE_VERSION: u32 = 25;
+pub const GUIDE_VERSION: u32 = 26;
 
 const PAGES: &[Page] = &[
     Page {
@@ -120,7 +120,7 @@ const PAGES: &[Page] = &[
 · +를 누르면 그 프로젝트에 새 메모가 생겨요. 동그라미를 누르면 완료예요. 날짜가 가까운 메모가 위에 있어요.
 · 메모를 캘린더의 날짜로 끌어 놓으면 그날 일정이 돼요.
 · 고정 단추를 누르면 바탕화면에 붙어요. 고정한 채로도 글을 쓸 수 있고, 같은 단추로 풀어요.
-· 메모를 늘 스티커로 열려면 톱니에서 ‘여기서 바로 고치기’를 꺼요.",
+· 메모를 늘 스티커로 열려면 톱니에서 ‘메모를 항상 스티커로 열기’를 켜요.",
     },
     Page {
         title: "⑨ 할 일과 전체 메모",

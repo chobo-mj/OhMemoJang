@@ -445,6 +445,9 @@ pub const HOST_ACTION: &str = "composer_host_action";
 /// Set (temporarily) by a memo window: the text's right-click menu offers
 /// "글꼴…" (left under `HOST_ACTION`) and the window's opacity.
 pub const HOST_STYLE: &str = "composer_host_style";
+/// The host is the project notebook: the memo can be taken out of it, and the
+/// window's opacity is not the memo's.
+pub const HOST_NOTEBOOK: &str = "composer_host_notebook";
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HostAction {
     Schedule,
@@ -453,6 +456,7 @@ pub enum HostAction {
     Trash,
     Purge,
     Font,
+    TakeOut,
 }
 
 pub const PICTURE_BASE: u32 = 0xE000;
@@ -1290,6 +1294,10 @@ impl Document {
             Err(e) => format!("이미지를 복사하지 못했어요: {e}"),
         };
         done
+    }
+    /// The window the memo was used in last is this one, or it was in none.
+    pub(crate) fn used_here(&self, ctx: &egui::Context) -> bool {
+        self.used_in.is_none_or(|v| v == ctx.viewport_id())
     }
     /// The memo has something selected that Escape lets go of first.
     pub(crate) fn takes_escape(&self) -> bool {
@@ -2608,6 +2616,8 @@ fn content_impl(
             ui.close_menu();
         }
         ui.separator();
+        let notebook = ui.data(|d| d.get_temp::<bool>(egui::Id::new(HOST_NOTEBOOK)));
+        let notebook = notebook == Some(true);
         // In a memo window: the font dialog and the window's opacity.
         if ui
             .data(|d| d.get_temp::<bool>(egui::Id::new(HOST_STYLE)))
@@ -2617,7 +2627,7 @@ fn content_impl(
                 ui.data_mut(|d| d.insert_temp(egui::Id::new(HOST_ACTION), HostAction::Font));
                 ui.close_menu();
             }
-            if opacity_row(ui, &mut doc.opacity) {
+            if !notebook && opacity_row(ui, &mut doc.opacity) {
                 crate::float::keep_open(ui);
             }
             ui.separator();
@@ -2642,7 +2652,11 @@ fn content_impl(
             for (label, action) in [
                 ("일정 설정…", HostAction::Schedule),
                 ("알람 설정…", HostAction::Alarm),
-                ("스티커 정렬 · 메뉴…", HostAction::StickerMenu),
+                if notebook {
+                    ("스티커로 꺼내기", HostAction::TakeOut)
+                } else {
+                    ("스티커 정렬 · 메뉴…", HostAction::StickerMenu)
+                },
             ] {
                 if ui.button(label).clicked() {
                     ui.data_mut(|d| d.insert_temp(egui::Id::new(HOST_ACTION), action));

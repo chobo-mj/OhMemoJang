@@ -330,6 +330,72 @@ fn typing_there_changes_the_memo_itself_and_is_saved() {
     assert!(restored.studio.windows.is_empty());
 }
 
+/// The text has what it has in a sticker: its menu, the find bar and Escape.
+/// Below it there are the tabs, and no tools for letters.
+#[test]
+fn the_text_is_that_of_a_sticker_without_the_row_of_tools() {
+    let mut a = app();
+    a.data.notes[0].body = "Quarterly draft".into();
+    a.select_dock_note(0);
+    let ctx = egui::Context::default();
+    let size = Vec2::new(390., 660.);
+    let _ = draw(&mut a, &ctx, size, vec![]);
+    let texts = draw(&mut a, &ctx, size, vec![]);
+    assert!(find(&texts, "본문").is_some(), "its tabs");
+    assert!(!texts.iter().any(|t| t.text == "10"), "the size of letters");
+    let at = find(&texts, "Quarterly draft").unwrap().rect.min + Vec2::new(5., 6.);
+    let press = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    for events in [
+        vec![egui::Event::PointerMoved(at), press(true)],
+        vec![press(false)],
+    ] {
+        let _ = draw(&mut a, &ctx, size, events);
+    }
+    let _ = draw(&mut a, &ctx, size, vec![]);
+    let menu = draw(&mut a, &ctx, size, vec![]);
+    for entry in ["글꼴…", "일정 설정…", "알람 설정…", "스티커로 꺼내기"] {
+        assert!(find(&menu, entry).is_some(), "{entry}");
+    }
+    for entry in ["투명도", "스티커 정렬"] {
+        assert!(find(&menu, entry).is_none(), "{entry} is about a sticker");
+    }
+    // What was chosen there: the menu is a window of its own.
+    let chosen = egui::Id::new(crate::composer::HOST_ACTION);
+    let take_out = crate::composer::HostAction::TakeOut;
+    ctx.data_mut(|d| d.insert_temp(chosen, take_out));
+    let _ = draw(&mut a, &ctx, size, vec![]);
+    assert!(a.studio.windows.get(&0).is_some_and(|w| w.open));
+    assert_eq!(a.project_dock.selected, None);
+
+    // The find bar opens over the text, and Escape closes it.
+    a.select_dock_note(0);
+    let key = |key, modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    let ctx = egui::Context::default();
+    let _ = draw(&mut a, &ctx, size, vec![]);
+    let search = vec![key(egui::Key::F, egui::Modifiers::CTRL)];
+    let _ = draw(&mut a, &ctx, size, search);
+    assert!(a.project_dock.find.is_some());
+    let texts = draw(&mut a, &ctx, size, vec![]);
+    let (bar, text) = (find(&texts, "찾을 말"), find(&texts, "Quarterly draft"));
+    assert!(bar.unwrap().rect.bottom() < text.unwrap().rect.top());
+    let escape = vec![key(egui::Key::Escape, egui::Modifiers::NONE)];
+    let _ = draw(&mut a, &ctx, size, escape);
+    let _ = draw(&mut a, &ctx, size, vec![]);
+    assert!(a.project_dock.find.is_none());
+    assert_eq!(a.project_dock.selected, Some(0), "the memo stays");
+}
+
 #[test]
 fn a_row_opens_its_memo_and_its_check_completes_it() {
     let mut a = app();

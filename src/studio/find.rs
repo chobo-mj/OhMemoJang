@@ -19,12 +19,12 @@ pub(crate) struct Find {
     replaced: usize,
 }
 
-impl Window {
+impl Find {
     /// Opens the bar with what is selected in the memo, or takes the user
     /// back to it.
-    pub(super) fn open_find(&mut self, doc: &crate::composer::Document, replacing: bool) {
+    pub(crate) fn open(find: &mut Option<Self>, doc: &crate::composer::Document, replacing: bool) {
         let selected = doc.selected_text();
-        let bar = self.find.get_or_insert_with(Find::default);
+        let bar = find.get_or_insert_with(Find::default);
         if !selected.is_empty() && !selected.contains('\n') && selected.chars().count() < 60 {
             bar.query = selected;
             bar.at = 0;
@@ -32,20 +32,29 @@ impl Window {
         bar.replacing |= replacing;
         bar.take_keyboard = true;
     }
+    /// Escape closes the bar first; the memo stays.
+    pub(crate) fn escape(&mut self) {
+        self.close = true;
+    }
 }
 
 impl App {
-    /// Draws the bar, if it is open, above the text of memo `i`.
-    pub(super) fn memo_find(
+    /// Draws the bar, if it is open, above the text of memo `i`: at the top
+    /// of what is left of its window, or of `inside`.
+    pub(crate) fn memo_find(
         &mut self,
         ctx: &egui::Context,
+        inside: Option<&mut egui::Ui>,
         i: usize,
-        w: &mut Window,
+        find: &mut Option<Find>,
         paper: Color32,
     ) {
         let doc = &mut self.data.notes[i].document;
-        let Some(bar) = &mut w.find else {
-            doc.found = Default::default();
+        let Some(bar) = find else {
+            // It can be open in two windows, and is searched in one of them.
+            if doc.used_here(ctx) {
+                doc.found = Default::default();
+            }
             return;
         };
         let tab = doc.active.min(doc.tabs.len().saturating_sub(1));
@@ -75,96 +84,100 @@ impl App {
             .filter(|(_, n)| *n > 0)
             .collect();
         let (mut step, mut replace, mut all) = (0isize, false, false);
-        egui::TopBottomPanel::top(egui::Id::new(("memo_find", i)))
+        let place = egui::TopBottomPanel::top(egui::Id::new(("memo_find", i)))
             .show_separator_line(false)
             .frame(
                 egui::Frame::NONE
                     .fill(paper)
                     .inner_margin(egui::Margin::symmetric(12, 3)),
-            )
-            .show(ctx, |ui| {
-                paper_style(ui, paper);
-                ui.spacing_mut().item_spacing = Vec2::new(4., 4.);
-                let field = |ui: &mut egui::Ui, text: &mut String, id, hint: &str, right: f32| {
-                    let width = (ui.available_width() - right).max(50.);
-                    ui.add(
-                        egui::TextEdit::singleline(text)
-                            .id(id)
-                            .hint_text(hint)
-                            .desired_width(width - 12.)
-                            .margin(egui::Margin::symmetric(6, 4))
-                            .background_color(Color32::from_white_alpha(150)),
-                    )
-                };
-                ui.horizontal(|ui| {
-                    let r = field(ui, &mut bar.query, query_id, "찾을 말", 156.);
-                    if std::mem::take(&mut bar.take_keyboard) {
-                        r.request_focus();
-                    }
-                    if r.changed() {
-                        bar.at = 0;
-                        doc.found.follow = true;
-                    }
-                    if r.lost_focus() && ui.input(|v| v.key_pressed(egui::Key::Enter)) {
-                        step = if ui.input(|v| v.modifiers.shift) {
-                            -1
-                        } else {
-                            1
-                        };
-                        // Enter goes on to the next one: the field keeps it.
-                        r.request_focus();
-                    }
-                    let count = match (bar.query.is_empty(), ranges.len(), others.len()) {
-                        (true, ..) => String::new(),
-                        (_, 0, 0) => "없음".into(),
-                        (_, 0, _) => "다른 탭".into(),
-                        (_, n, _) => format!("{}/{n}", bar.at.min(n - 1) + 1),
-                    };
-                    let (place, r) = ui.allocate_exact_size(Vec2::new(44., 22.), Sense::hover());
-                    if !others.is_empty() {
-                        let more: usize = others.iter().map(|(_, n)| n).sum();
-                        r.on_hover_text(format!("다른 탭에 {more}개 더 있어요 · Enter로 넘어가요"));
-                    }
-                    ui.painter().text(
-                        place.center(),
-                        egui::Align2::CENTER_CENTER,
-                        count,
-                        egui::FontId::proportional(11.5),
-                        ui.visuals().weak_text_color(),
-                    );
-                    use crate::icons::{small_icon, Icon};
-                    if small_icon(ui, Icon::ChevronUp, "앞의 것  Shift+Enter").clicked() {
-                        step = -1;
-                    }
-                    if small_icon(ui, Icon::ChevronDown, "다음 것  Enter").clicked() {
-                        step = 1;
-                    }
-                    let swap = format!(
-                        "바꾸기  {}",
-                        crate::keys::combo(crate::keys::Action::Replace)
-                    );
-                    if small_icon(ui, Icon::Edit, &swap).clicked() {
-                        bar.replacing = !bar.replacing;
-                    }
-                    close |= small_icon(ui, Icon::Close, "닫기  Esc").clicked();
-                });
-                if bar.replacing {
-                    ui.horizontal(|ui| {
-                        let r = field(ui, &mut bar.with, with_id, "바꿀 말", 112.);
-                        if r.lost_focus() && ui.input(|v| v.key_pressed(egui::Key::Enter)) {
-                            replace = true;
-                            r.request_focus();
-                        }
-                        ui.add_enabled_ui(!ranges.is_empty(), |ui| {
-                            replace |= ui.button("바꾸기").clicked();
-                            all = ui
-                                .button("모두")
-                                .on_hover_text("찾은 것을 모두 바꿔요")
-                                .clicked();
-                        });
-                    });
+            );
+        let draw = |ui: &mut egui::Ui| {
+            paper_style(ui, paper);
+            ui.spacing_mut().item_spacing = Vec2::new(4., 4.);
+            let field = |ui: &mut egui::Ui, text: &mut String, id, hint: &str, right: f32| {
+                let width = (ui.available_width() - right).max(50.);
+                ui.add(
+                    egui::TextEdit::singleline(text)
+                        .id(id)
+                        .hint_text(hint)
+                        .desired_width(width - 12.)
+                        .margin(egui::Margin::symmetric(6, 4))
+                        .background_color(Color32::from_white_alpha(150)),
+                )
+            };
+            ui.horizontal(|ui| {
+                let r = field(ui, &mut bar.query, query_id, "찾을 말", 156.);
+                if std::mem::take(&mut bar.take_keyboard) {
+                    r.request_focus();
                 }
+                if r.changed() {
+                    bar.at = 0;
+                    doc.found.follow = true;
+                }
+                if r.lost_focus() && ui.input(|v| v.key_pressed(egui::Key::Enter)) {
+                    step = if ui.input(|v| v.modifiers.shift) {
+                        -1
+                    } else {
+                        1
+                    };
+                    // Enter goes on to the next one: the field keeps it.
+                    r.request_focus();
+                }
+                let count = match (bar.query.is_empty(), ranges.len(), others.len()) {
+                    (true, ..) => String::new(),
+                    (_, 0, 0) => "없음".into(),
+                    (_, 0, _) => "다른 탭".into(),
+                    (_, n, _) => format!("{}/{n}", bar.at.min(n - 1) + 1),
+                };
+                let (place, r) = ui.allocate_exact_size(Vec2::new(44., 22.), Sense::hover());
+                if !others.is_empty() {
+                    let more: usize = others.iter().map(|(_, n)| n).sum();
+                    r.on_hover_text(format!("다른 탭에 {more}개 더 있어요 · Enter로 넘어가요"));
+                }
+                ui.painter().text(
+                    place.center(),
+                    egui::Align2::CENTER_CENTER,
+                    count,
+                    egui::FontId::proportional(11.5),
+                    ui.visuals().weak_text_color(),
+                );
+                use crate::icons::{small_icon, Icon};
+                if small_icon(ui, Icon::ChevronUp, "앞의 것  Shift+Enter").clicked() {
+                    step = -1;
+                }
+                if small_icon(ui, Icon::ChevronDown, "다음 것  Enter").clicked() {
+                    step = 1;
+                }
+                let swap = format!(
+                    "바꾸기  {}",
+                    crate::keys::combo(crate::keys::Action::Replace)
+                );
+                if small_icon(ui, Icon::Edit, &swap).clicked() {
+                    bar.replacing = !bar.replacing;
+                }
+                close |= small_icon(ui, Icon::Close, "닫기  Esc").clicked();
             });
+            if bar.replacing {
+                ui.horizontal(|ui| {
+                    let r = field(ui, &mut bar.with, with_id, "바꿀 말", 112.);
+                    if r.lost_focus() && ui.input(|v| v.key_pressed(egui::Key::Enter)) {
+                        replace = true;
+                        r.request_focus();
+                    }
+                    ui.add_enabled_ui(!ranges.is_empty(), |ui| {
+                        replace |= ui.button("바꾸기").clicked();
+                        all = ui
+                            .button("모두")
+                            .on_hover_text("찾은 것을 모두 바꿔요")
+                            .clicked();
+                    });
+                });
+            }
+        };
+        match inside {
+            Some(ui) => place.show_inside(ui, draw),
+            None => place.show(ctx, draw),
+        };
         if close {
             // The keyboard goes back to the text, at what was found.
             doc.requested_tab = Some(tab);
@@ -175,7 +188,7 @@ impl App {
                     .unwrap_or_else(|| doc.selection_range()),
             );
             doc.found = Default::default();
-            w.find = None;
+            *find = None;
             return;
         }
         let now = ctx.input(|v| v.time);
@@ -265,7 +278,7 @@ mod tests {
             let (app, w) = (&mut self.app, &mut self.w);
             let _ = self.ctx.run(input, |ctx| {
                 app.memo_shortcuts(ctx, 0, w);
-                app.memo_find(ctx, 0, w, Color32::WHITE);
+                app.memo_find(ctx, None, 0, &mut w.find, Color32::WHITE);
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let n = &mut app.data.notes[0];
                     crate::composer::content(ui, &mut n.body, &mut n.document, "find_test");

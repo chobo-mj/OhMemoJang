@@ -4,7 +4,7 @@ mod menu;
 use crate::icons::{icon_button, Icon};
 use crate::*;
 use egui::{Pos2, Rect, Sense};
-use find::Find;
+pub(crate) use find::Find;
 pub(crate) use menu::menu_window;
 use menu::{open_menu, toggle_menu, Menu, MenuKind};
 use std::collections::BTreeMap;
@@ -1007,6 +1007,24 @@ impl App {
     }
     /// Opens the "글꼴" dialog for memo `i`, near the pointer, on what is
     /// selected in it now.
+    /// Does what was chosen in the menu of a memo's text.
+    pub(crate) fn memo_action(
+        &mut self,
+        ctx: &egui::Context,
+        i: usize,
+        action: crate::composer::HostAction,
+    ) {
+        use crate::composer::HostAction;
+        match action {
+            HostAction::Schedule => self.open_schedule(i),
+            HostAction::Alarm => self.open_reminder(i),
+            HostAction::Trash => self.trash_note(i),
+            HostAction::Purge => self.request_purge(i),
+            HostAction::Font => self.open_font_dialog(ctx, i),
+            // About the window the memo is in: for whoever has that.
+            HostAction::StickerMenu | HostAction::TakeOut => {}
+        }
+    }
     pub fn open_font_dialog(&mut self, ctx: &egui::Context, i: usize) {
         let doc = &self.data.notes[i].document;
         let choice = doc.font_choice();
@@ -1948,7 +1966,7 @@ impl App {
                                 self.note_editor(ui, write);
                             }
                         });
-                    self.memo_find(ctx, i, &mut w, paper);
+                    self.memo_find(ctx, None, i, &mut w.find, paper);
                     let width = ctx
                         .input(|v| v.viewport().inner_rect.map(|r| r.width()))
                         .unwrap_or(size.x);
@@ -2075,20 +2093,12 @@ impl App {
                                 p
                             });
                             match picked {
-                                Some(crate::composer::HostAction::Schedule) => {
-                                    self.open_schedule(i)
-                                }
-                                Some(crate::composer::HostAction::Alarm) => self.open_reminder(i),
                                 Some(crate::composer::HostAction::StickerMenu) => {
                                     open_menu(ctx, &mut w)
                                 }
-                                Some(crate::composer::HostAction::Trash) => {
-                                    self.trash_note(i);
-                                    w.open = false;
-                                }
-                                Some(crate::composer::HostAction::Purge) => self.request_purge(i),
-                                Some(crate::composer::HostAction::Font) => {
-                                    self.open_font_dialog(ctx, i)
+                                Some(action) => {
+                                    w.open &= action != crate::composer::HostAction::Trash;
+                                    self.memo_action(ctx, i, action);
                                 }
                                 None => {}
                             }
@@ -2333,7 +2343,7 @@ impl App {
             toggle_menu(ctx, w, MenuKind::Project, at);
         }
         if (find || replace) && open {
-            w.open_find(&self.data.notes[i].document, replace);
+            Find::open(&mut w.find, &self.data.notes[i].document, replace);
         }
         // Leave Escape available for egui menu buttons, which close their own
         // menu state after this header handles the sticker shortcuts. The
@@ -2344,7 +2354,7 @@ impl App {
         {
             // The find bar goes first; the memo stays.
             if let Some(bar) = &mut w.find {
-                bar.close = true;
+                bar.escape();
                 return;
             }
             if self

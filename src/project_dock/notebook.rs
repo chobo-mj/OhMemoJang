@@ -191,10 +191,10 @@ impl App {
     /// time of the second click of a double click: that one still takes it
     /// out as a sticker, and never reaches the memo.
     fn dock_second_click(&mut self, ui: &mut egui::Ui, page: Rect) {
-        const SOON: f64 = 0.35;
         let Some((id, at)) = self.project_dock.clicked else {
             return;
         };
+        let soon = ui.ctx().options(|o| o.input_options.max_double_click_delay) + 0.05;
         let (now, double) = ui.input(|i| {
             let primary = egui::PointerButton::Primary;
             (i.time, i.pointer.button_double_clicked(primary))
@@ -202,11 +202,11 @@ impl App {
         if double {
             self.project_dock.clicked = None;
             self.take_out_dock_note(id);
-        } else if now - at > SOON {
+        } else if now - at > soon {
             self.project_dock.clicked = None;
         } else {
             ui.interact(page, ui.id().with("dock_shield"), Sense::click_and_drag());
-            let left = std::time::Duration::from_secs_f64(SOON - (now - at) + 0.01);
+            let left = std::time::Duration::from_secs_f64(soon - (now - at) + 0.01);
             ui.ctx().request_repaint_after(left);
         }
     }
@@ -283,13 +283,15 @@ impl App {
         look::divider(ui);
         let prefs = &mut self.project_dock.prefs;
         let done = look::toggle_row(ui, &mut prefs.show_completed, "완료한 메모도 보기", "");
-        let inline = look::toggle_row(
+        let mut stickers = !prefs.inline_edit;
+        let how = look::toggle_row(
             ui,
-            &mut prefs.inline_edit,
-            "여기서 바로 고치기",
-            "끄면 메모를 누를 때 스티커로 나와요",
+            &mut stickers,
+            "메모를 항상 스티커로 열기",
+            "끄면 수첩 안에서 보고 고쳐요",
         );
-        if done.changed() || inline.changed() {
+        prefs.inline_edit = !stickers;
+        if done.changed() || how.changed() {
             self.reconcile_dock_editor();
             self.saving.request();
         }
@@ -595,8 +597,9 @@ impl App {
         let edge = Stroke::new(1_f32, look::t(ui).line);
         ui.painter()
             .rect(full, 12., paper, edge, StrokeKind::Inside);
+        // The text is as far from the edges as in a sticker.
         let inner =
-            Rect::from_min_max(full.min + Vec2::new(12., 7.), full.max - Vec2::new(10., 8.));
+            Rect::from_min_max(full.min + Vec2::new(14., 7.), full.max - Vec2::new(14., 6.));
         let mut page = ui.new_child(
             UiBuilder::new()
                 .max_rect(inner)
@@ -610,6 +613,7 @@ impl App {
         let locked = self.data.notes[id].locked;
         let write = std::mem::take(&mut self.project_dock.write_title);
         let mut act = None;
+        let mut picked = None;
         let mut titled = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
@@ -620,7 +624,8 @@ impl App {
                 act = Some(0);
             }
             let n = &mut self.data.notes[id];
-            let width = (ui.available_width() - 60.).max(40.);
+            let icons = if inner.width() >= 300. { 4. } else { 3. };
+            let width = (ui.available_width() - 30. * icons).max(40.);
             if locked {
                 // As much as the field takes with its margins.
                 let size = Vec2::new(width + 8., 26.);
@@ -646,6 +651,13 @@ impl App {
                 }
                 titled = title.changed();
             }
+            // The text's own menu has the alarm as well.
+            if icons > 3. && icons::icon_button_sized(ui, Icon::Alarm, "알람", 26.).clicked() {
+                act = Some(3);
+            }
+            if icons::icon_button_sized(ui, Icon::Calendar, "일정", 26.).clicked() {
+                act = Some(4);
+            }
             if icons::icon_button_sized(ui, Icon::Sticky, "스티커로 꺼내기", 26.).clicked() {
                 act = Some(1);
             }
@@ -670,33 +682,7 @@ impl App {
             ui.add_space(1.);
             look::divider(ui);
             ui.add_space(2.);
-            let n = &mut self.data.notes[id];
-            // In a low window the text needs the place of the tools.
-            n.document.toolbar_visible = ui.available_height() >= 170.;
-            let corner = 60.;
-            composer::show_with(
-                ui,
-                &mut n.body,
-                &mut n.document,
-                ("project-dock", id),
-                corner,
-            );
-            let area = ui.min_rect();
-            let place = Rect::from_min_max(
-                Pos2::new(inner.right() - corner, area.bottom() - 28.),
-                Pos2::new(inner.right(), area.bottom()),
-            );
-            ui.allocate_new_ui(UiBuilder::new().max_rect(place), |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.;
-                    if icons::icon_button(ui, Icon::Alarm, "알람").clicked() {
-                        act = Some(3);
-                    }
-                    if icons::icon_button(ui, Icon::Calendar, "일정").clicked() {
-                        act = Some(4);
-                    }
-                });
-            });
+            picked = self.dock_text(ui, id, paper);
             let project = self.data.notes[id].project;
             self.consume_body_project(id);
             let filed = self.data.notes[id].project;
@@ -712,6 +698,11 @@ impl App {
                 self.name_by_first_line(id);
             }
         }
+        match picked {
+            Some(composer::HostAction::TakeOut) => act = Some(1),
+            Some(action) => self.memo_action(ui.ctx(), id, action),
+            None => {}
+        }
         match act {
             Some(0) => self.tick_dock_note(ui.ctx(), id, day, done),
             Some(1) => self.take_out_dock_note(id),
@@ -720,6 +711,53 @@ impl App {
             Some(4) => self.open_schedule(id),
             _ => {}
         }
+    }
+}
+
+impl App {
+    /// The text of the open memo with its tabs below it: everything in it is
+    /// done as in a sticker, with the same menu, find bar and tools beside
+    /// what is selected. Only the row of tools for letters is left out.
+    fn dock_text(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: usize,
+        paper: Color32,
+    ) -> Option<composer::HostAction> {
+        use crate::keys::{consume, Action};
+        let ctx = ui.ctx().clone();
+        let mut find = std::mem::take(&mut self.project_dock.find);
+        let (search, replace) =
+            ctx.input_mut(|v| (consume(v, Action::Find), consume(v, Action::Replace)));
+        if search || replace {
+            crate::studio::Find::open(&mut find, &self.data.notes[id].document, replace);
+        }
+        let escape = ctx.input(|v| v.key_pressed(egui::Key::Escape) && v.modifiers.is_none());
+        if let Some(bar) = find.as_mut().filter(|_| escape) {
+            if !self.data.notes[id].document.takes_escape() {
+                bar.escape();
+            }
+        }
+        self.memo_find(&ctx, Some(ui), id, &mut find, paper);
+        self.project_dock.find = find;
+        let flags = [
+            composer::HOST_STYLE,
+            composer::HOST_MENU,
+            composer::HOST_NOTEBOOK,
+        ]
+        .map(egui::Id::new);
+        ui.data_mut(|d| flags.into_iter().for_each(|f| d.insert_temp(f, true)));
+        let n = &mut self.data.notes[id];
+        n.document.toolbar_visible = false;
+        let salt = ("project-dock", id);
+        composer::show_with(ui, &mut n.body, &mut n.document, salt, 0.);
+        let action = egui::Id::new(composer::HOST_ACTION);
+        ui.data_mut(|d| {
+            flags.into_iter().for_each(|f| d.remove::<bool>(f));
+            let picked = d.get_temp::<composer::HostAction>(action);
+            d.remove::<composer::HostAction>(action);
+            picked
+        })
     }
 }
 

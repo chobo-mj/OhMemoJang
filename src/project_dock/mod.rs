@@ -68,6 +68,8 @@ pub(crate) struct Dock {
     /// The row clicked last, and when: a second click soon after is still
     /// meant for it, although the memo that opened now lies there.
     clicked: Option<(usize, f64)>,
+    /// The find bar over the open memo.
+    find: Option<crate::studio::Find>,
     /// It comes to the front.
     focus: bool,
     /// The last frame its window was there.
@@ -203,6 +205,7 @@ impl App {
         if dock.selected == id {
             return;
         }
+        dock.find = None;
         if let Some(before) = std::mem::replace(&mut dock.selected, id) {
             self.name_by_first_line(before);
         }
