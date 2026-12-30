@@ -778,6 +778,46 @@ pub(super) mod tests {
         }
     }
 
+    #[test]
+    fn the_wheel_scrolls_the_memo_and_with_shift_the_table() {
+        let after = "\n뒤".repeat(40);
+        let mut d = Desk::new("앞\n", Table::new(4, 6), &after, Vec2::new(420., 420.));
+        let left = || TABLE_LEFT.with(|l| l.get());
+        for y in [20., 4. * 33. + 8.] {
+            let (over, was) = (d.grid().left_top() + Vec2::new(60., y), left());
+            let top = d.grid().top();
+            d.wheel(over, -20.);
+            assert_eq!((left(), d.grid().top()), (was, top - 20.));
+            d.wheel(over, 20.);
+            for _ in 0..7 {
+                d.frame(vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0., -20.),
+                    modifiers: Modifiers::SHIFT,
+                }]);
+            }
+            for _ in 0..20 {
+                d.frame(vec![]);
+            }
+            assert!(left() < was - 20., "{} {was}", left());
+            assert_eq!(d.grid().top(), top);
+        }
+    }
+
+    /// A new tab is written in at once, and one that is chosen as well.
+    #[test]
+    fn the_tabs_give_the_keyboard_to_their_text() {
+        let mut d = Desk::new("앞\n", Table::new(1, 1), "", Vec2::new(420., 420.));
+        d.click(egui::pos2(58., 366.));
+        assert_eq!(d.doc.tabs.len(), 2, "the button for a new tab");
+        d.text("새 글");
+        assert_eq!(d.doc.tabs[1].body, "새 글");
+        d.click(egui::pos2(28., 366.));
+        assert_eq!(d.doc.active, 0);
+        d.text("가");
+        assert!(d.body.contains('가'));
+    }
+
     /// A picture above a table, where the picture is, and the bar of the table.
     fn with_picture() -> (Desk, egui::Pos2, egui::LayerId) {
         let mut d = Desk::new("앞\n\n\n", Table::new(2, 2), "\n뒤", Vec2::new(420., 420.));

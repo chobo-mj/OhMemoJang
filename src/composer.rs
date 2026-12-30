@@ -4044,6 +4044,7 @@ fn tabs(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
                 doc.active = i;
                 doc.leave_cells(ui.input(|i| i.time));
                 doc.selection = 0..0;
+                doc.undo_focus = true;
             }
             if r.double_clicked() {
                 doc.rename = Some(i);
@@ -4092,11 +4093,17 @@ fn tabs(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
         {
             doc.leave_cells(ui.input(|i| i.time));
             doc.add_tab();
+            // To be written in at once.
+            doc.undo_focus = true;
             // To the end.
             doc.tab_scroll = visible.len();
         }
     });
     if let Some(i) = delete {
+        doc.status = format!(
+            "‘{}’ 탭을 휴지통으로 옮겼어요",
+            short(&doc.tabs[i].title, 10)
+        );
         doc.delete_tab(i);
     }
     if let Some(i) = doc.rename {
@@ -4126,6 +4133,10 @@ fn tabs(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
             );
             if !open {
                 doc.rename = None;
+            }
+            // Without a name there would be nothing to click.
+            if doc.rename.is_none() && doc.tabs[i].title.trim().is_empty() {
+                doc.tabs[i].title = format!("탭 {}", i + 1);
             }
         } else {
             doc.rename = None;
