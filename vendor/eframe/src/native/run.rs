@@ -288,8 +288,9 @@ impl<T: WinitApp> WinitAppWrapper<T> {
                 if let Some(window) = self.winit_app.window(*window_id) {
                     log::trace!("request_redraw for {window_id:?}");
                     window.request_redraw();
-                    // Hidden and minimized windows are never told to paint.
-                    if window.is_visible() != Some(false) && window.is_minimized() != Some(true) {
+                    // Hidden windows are never told to paint. Minimized ones are,
+                    // and the host of all others must go on when it is one.
+                    if window.is_visible() != Some(false) {
                         self.asked.note(*window_id, now);
                     } else {
                         self.asked.painted(*window_id);

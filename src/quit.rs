@@ -159,7 +159,8 @@ impl Quit {
         let (tell, told) = std::sync::mpsc::channel();
         let _ = std::thread::Builder::new().spawn(move || {
             let version = env!("CARGO_PKG_VERSION");
-            crate::system::log_line("crash.log", &format!("{version} 종료: {why} 강제로 끝냄"));
+            let line = format!("{version} 종료: {why} 강제로 끝냄");
+            crate::system::log_last_line("crash.log", &line);
             let _ = tell.send(());
         });
         let _ = told.recv_timeout(Duration::from_millis(500));

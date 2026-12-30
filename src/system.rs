@@ -334,6 +334,19 @@ pub fn log_line(file: &str, line: &str) {
     let _ = std::fs::write(&path, text);
 }
 
+/// The same for a process that may be ended at any moment: nothing but the
+/// line is written, so what the file holds stays.
+pub fn log_last_line(file: &str, line: &str) {
+    use std::io::Write;
+    let Some(dir) = log_dir() else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    let mut open = std::fs::OpenOptions::new();
+    if let Ok(mut file) = open.create(true).append(true).open(dir.join(file)) {
+        let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+        let _ = file.write_all(format!("{stamp} {line}\n").as_bytes());
+    }
+}
+
 /// A crash is written to `logs\crash.log` before the program ends, so a
 /// start that fails without a window (at sign-in, say) can be told apart.
 pub fn log_crashes() {

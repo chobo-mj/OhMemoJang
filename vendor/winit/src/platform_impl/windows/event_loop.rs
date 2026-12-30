@@ -2714,12 +2714,15 @@ unsafe fn public_window_callback_inner(
                 });
                 result = ProcResult::Value(0);
             } else if msg == TASKBAR_CREATED.get() {
-                let window_state = userdata.window_state_lock();
-                // OhMemoJang: a window made a tool window later has no button either.
+                // OhMemoJang: the lock is let go before Explorer is asked. While this thread waits
+                // for the answer it is sent other messages (another work area or scale) that
+                // take the same lock: the program stood still for good.
+                let skip = userdata.window_state_lock().skip_taskbar;
+                // A window made a tool window later has no button either.
                 let tool = unsafe { super::get_window_long(window, GWL_EXSTYLE) } as u32
                     & WS_EX_TOOLWINDOW
                     != 0;
-                unsafe { set_skip_taskbar(window, window_state.skip_taskbar || tool) };
+                unsafe { set_skip_taskbar(window, skip || tool) };
                 result = ProcResult::DefWindowProc(wparam);
             } else {
                 result = ProcResult::DefWindowProc(wparam);

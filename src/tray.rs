@@ -295,8 +295,9 @@ mod tests {
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-        EnumThreadWindows, GetClassNameW, IsWindowVisible, PostMessageW, SetWindowLongPtrW,
-        TrackPopupMenu, GWLP_WNDPROC, MF_STRING, WM_APP, WM_CANCELMODE, WS_POPUP,
+        EnumThreadWindows, GetClassNameW, IsIconic, IsWindowVisible, PostMessageW,
+        SetWindowLongPtrW, ShowWindowAsync, TrackPopupMenu, GWLP_WNDPROC, MF_STRING,
+        SW_SHOWMINNOACTIVE, WM_APP, WM_CANCELMODE, WS_POPUP,
     };
     use winit::platform::windows::EventLoopBuilderExtWindows;
 
@@ -391,6 +392,11 @@ mod tests {
                 "OhMemoJang test",
                 options,
                 Box::new(move |cc| {
+                    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                    let host = match cc.window_handle().map(|h| h.as_raw()) {
+                        Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+                        _ => 0,
+                    };
                     let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
                     // SAFETY: a window of this thread, which outlives its use.
                     let (window, thread) = unsafe {
@@ -411,13 +417,13 @@ mod tests {
                         SetWindowLongPtrW(window, GWLP_WNDPROC, menu_owner as *const () as isize);
                         (window as isize, GetCurrentThreadId())
                     };
-                    let _ = tell.send((cc.egui_ctx.clone(), window, thread));
+                    let _ = tell.send((cc.egui_ctx.clone(), host, window, thread));
                     Ok(Box::new(program))
                 }),
             )
             .is_ok()
         });
-        let Ok((ctx, window, thread)) = started.recv_timeout(Duration::from_secs(30)) else {
+        let Ok((ctx, host, window, thread)) = started.recv_timeout(Duration::from_secs(30)) else {
             println!("no desktop to show a window on");
             return;
         };
@@ -425,7 +431,16 @@ mod tests {
         let post = |msg| unsafe { PostMessageW(window as HWND, msg, 0, 0) };
         let seen = || frames.load(SeqCst);
         assert!(within(Duration::from_secs(20), || seen() > 0));
-        for _ in 0..3 {
+        for round in 0..4 {
+            // A minimized host is told to paint as well, and loses it as well.
+            if round == 2 {
+                let host = host as HWND;
+                // SAFETY: as above.
+                unsafe { ShowWindowAsync(host, SW_SHOWMINNOACTIVE) };
+                assert!(within(Duration::from_secs(10), || unsafe {
+                    IsIconic(host) != 0
+                }));
+            }
             // At rest first: a frame that comes anyway would hide the loss.
             let mut before = u32::MAX;
             assert!(within(Duration::from_secs(20), || {
@@ -444,7 +459,7 @@ mod tests {
             assert!(within(Duration::from_secs(10), || !menu_open(thread)));
             assert!(
                 within(Duration::from_secs(10), || seen() > before),
-                "the frame asked for while the menu was open never came"
+                "round {round}: the frame asked for while the menu was open never came"
             );
         }
         quit.store(true, SeqCst);
