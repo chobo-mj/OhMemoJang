@@ -59,6 +59,8 @@ pub enum Icon {
     /// An arrow to the edge of the screen: hide there; and away from it.
     EdgeIn,
     EdgeOut,
+    /// The same at a left edge.
+    EdgeOutLeft,
     /// A folder with a plus: new folder / new subfolder.
     FolderPlus,
     /// Lines of falling length beside a down arrow: sort order.
@@ -722,6 +724,11 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             line((19.5, 4.5), (19.5, 19.5));
             line((4.8, 12.), (15.2, 12.));
             path(&[(9., 7.8), (4.8, 12.), (9., 16.2)]);
+        }
+        Icon::EdgeOutLeft => {
+            line((4.5, 4.5), (4.5, 19.5));
+            line((8.8, 12.), (19.2, 12.));
+            path(&[(15., 7.8), (19.2, 12.), (15., 16.2)]);
         }
         Icon::Detach => {
             path(&[(14., 4.), (20., 4.), (20., 10.)]);

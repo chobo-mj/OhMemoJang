@@ -810,7 +810,11 @@ impl App {
                 .then(|| Act::Hide(crate::win_style::window_rect(ui.ctx())));
         }
         let keep = self.studio.edge.panels.out[panel as usize].keep;
-        let out = icons::icon_button_sized(ui, Icon::EdgeOut, "화면 끝에서 꺼내기", 32.);
+        let icon = match self.studio.edge.edge_of(panel) {
+            Some((_, Side::Left)) => Icon::EdgeOutLeft,
+            _ => Icon::EdgeOut,
+        };
+        let out = icons::icon_button_sized(ui, icon, "화면 끝에서 꺼내기", 32.);
         let kept = icons::toggle_icon_sized(ui, Icon::Pin, "열어 두기", keep, 32.);
         if out.clicked() {
             Some(Act::TakeOut)

@@ -198,7 +198,7 @@ App
 ## 8. 테스트와 검증
 
 - **화면 그림(`picture.rs`):** 창을 띄우지 않고 프로그램의 화면을 실제 글꼴과 그리기로 `target/pictures`에 PNG로 남긴다. `cargo test main_screens -- --ignored`. 화면을 고친 테스트마다 이런 그림 테스트(`#[ignore]`)를 둔다.
-- **단위 테스트(`cargo test`, 980여 개):** 일정·반복·완료, 끌어놓기, 찾아 바꾸기, 저장·복원·잠금, 알람, 클립보드 저장소, 목록, 창 순서, 화면 배치를 다룬다. `cargo test --no-default-features`는 예전 목록 화면을 검사한다.
+- **단위 테스트(`cargo test`, 1,000여 개):** 일정·반복·완료, 끌어놓기, 찾아 바꾸기, 저장·복원·잠금, 알람, 클립보드 저장소, 목록, 창 순서, 화면 배치를 다룬다. `cargo test --no-default-features`는 예전 목록 화면을 검사한다.
 - **프로그램 전체 시험(`program_tests.rs`):** 창 없이 프로그램을 통째로 돌린다. 시계는 누군가 요청한 다음 프레임으로 건너뛰므로, 가만히 있을 때 몇 번 깨어나는지 셀 수 있다. 손으로 돌리는 `random_use_of_the_whole_program`(`SEED`, `RUNS`, `STEPS`)은 아무 조작이나 하면서 멈춤·잃은 데이터·쉬지 않는 화면을 찾는다.
 - **정적 검사:** `cargo clippy --all-targets -- -D warnings`와 `cargo fmt --all --check`. 릴리즈 작업도 같은 검사를 한다.
 - **수동 검증:** 실제 Windows PC에서 확인하고 결과를 `docs/WORKLOG-*.md`에 남긴다. `OHMEMOJANG_SANDBOX=1`과 별도 `APPDATA`·`LOCALAPPDATA`로 시작하면 사용자의 데이터·레지스트리·시작 메뉴·전역 단축키를 건드리지 않는 시험용 복사본이 뜬다.
