@@ -36,8 +36,8 @@ struct Windows {
     shown: Vec<ViewportId>,
     /// What each was made as: another value of some makes the window anew.
     made: HashMap<ViewportId, egui::ViewportBuilder>,
-    /// The frame in which each was there last.
-    seen: HashMap<ViewportId, u64>,
+    /// The frame in which each was there last, and when that was.
+    seen: HashMap<ViewportId, (u64, f64)>,
     frame: u64,
     /// What flickers or costs Windows something: windows made anew or gone
     /// for a frame or two, and what was asked of them (when, which, what).
@@ -50,6 +50,8 @@ struct Windows {
     /// And what is written in it.
     texts: HashMap<ViewportId, Vec<(String, Rect)>>,
     time: f64,
+    /// When the last frame was: what it asked for counts from then.
+    drawn: f64,
 }
 
 impl Windows {
@@ -156,6 +158,18 @@ impl Program {
     pub fn time(&self) -> f64 {
         self.windows.borrow().time
     }
+    /// The window with the keyboard, unless another program has it.
+    pub fn keys(&self) -> Option<ViewportId> {
+        self.windows.borrow().keys
+    }
+    /// The user pulls a window to this size.
+    pub fn resize(&mut self, window: ViewportId, size: Vec2) {
+        self.windows.borrow_mut().size.insert(window, size);
+    }
+    /// Windows that blinked or were made anew.
+    pub fn trouble(&self) -> Vec<String> {
+        self.windows.borrow().trouble.clone()
+    }
     pub fn give_keys(&mut self, window: Option<ViewportId>) {
         self.windows.borrow_mut().keys = window;
     }
@@ -179,6 +193,12 @@ impl Program {
         let found = (all.iter().rev().find(|n| n.0 == name))
             .or_else(|| all.iter().rev().find(|n| n.0.starts_with(&explained)))?;
         Some(found.1.center())
+    }
+    /// All places of this name in a window.
+    pub fn find_all(&self, window: ViewportId, name: &str) -> Vec<Pos2> {
+        let w = self.windows.borrow();
+        let all = w.names.get(&window).into_iter().flatten();
+        all.filter(|n| n.0 == name).map(|n| n.1.center()).collect()
     }
     /// Where something is written in a window.
     pub fn text(&self, window: ViewportId, text: &str) -> Option<Pos2> {
@@ -234,6 +254,8 @@ impl Program {
         let windows = self.windows.clone();
         windows.borrow_mut().shown.clear();
         windows.borrow_mut().frame += 1;
+        let now = self.time();
+        windows.borrow_mut().drawn = now;
         egui::Context::set_immediate_viewport_renderer(move |ctx, window| {
             let id = window.ids.this;
             let place = Id::new("eframe_place").with(id);
@@ -248,8 +270,9 @@ impl Program {
                     let what = format!("put {:?} {:?}", put.at, put.size);
                     w.asked.push((time, title.clone(), what));
                 }
-                let away = w.seen.insert(id, frame).map_or(0, |last| frame - last);
-                if (2..=3).contains(&away) {
+                let last = w.seen.insert(id, (frame, time));
+                let (away, long) = last.map_or((0, 0.), |(f, t)| (frame - f, time - t));
+                if (2..=3).contains(&away) && long < 0.3 {
                     w.trouble
                         .push(format!("{title:?} was gone for {} frames", away - 1));
                 }
@@ -278,9 +301,12 @@ impl Program {
             let mut draw = window.viewport_ui_cb;
             let out = ctx.run(input, |ctx| draw(ctx));
             let rest = Id::new("eframe_rest").with(id);
-            ctx.data_mut(|d| d.remove::<bool>(rest));
+            // One that rests still shows what it did.
+            let rests = ctx.data_mut(|d| d.remove_temp::<bool>(rest)).is_some();
             let mut w = windows.borrow_mut();
-            w.note(id, &out);
+            if !rests {
+                w.note(id, &out);
+            }
             w.obey(&out);
         });
         let input = self.windows.borrow_mut().input(ViewportId::ROOT);
@@ -322,16 +348,20 @@ impl Program {
     pub fn run(&mut self, seconds: f64) -> usize {
         let end = self.time() + seconds;
         let mut frames = 0;
-        loop {
-            let next = self.time() + self.wait();
-            if next > end {
-                self.windows.borrow_mut().time = end;
-                return frames;
-            }
-            self.windows.borrow_mut().time = next;
-            self.frame();
+        while self.step(end) {
             frames += 1;
         }
+        frames
+    }
+    /// The next frame, if one was asked for until then; else it is then.
+    pub fn step(&mut self, end: f64) -> bool {
+        let drawn = self.windows.borrow().drawn;
+        let next = (drawn + self.wait()).max(self.time());
+        self.windows.borrow_mut().time = next.min(end);
+        if next <= end {
+            self.frame();
+        }
+        next <= end
     }
 
     /// Something was done to the program: a frame, and what follows.
@@ -347,7 +377,7 @@ impl Program {
         self.run(600.)
     }
     /// What was asked of windows since.
-    fn asked(&self) -> Vec<String> {
+    pub fn asked(&self) -> Vec<String> {
         let all = self.windows.borrow();
         let each = all.asked.iter();
         each.map(|(t, w, what)| format!("{t:.2} {w:?}: {what}"))
@@ -1058,8 +1088,17 @@ fn use_at_random(seed: u64, steps: u64) {
     for step in 0..steps {
         // New windows now and then, or most of the time goes into one list.
         match dice.roll(60) {
-            0 => p.app.show_calendar(),
-            1 => p.app.open_project_dock(),
+            0 => p.app.toggle_calendar(),
+            1 => p.app.toggle_project_dock(),
+            7 => {
+                use studio::edge::{Panel, Side};
+                let panel = dice.of(&Panel::ALL);
+                let side = dice.of(&[Side::Left, Side::Right]);
+                let screen = p.app.edge_screens().into_iter().next();
+                let at = screen.as_ref().filter(|_| dice.one_in(2));
+                let put = p.app.set_panel_edge(panel, at.map(|s| (s, side)));
+                diary.0.push(format!("{panel:?} at {side:?}: {put:?}"));
+            }
             2 if !p.app.data.notes.is_empty() => {
                 let i = dice.roll(p.app.data.notes.len());
                 if !p.app.data.notes[i].deleted {

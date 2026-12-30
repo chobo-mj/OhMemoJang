@@ -404,8 +404,18 @@ pub fn double_click_time() -> f64 {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test tells where the mouse is and whether its button is down.
+    pub static HAND: std::cell::Cell<Option<((i32, i32), bool)>> = const { std::cell::Cell::new(None) };
+}
+
 /// The mouse pointer on the screen, in physical pixels.
 pub fn cursor_pos() -> Option<(i32, i32)> {
+    #[cfg(test)]
+    if let Some((at, _)) = HAND.get() {
+        return Some(at);
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::POINT;
@@ -422,6 +432,10 @@ pub fn cursor_pos() -> Option<(i32, i32)> {
 
 /// Whether the left mouse button is down right now, whatever window has it.
 pub fn left_button_down() -> bool {
+    #[cfg(test)]
+    if let Some((_, down)) = HAND.get() {
+        return down;
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{

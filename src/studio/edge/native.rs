@@ -1,5 +1,5 @@
 //! Screen coordinates here are physical pixels, including on negative-origin displays.
-use super::{Pos2, Rect, Screen};
+use super::{Pointer, Pos2, Rect, Screen};
 #[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::{BOOL, LPARAM, POINT, RECT},
@@ -9,6 +9,55 @@ use windows_sys::Win32::{
         WindowsAndMessaging::*,
     },
 };
+
+/// What a test tells instead of what this computer has and does.
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) struct Told {
+    pub screens: Vec<Screen>,
+    pub pointer: Pointer,
+}
+#[cfg(test)]
+thread_local! {
+    pub(super) static TOLD: std::cell::RefCell<Option<Told>> = const { std::cell::RefCell::new(None) };
+}
+/// A test tells where the pointer is.
+pub(super) fn told() -> bool {
+    #[cfg(test)]
+    return TOLD.with_borrow(|t| t.is_some());
+    #[cfg(not(test))]
+    false
+}
+
+/// Where the pointer is and what is under it; `None` while Windows does not
+/// tell.
+pub(super) fn look() -> Option<Pointer> {
+    #[cfg(test)]
+    if let Some(told) = TOLD.with_borrow(Clone::clone) {
+        return Some(told.pointer);
+    }
+    let (x, y) = crate::system::cursor_pos()?;
+    let pos = Pos2::new(x as f32, y as f32);
+    Some(Pointer {
+        pos,
+        down: crate::system::left_button_down(),
+        hit: under_pointer(pos),
+        front: front(),
+    })
+}
+
+/// The native window `ctx` draws. A test has none, but a number for each.
+pub(super) fn window(ctx: &eframe::egui::Context) -> Option<isize> {
+    #[cfg(test)]
+    if told() {
+        return Some(told_window(ctx.viewport_id()));
+    }
+    crate::win_style::hwnd(ctx)
+}
+#[cfg(test)]
+pub(super) fn told_window(id: eframe::egui::ViewportId) -> isize {
+    (id.0.value() >> 2) as isize
+}
 
 /// The path of the monitor behind a display name: the same as long as it is
 /// the same monitor on the same connection, whatever number it has today.
@@ -29,6 +78,9 @@ unsafe fn device_path(name: &[u16; 32]) -> Option<String> {
 /// Another program fills the whole monitor at `p`: a presentation, a video,
 /// a remote desktop.
 pub(super) fn screen_taken(p: Pos2) -> bool {
+    if told() {
+        return false;
+    }
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONULL};
@@ -66,6 +118,10 @@ pub(super) fn screen_taken(p: Pos2) -> bool {
 
 #[cfg(windows)]
 pub(crate) fn screens() -> Vec<Screen> {
+    #[cfg(test)]
+    if let Some(told) = TOLD.with_borrow(Clone::clone) {
+        return told.screens;
+    }
     unsafe extern "system" fn visit(m: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
         let mut info: MONITORINFOEXW = std::mem::zeroed();
         info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
@@ -105,6 +161,7 @@ pub(crate) fn screens() -> Vec<Screen> {
             scale: x as f32 / 96.,
             primary: info.monitorInfo.dwFlags & 1 != 0,
             off: [false; 4],
+            panel: [None; 4],
         });
         1
     }
@@ -130,6 +187,9 @@ pub(crate) fn screens() -> Vec<Screen> {
 }
 
 pub(super) fn escape() -> bool {
+    if told() {
+        return false;
+    }
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
@@ -142,6 +202,10 @@ pub(super) fn escape() -> bool {
 }
 /// The window with the keyboard.
 pub(super) fn front() -> Option<isize> {
+    #[cfg(test)]
+    if let Some(told) = TOLD.with_borrow(Clone::clone) {
+        return told.pointer.front;
+    }
     #[cfg(windows)]
     unsafe {
         let hwnd = GetForegroundWindow();
@@ -208,6 +272,9 @@ pub(in crate::studio) fn place(ctx: &eframe::egui::Context, rect: Rect) {
 }
 
 pub(super) fn capture_lost(owner: isize) -> bool {
+    if told() {
+        return false;
+    }
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture;

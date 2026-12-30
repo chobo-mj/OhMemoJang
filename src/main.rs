@@ -641,15 +641,8 @@ impl eframe::App for App {
             } else if slot == Some(shortcut_settings::CLIPBOY) {
                 self.clipboard.toggle_clipboy(ctx.input(|i| i.time));
             } else if slot == Some(1) {
-                self.show_calendar();
-                ctx.send_viewport_cmd_to(
-                    egui::ViewportId::from_hash_of("calendar"),
-                    egui::ViewportCommand::Minimized(false),
-                );
-                ctx.send_viewport_cmd_to(
-                    egui::ViewportId::from_hash_of("calendar"),
-                    egui::ViewportCommand::Focus,
-                );
+                // Its window takes the keyboard when it is drawn.
+                self.toggle_calendar();
             }
         }
         // The host itself paints nothing.
@@ -1207,7 +1200,7 @@ impl App {
             let detach = icons::icon_button(ui, icons::Icon::Detach, "캘린더를 따로 띄우기");
             tutorial::mark(ui.ctx(), tutorial::Spot::Detach, detach.rect);
             if detach.clicked() {
-                self.show_calendar();
+                self.toggle_calendar();
             }
             let tip = format!("새 스티커 · {}", self.shortcut_label(2));
             if icons::icon_button(ui, icons::Icon::StickyPlus, &tip).clicked() {

@@ -203,7 +203,7 @@ impl crate::App {
         }
         // The monitors first: where, then how.
         crate::ui::hint(ui, "변을 누르면 그쪽에 숨기기를 켜고 꺼요");
-        let screens = super::usable_screens(&self.desktop.edge_off);
+        let screens = super::usable_screens(&self.desktop);
         if let Some((k, side)) = sides_map(ui, &screens, |s, side| self.edge_tabs(s, side)) {
             let on = screens[k].off[side as usize];
             self.set_edge_side(&screens[k], side, on);
@@ -361,6 +361,15 @@ pub(super) fn sides_map(
     clicked
 }
 
+/// Letters that can be read on a tab of this color.
+pub(super) fn ink_on(color: Color32) -> Color32 {
+    if color.r() as u32 * 299 + color.g() as u32 * 587 + color.b() as u32 * 114 > 145000 {
+        Color32::from_rgb(34, 37, 45)
+    } else {
+        Color32::WHITE
+    }
+}
+
 pub(super) fn paint_tab(
     p: &egui::Painter,
     r: Rect,
@@ -369,11 +378,7 @@ pub(super) fn paint_tab(
     show: bool,
     active: bool,
 ) {
-    let ink = if color.r() as u32 * 299 + color.g() as u32 * 587 + color.b() as u32 * 114 > 145000 {
-        Color32::from_rgb(34, 37, 45)
-    } else {
-        Color32::WHITE
-    };
+    let ink = ink_on(color);
     p.rect_filled(r, 4., color);
     let line = if active {
         egui::Stroke::new(2_f32, ink)

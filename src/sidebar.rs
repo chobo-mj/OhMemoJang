@@ -559,7 +559,7 @@ impl App {
                 }
                 let notebook = "프로젝트 수첩 (따로 띄우기)";
                 if icons::small_icon(ui, Icon::Detach, notebook).clicked() {
-                    self.open_project_dock();
+                    self.toggle_project_dock();
                 }
             });
         });
@@ -599,7 +599,7 @@ impl App {
                 .show(ui, |ui| self.project_rows(ui));
             ui.separator();
             if icons::menu_item(ui, Icon::Detach, "프로젝트 수첩", None).clicked() {
-                self.open_project_dock();
+                self.toggle_project_dock();
                 ui.memory_mut(|m| m.toggle_popup(popup));
             }
             if icons::menu_item(ui, Icon::Settings, "프로젝트 관리", None).clicked() {

@@ -390,6 +390,9 @@ pub struct SettingsRec {
     #[serde(deserialize_with = "lenient_fields")]
     pub edge: crate::studio::edge::Settings,
     pub(crate) edge_off: crate::studio::edge::SidesOff,
+    /// Where the calendar and the notebook hide, and how they come out.
+    #[serde(deserialize_with = "lenient_fields")]
+    pub(crate) edge_panels: crate::studio::edge::Panels,
     pub dark: bool,
     pub dark_brighter: bool,
     /// None means a save made before the light-only themes existed.
@@ -512,6 +515,7 @@ impl Default for SettingsRec {
             arrange_monitor: None,
             edge: Default::default(),
             edge_off: Default::default(),
+            edge_panels: Default::default(),
             new_monitor: None,
             new_right: true,
             show_done: false,
@@ -572,6 +576,7 @@ impl SettingsRec {
         self.daily_today = d.daily_today;
         self.edge = d.edge;
         self.edge_off.clone_from(&d.edge_off);
+        self.edge_panels.clone_from(&d.panels);
         self.arrange_monitor = d.arrange_monitor;
         self.new_monitor = d.new_monitor;
         self.new_right = d.new_right;
@@ -639,6 +644,7 @@ impl SettingsRec {
         d.daily_today = self.daily_today;
         d.edge = self.edge.normalized();
         d.edge_off.clone_from(&self.edge_off);
+        d.panels = self.edge_panels.clone().normalized();
         d.arrange_monitor = self.arrange_monitor;
         d.new_monitor = self.new_monitor;
         d.new_right = self.new_right;
@@ -1324,6 +1330,14 @@ impl App {
         settings.autostart_v21 = true;
         self.cal.write_place(&mut settings);
         settings.project_dock = self.project_dock.prefs.clone();
+        // Whether one of an edge is out just now is no matter for the next
+        // start, nor for saving.
+        if self.panel_hides(crate::studio::edge::Panel::Calendar) {
+            (settings.cal_state, settings.cal_standing) = (0, false);
+        }
+        if self.panel_hides(crate::studio::edge::Panel::Notebook) {
+            settings.project_dock.open = false;
+        }
         Saved {
             version: 2,
             notes: vec![],
@@ -1656,6 +1670,7 @@ impl App {
         self.restore_standing();
         self.cal.read_place(st);
         self.project_dock.restore(st.project_dock.clone());
+        self.hide_panels_at_start();
         self.reset_memo_windows();
         // Memo windows left open (stickers on the desktop) come back.
         for r in &s.session {
@@ -3272,6 +3287,10 @@ mod tests {
         whole["session"][0]["dock"] = serde_json::json!({
             "monitor": "A", "side": "Top", "order": 0, "at": [5, 6], "folded": true,
         });
+        whole["settings"]["edge_panels"]["calendar"] = serde_json::json!({
+            "monitor": "A", "side": "Left", "along": 0.5, "size": [860, 720],
+            "above": 1, "open": true,
+        });
         let parts = [
             "/wiki_tab_order",
             "/wiki_tab_order/0",
@@ -3307,6 +3326,21 @@ mod tests {
             "/settings/project_dock/at/0",
             "/settings/project_dock/split",
             "/settings/project_dock/split/0",
+            "/settings/edge_panels",
+            "/settings/edge_panels/calendar",
+            "/settings/edge_panels/calendar/monitor",
+            "/settings/edge_panels/calendar/side",
+            "/settings/edge_panels/calendar/along",
+            "/settings/edge_panels/calendar/size",
+            "/settings/edge_panels/calendar/size/0",
+            "/settings/edge_panels/calendar/above",
+            "/settings/edge_panels/calendar/open",
+            "/settings/edge_panels/notebook",
+            "/settings/edge_panels/at_once",
+            "/settings/edge_panels/full",
+            "/settings/edge_panels/show_after",
+            "/settings/edge_panels/hide_after",
+            "/settings/edge_panels/drag_opens",
             "/settings/edge/auto_hide",
             "/settings/edge/hide_folded",
             "/session/0/dock/at",

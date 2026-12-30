@@ -5,6 +5,10 @@ mod auto;
 mod auto_tests;
 mod native;
 pub(crate) use native::screens;
+mod panel;
+#[cfg(test)]
+mod panel_tests;
+pub(crate) use panel::{Act, Made, Panel, PanelWas, Panels};
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -16,7 +20,10 @@ use serde::{Deserialize, Serialize};
 pub use settings::Settings;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc, Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -162,6 +169,9 @@ pub(crate) struct Screen {
     pub(crate) primary: bool,
     /// Sides on which nothing is hidden, in the order of [`Side`].
     off: [bool; 4],
+    /// The calendar or the notebook that hides on a side, in the same order;
+    /// with whether it is there only while its own monitor is missing.
+    panel: [Option<(Panel, bool)>; 4],
 }
 
 /// The scale of the main monitor.
@@ -186,13 +196,17 @@ impl Screen {
             scale,
             primary: true,
             off: [false; 4],
+            panel: [None; 4],
         }
     }
-    /// Memos can be hidden on this side: chosen in the settings, and long
-    /// enough for a tab between the corners.
+    /// Memos can be hidden on this side: chosen in the settings, not that of
+    /// the calendar or the notebook, and long enough.
     fn takes(&self, side: Side) -> bool {
-        !self.off[side as usize]
-            && side.axis(self.work.max) - side.axis(self.work.min) > 2. * CORNER
+        !self.off[side as usize] && self.panel[side as usize].is_none() && self.long_enough(side)
+    }
+    /// For a tab between the corners.
+    fn long_enough(&self, side: Side) -> bool {
+        side.axis(self.work.max) - side.axis(self.work.min) > 2. * CORNER
     }
     /// The side with the smallest gap to `rect` that takes memos.
     fn nearest_to(&self, rect: Rect) -> Option<Side> {
@@ -412,7 +426,7 @@ fn commit(windows: &mut BTreeMap<usize, Window>, id: usize, lane: &Lane, slot: u
             });
         }
     }
-    crate::storage::INPUT.store(true, std::sync::atomic::Ordering::Relaxed);
+    crate::storage::INPUT.store(true, Relaxed);
 }
 
 /// Tabs whose monitor is missing or whose side takes none go behind those of
@@ -456,7 +470,9 @@ fn recover_lanes(
             w.leave_edge(true);
             continue;
         };
-        if own.is_none() && d.home.is_none() {
+        // Taken only for now, too: by a panel whose own monitor is missing.
+        let guest = |s: &Screen| s.panel[d.side as usize].is_some_and(|p| p.1);
+        if own.is_none_or(guest) && d.home.is_none() {
             d.home = Some((d.monitor.clone(), d.side, d.order));
         }
         moved
@@ -485,7 +501,7 @@ fn recover_lanes(
                 d.order = order;
             }
         }
-        crate::storage::INPUT.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::storage::INPUT.store(true, Relaxed);
     }
 }
 
@@ -581,6 +597,12 @@ pub(crate) struct Runtime {
     strip_hwnd: Option<isize>,
     last_layout: Option<Settings>,
     last_off: SidesOff,
+    last_panels: Panels,
+    /// What the pointer watch wakes for: also for memos, or panels only.
+    watched_memos: bool,
+    /// It tells of another window with the keyboard, too.
+    watch_front: Arc<AtomicBool>,
+    panels: panel::Run,
 }
 impl Runtime {
     pub(crate) fn block_main_input(&mut self, ctx: &egui::Context, settings: bool) {
@@ -611,7 +633,8 @@ impl Runtime {
         self.suspend();
         self.reveal = Reveal::default();
     }
-    fn refresh(&mut self, now: f64, settings: Settings, off: &SidesOff) {
+    fn refresh(&mut self, now: f64, desktop: &crate::desktop::Desktop) {
+        let (settings, off) = (desktop.edge, &desktop.edge_off);
         if self.last_layout != Some(settings) {
             if self
                 .last_layout
@@ -626,9 +649,13 @@ impl Runtime {
             self.last_off.clone_from(off);
             self.checked = None;
         }
+        if !self.last_panels.same_edges(&desktop.panels) {
+            self.last_panels.clone_from(&desktop.panels);
+            self.checked = None;
+        }
         if self.checked.is_none_or(|t| now - t >= SCREENS) {
             self.checked = Some(now);
-            let screens = usable_screens(off);
+            let screens = usable_screens(desktop);
             if !screens.is_empty() && self.screens != screens {
                 self.suspend();
                 self.screens = screens;
@@ -636,13 +663,20 @@ impl Runtime {
             }
         }
     }
-    fn watch(&mut self, ctx: &egui::Context, reach: u8) {
+    fn watch(&mut self, ctx: &egui::Context, reach: u8, memos: bool) {
+        if native::told() {
+            return;
+        }
+        if std::mem::replace(&mut self.watched_memos, memos) != memos {
+            self.watcher = None;
+        }
         // Only a small cursor sampler is active while the strip sleeps.
         // It never reads note content or mutates a window from its thread.
         // It looks at the monitors as well: the program itself draws nothing
         // while nothing happens.
         if self.watcher.is_none() {
             let screens = self.screens.clone();
+            let watch_front = self.watch_front.clone();
             let (tx, rx) = mpsc::channel();
             if std::thread::Builder::new()
                 .name("edge-wake".into())
@@ -656,7 +690,8 @@ impl Runtime {
                     {
                         // A memo hides once another window has the keyboard.
                         let now = native::front();
-                        if std::mem::replace(&mut front, now) != now {
+                        let other = std::mem::replace(&mut front, now) != now;
+                        if other && watch_front.load(Relaxed) {
                             crate::wake::now();
                         }
                         let pos = crate::system::cursor_pos();
@@ -664,7 +699,11 @@ impl Runtime {
                             previous = pos;
                             let inside = pos.is_some_and(|(x, y)| {
                                 let p = Pos2::new(x as f32, y as f32);
-                                screens.iter().any(|s| s.zone(p, reach.into()).is_some())
+                                let reach = f32::from(reach);
+                                screens.iter().any(|s| {
+                                    (memos && s.zone(p, reach).is_some())
+                                        || s.panel_zone(p, reach).is_some()
+                                })
                             });
                             // Report departure too: re-entering at the exact same
                             // pixel after a blocked click is a fresh visit.
@@ -698,14 +737,20 @@ impl Runtime {
 /// whatever is switched off on them.
 fn same_screens(now: &[Screen], known: &[Screen]) -> bool {
     let same = |(now, known): (&Screen, &Screen)| {
-        let off = known.off;
-        Screen { off, ..now.clone() } == *known
+        let (off, panel) = (known.off, known.panel);
+        Screen {
+            off,
+            panel,
+            ..now.clone()
+        } == *known
     };
     now.is_empty() || (now.len() == known.len() && now.iter().zip(known).all(same))
 }
 
-/// The monitors, with the sides told apart on which memos are hidden.
-fn usable_screens(off: &SidesOff) -> Vec<Screen> {
+/// The monitors, with the sides told apart on which memos are hidden and
+/// those of the calendar and the notebook.
+fn usable_screens(desktop: &crate::desktop::Desktop) -> Vec<Screen> {
+    let off = &desktop.edge_off;
     let mut screens = native::screens();
     for s in &mut screens {
         for side in Side::ALL {
@@ -714,6 +759,7 @@ fn usable_screens(off: &SidesOff) -> Vec<Screen> {
                 .any(|(m, at)| *at == side && (*m == s.id || *m == s.name));
         }
     }
+    desktop.panels.mark(&mut screens);
     screens
 }
 
@@ -744,7 +790,7 @@ impl App {
         {
             return false;
         }
-        let screens = usable_screens(&self.desktop.edge_off);
+        let screens = usable_screens(&self.desktop);
         let Some(w) = self.studio.windows.get_mut(&d.note) else {
             return false;
         };
@@ -776,7 +822,7 @@ impl App {
     /// Hides a memo on the nearest side that takes one: on the monitor
     /// chosen for arranging, or the one it is on.
     pub(super) fn dock_on_arrange_monitor(&mut self, w: &mut Window, ctx: &egui::Context) {
-        let screens = usable_screens(&self.desktop.edge_off);
+        let screens = usable_screens(&self.desktop);
         let wanted = self.arrange_screen(ctx).map(|s| s.id);
         let at = w
             .hwnd
@@ -871,7 +917,8 @@ impl App {
         if cfg.enabled && self.studio.drag.is_some() {
             self.edge_drop_hint(root, &mut state);
         }
-        if !any {
+        let panels = self.desktop.panels.any();
+        if !any && !panels {
             if self.studio.drag.is_some() && cfg.enabled {
                 state.dismiss();
                 state.watcher = None;
@@ -880,11 +927,15 @@ impl App {
             return;
         }
         let now = root.input(|v| v.time);
-        state.refresh(now, cfg, &self.desktop.edge_off);
+        state.refresh(now, &self.desktop);
         if state.screens.is_empty() {
             // A failed initial enumeration must never strand invisible notes.
             for w in self.studio.windows.values_mut() {
                 w.leave_edge(true);
+            }
+            if panels {
+                self.follow_monitors(root, &mut state);
+                self.studio.edge = state;
             }
             return;
         }
@@ -893,22 +944,26 @@ impl App {
             &state.screens,
             self.desktop.arrange_monitor,
         );
-        state.watch(root, cfg.wake_px);
-        let p = crate::system::cursor_pos().map(|(x, y)| egui::pos2(x as f32, y as f32));
-        if let Some(p) = p {
-            let sample = Pointer {
-                pos: p,
-                down: crate::system::left_button_down(),
-                hit: native::under_pointer(p),
-                front: native::front(),
-            };
-            self.edge_input(root, &mut state, now, sample);
+        state.watch(root, cfg.wake_px, any);
+        self.follow_monitors(root, &mut state);
+        if let Some(sample) = native::look() {
+            if any {
+                self.edge_input(root, &mut state, now, sample);
+            } else {
+                state.dismiss();
+            }
+            if panels {
+                self.panel_input(root, &mut state, now, sample);
+            }
         } else {
             // Windows may briefly deny access to the pointer (e.g. UAC).
             // Do not destroy the owner of a menu or an in-progress edit.
             state.suspend();
             state.pointer = None;
         }
+        // Hidden ones have nothing to do with the keyboard.
+        let front = any || Panel::ALL.into_iter().any(|p| self.panel_open(p));
+        state.watch_front.store(front, Relaxed);
         self.studio.edge = state;
     }
 
@@ -936,7 +991,7 @@ impl App {
             return;
         }
         let cfg = self.desktop.edge;
-        state.refresh(now, cfg, &self.desktop.edge_off);
+        state.refresh(now, &self.desktop);
         let Some(lane) = target(&state.screens, p, cfg.drop_px) else {
             return;
         };
@@ -1385,6 +1440,9 @@ fn overlay(
 ) -> egui::ViewportBuilder {
     let size = r.size() / (scale * ctx.zoom_factor());
     crate::native_window::put(ctx, id, r.min, Some(size));
+    small_window(title)
+}
+fn small_window(title: &str) -> egui::ViewportBuilder {
     egui::ViewportBuilder::default()
         .with_title(title)
         .with_active(false)

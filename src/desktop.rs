@@ -20,6 +20,7 @@ pub struct Desktop {
     pub edge: crate::studio::edge::Settings,
     /// Sides of monitors on which no memo is hidden.
     pub(crate) edge_off: crate::studio::edge::SidesOff,
+    pub(crate) panels: crate::studio::edge::Panels,
     pub hide_completed: bool,
     pub hide_locked: bool,
     pub show_preview: bool,
@@ -134,6 +135,7 @@ impl Default for Desktop {
             settings_dialog: None,
             edge: Default::default(),
             edge_off: Default::default(),
+            panels: Default::default(),
             hide_completed: true,
             hide_locked: false,
             show_preview: false,

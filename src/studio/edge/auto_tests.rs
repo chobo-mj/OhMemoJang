@@ -911,7 +911,7 @@ fn memos_in_their_tabs_need_no_frames() {
     let mut wait = Duration::ZERO;
     // egui itself asks for a second frame of a new context.
     for _ in 0..3 {
-        let out = ctx.run(egui::RawInput::default(), |ctx| state.watch(ctx, 1));
+        let out = ctx.run(egui::RawInput::default(), |ctx| state.watch(ctx, 1, true));
         wait = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
     }
     assert!(state.watcher.is_some());

@@ -1,5 +1,6 @@
 //! The detached calendar window, the color box it minimizes to, and the
 //! standing calendar that sits on the desktop like wallpaper.
+use crate::studio::edge::{Act, Made, Panel};
 use crate::*;
 use egui::{Pos2, Rect, Sense, Stroke};
 
@@ -121,6 +122,7 @@ struct Toolbar {
     stand: bool,
     minimize: bool,
     close: bool,
+    edge: Option<Act>,
     /// Where the standing button is.
     button: Rect,
 }
@@ -130,6 +132,7 @@ impl Default for Toolbar {
             stand: false,
             minimize: false,
             close: false,
+            edge: None,
             button: Rect::NOTHING,
         }
     }
@@ -182,6 +185,7 @@ pub struct Dock {
     /// It stood on the desktop at the last quit, and does so again as soon as
     /// its window is there.
     stand_on_start: bool,
+    made: Made,
 }
 
 impl Dock {
@@ -192,6 +196,42 @@ impl Dock {
     /// Stay a window: a stand still waiting from the last run is dropped.
     pub fn stay_window(&mut self) {
         self.stand_on_start = false;
+    }
+    /// It stands on the desktop, or does so with its next picture.
+    pub fn stands(&self) -> bool {
+        self.standing.is_some() || self.stand_on_start
+    }
+    pub fn stand_soon(&mut self) {
+        self.stand_on_start = true;
+    }
+    /// Not standing any more, while its window goes: it is not brought to the
+    /// front for that.
+    pub fn leave_desktop_quietly(&mut self) {
+        self.stand_on_start = false;
+        if let Some(s) = self.standing.take() {
+            crate::win_style::forget_desktop(s.hwnd);
+        }
+    }
+    /// Its place as an ordinary window, in pixels, and its size in points.
+    pub fn ordinary(&self) -> Option<(Pos2, Vec2)> {
+        self.window_at.or(self.open_at)
+    }
+    pub fn set_place(&mut self, at: Pos2, size: Vec2) {
+        self.window_at = Some((at, size));
+        self.open_at = self.window_at;
+    }
+    /// It goes back there with the next frame.
+    pub fn goes_home(&mut self) {
+        self.open_at = self.ordinary();
+    }
+    pub fn take_keys(&mut self) {
+        self.focus_requested = true;
+    }
+    /// Its window goes; it comes back where it was.
+    pub fn hide(&mut self) {
+        self.goes_home();
+        self.state = DockState::Hidden;
+        self.focus_requested = false;
     }
 }
 
@@ -216,6 +256,7 @@ impl Default for Dock {
             beside: false,
             split_frac: USUAL_SPLIT,
             stand_on_start: false,
+            made: Default::default(),
         }
     }
 }
@@ -317,9 +358,19 @@ impl App {
     }
     /// Show the calendar window (from the main window or the shortcut).
     pub fn show_calendar(&mut self) {
+        if self.panel_comes_out(Panel::Calendar) {
+            self.cal.take_keys();
+            return;
+        }
         self.restore_standing();
         self.cal.state = DockState::Window;
         self.cal.focus_requested = true;
+    }
+    /// The same, and at an edge the second time hides it again.
+    pub fn toggle_calendar(&mut self) {
+        if !self.panel_hides_again(Panel::Calendar) {
+            self.show_calendar();
+        }
     }
     pub fn calendar_dock(&mut self, ctx: &egui::Context) {
         if self.cal.state != DockState::Window {
@@ -337,19 +388,28 @@ impl App {
         let start = self.cal.standing.is_none() && self.cal.stand_on_start;
         let standing = self.cal.standing.is_some() || start;
         let id = egui::ViewportId::from_hash_of("calendar");
+        let at_edge = self.panel_has_edge(Panel::Calendar);
+        let new = self.cal.made.look(ctx, at_edge);
+        let edge = self.place_panel(ctx, Panel::Calendar, new);
         let mut builder = egui::ViewportBuilder::default()
             .with_title("OhMemoJang · 캘린더")
             // The taskbar shows the program's icon, not eframe's.
             .with_icon(crate::app_icon::window())
-            .with_inner_size([860., 720.])
-            .with_min_inner_size([480., 420.])
+            .with_inner_size(Panel::Calendar.sizes().0)
+            .with_min_inner_size(edge.map_or(Panel::Calendar.sizes().1, |e| e.least))
+            .with_taskbar(self.cal.made.taskbar())
+            .with_window_level(if edge.is_some() {
+                egui::WindowLevel::AlwaysOnTop
+            } else {
+                egui::WindowLevel::Normal
+            })
             .with_decorations(false);
-        if self.cal.open_at.is_some() || start {
+        if new && (self.cal.open_at.is_some() || start || edge.is_some()) {
             // Only looked at when the window is made: one that comes back
             // with the program does not take the keyboard.
             builder = builder.with_active(self.cal.focus_requested && !start);
         }
-        if let Some((at, size)) = self.cal.open_at.take() {
+        if let Some((at, size)) = self.cal.open_at.take_if(|_| edge.is_none()) {
             // On a monitor that is there, whichever it was on.
             let at = crate::native_window::seen_at(at, size * ctx.zoom_factor(), false);
             crate::native_window::put(ctx, id, at, Some(size));
@@ -371,11 +431,18 @@ impl App {
             }
             crate::win_style::shape(ctx, 1.);
             // While it stands on the desktop it keeps its place and size.
-            crate::win_style::resize_edges(ctx, if standing { 0. } else { 6. });
+            let (width, fixed) = (if standing { 0. } else { 6. }, edge.map_or(0, |e| e.fixed));
+            crate::win_style::resize_free_edges(ctx, width, fixed);
+            if edge.is_none() && !standing {
+                self.cal.made.show_in_taskbar(ctx);
+            }
+            // The mark of a menu lasts until it is taken.
+            crate::float::was_open_in(ctx);
+            let escaped = edge.is_some() && self.panel_escaped(ctx, Panel::Calendar);
             crate::chrome::note_host(ctx);
             self.note_solid(ctx);
             self.drag_input(ctx);
-            close = ctx.input(|i| i.viewport().close_requested());
+            close = escaped || ctx.input(|i| i.viewport().close_requested());
             let (inner, normal) = ctx.input(|i| {
                 let v = i.viewport();
                 (
@@ -383,7 +450,7 @@ impl App {
                     v.maximized != Some(true) && v.minimized != Some(true),
                 )
             });
-            if normal {
+            if normal && edge.is_none() {
                 if let Some((r, i)) = crate::win_style::window_rect(ctx).zip(inner) {
                     self.cal.window_at = Some((r.min, i.size()));
                 }
@@ -400,7 +467,7 @@ impl App {
                     // In a narrow window the day's schedule goes below by
                     // itself, as in the main window.
                     self.cal.beside = self.cal.horizontal && ui.available_width() >= BESIDE;
-                    pressed = self.calendar_toolbar(ui);
+                    pressed = self.calendar_toolbar(ui, edge.is_some());
                     crate::tutorial::mark(ui.ctx(), crate::tutorial::Spot::Stand, pressed.button);
                     ui.add_space(2.);
                     if standing && !self.prefs.stand_input {
@@ -428,7 +495,9 @@ impl App {
             // Completing one day of a longer schedule is asked about here,
             // where it was ticked.
             self.scope_dialog(ctx);
-            if start || (pressed.stand && !standing) {
+            if let Some(edge) = edge {
+                self.note_panel(ctx, Panel::Calendar, edge);
+            } else if start || (pressed.stand && !standing) {
                 // It keeps its place; only its level changes.
                 if let Some(hwnd) = crate::win_style::hwnd(ctx) {
                     crate::win_style::stand_on_desktop(hwnd, false);
@@ -438,6 +507,16 @@ impl App {
                 }
             }
         });
+        if edge.is_some() {
+            if close || pressed.close || pressed.minimize {
+                self.put_panel_away(ctx, Panel::Calendar);
+            } else if pressed.stand {
+                self.panel_from_edge_to_desktop(ctx, Panel::Calendar);
+            } else if let Some(act) = pressed.edge {
+                self.panel_act(ctx, Panel::Calendar, act);
+            }
+            return;
+        }
         if standing && pressed.stand {
             self.restore_standing();
             ctx.request_repaint();
@@ -445,7 +524,9 @@ impl App {
         if self.cal.standing.is_some() {
             return;
         }
-        if pressed.minimize {
+        if let Some(act) = pressed.edge {
+            self.panel_act(ctx, Panel::Calendar, act);
+        } else if pressed.minimize {
             self.cal.minimize_to_box();
         } else if close || pressed.close {
             // It opens again where it was, at the size it had.
@@ -573,7 +654,7 @@ impl App {
     }
     /// The bar of the calendar window: what it looks like at the left, what
     /// becomes of it at the right, and the place to move it by in between.
-    fn calendar_toolbar(&mut self, ui: &mut egui::Ui) -> Toolbar {
+    fn calendar_toolbar(&mut self, ui: &mut egui::Ui, at_edge: bool) -> Toolbar {
         let mut out = Toolbar::default();
         let standing = self.cal.standing.is_some();
         let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.), Sense::hover());
@@ -583,7 +664,11 @@ impl App {
                 Pos2::new(screen.left(), bar.top()),
                 Pos2::new(screen.right(), bar.bottom()),
             );
-            crate::chrome::drag_area(ui, whole, true);
+            if at_edge {
+                out.edge = self.panel_bar(ui, whole);
+            } else {
+                crate::chrome::drag_area(ui, whole, true);
+            }
         }
         let row = bar.shrink2(Vec2::new(0., 7.));
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(row), |ui| {
@@ -624,15 +709,15 @@ impl App {
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(row), |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !standing {
+                    let (close, minimize) = if at_edge {
+                        ("숨기기", "숨기기")
+                    } else {
+                        ("닫기", "작은 캘린더 상자로 접기")
+                    };
                     out.close =
-                        icons::icon_button_sized(ui, icons::Icon::Close, "닫기", 32.).clicked();
-                    out.minimize = icons::icon_button_sized(
-                        ui,
-                        icons::Icon::Minus,
-                        "작은 캘린더 상자로 접기",
-                        32.,
-                    )
-                    .clicked();
+                        icons::icon_button_sized(ui, icons::Icon::Close, close, 32.).clicked();
+                    out.minimize =
+                        icons::icon_button_sized(ui, icons::Icon::Minus, minimize, 32.).clicked();
                     let side = self.cal.horizontal;
                     if icons::toggle_icon_sized(
                         ui,
@@ -663,6 +748,10 @@ impl App {
                 );
                 out.button = r.rect;
                 out.stand = r.clicked();
+                if !standing {
+                    let act = self.edge_buttons(ui, Panel::Calendar);
+                    out.edge = act.or(out.edge);
+                }
             });
         });
         out
@@ -853,7 +942,7 @@ mod standing_tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        let pressed = app.calendar_toolbar(ui);
+                        let pressed = app.calendar_toolbar(ui, false);
                         (clicked, button) = (pressed.stand, pressed.button);
                     });
                 },

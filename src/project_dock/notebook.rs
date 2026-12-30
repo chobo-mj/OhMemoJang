@@ -46,17 +46,26 @@ fn mascot(ui: &egui::Ui, rect: Rect, large: bool) {
 }
 
 /// The notebook's name at the left end of its bar.
-pub(super) fn title(ui: &egui::Ui, bar: Rect) {
+pub(super) fn title(ui: &egui::Ui, bar: Rect, buttons: usize) {
     let at = Pos2::new(bar.left() + 17., bar.center().y);
     mascot(ui, Rect::from_center_size(at, Vec2::splat(30.)), false);
     let left = at.x + 23.;
     // The buttons are at the right end.
     let room = Rect::from_min_max(
         Pos2::new(left, bar.top()),
-        Pos2::new(bar.right() - 138., bar.bottom()),
+        Pos2::new(bar.right() - 34. * buttons as f32 - 2., bar.bottom()),
     );
-    let text = RichText::new("프로젝트 수첩").size(15.5).strong();
-    one_line(ui, room, text.color(look::t(ui).ink));
+    let ink = look::t(ui).ink;
+    let text = |name: &str| RichText::new(name).size(15.5).strong().color(ink);
+    let long = egui::WidgetText::from(text("프로젝트 수첩"));
+    let whole = Some(egui::TextWrapMode::Extend);
+    let long = long.into_galley(ui, whole, f32::INFINITY, egui::TextStyle::Body);
+    let name = if long.size().x <= room.width() {
+        "프로젝트 수첩"
+    } else {
+        "수첩"
+    };
+    one_line(ui, room, text(name));
 }
 
 /// Text in the middle of `rect`, cut with "…". Returns whether it was cut.

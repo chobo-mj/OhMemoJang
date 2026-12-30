@@ -12,6 +12,10 @@ mod notebook;
 #[cfg(test)]
 mod tests;
 mod window;
+pub(crate) use window::viewport;
+
+/// The color of its cover: that of its tab at the edge of the screen.
+pub(crate) const COVER: Color32 = Color32::from_rgb(214, 160, 112);
 
 /// Kept with the settings, under the names the company's own 2.x build gave
 /// them: what that one saved is read as well.
@@ -72,12 +76,13 @@ pub(crate) struct Dock {
     find: Option<crate::studio::Find>,
     /// It comes to the front.
     focus: bool,
-    /// The last frame its window was there.
-    shown: Option<u64>,
     /// That window, once it stands on the desktop.
     standing: Option<isize>,
     /// When it was last built, and after which input.
     drawn: Option<(f64, u64)>,
+    made: crate::studio::edge::Made,
+    /// It goes back to where it was as an ordinary window.
+    moves: bool,
 }
 
 impl Dock {

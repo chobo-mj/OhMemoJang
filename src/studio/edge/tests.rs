@@ -431,7 +431,8 @@ fn a_menu_survives_layout_refresh_and_editing_blocks_strip_input() {
     app.studio.windows.get_mut(&2).unwrap().menu = Some(Menu::new(MenuKind::More, Rect::ZERO));
     state.checked = Some(1.);
     state.last_layout = Some(app.desktop.edge);
-    state.refresh(1., app.desktop.edge, &SidesOff::new());
+    app.desktop.edge_off.clear();
+    state.refresh(1., &app.desktop);
     step(&mut app, &mut state, 1., 85., 0.);
     assert_eq!(state.reveal.current, Some(2));
     let w = app.studio.windows.get_mut(&2).unwrap();

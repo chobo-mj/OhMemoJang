@@ -1,0 +1,884 @@
+//! 캘린더와 수첩 숨기기: the whole program, without windows. Where the pointer
+//! is, what is under it and which monitors there are is told, not asked.
+use super::native::{told_window, Told, TOLD};
+use super::panel::{Panel, Panels};
+use super::*;
+use crate::calendar_dock::DockState;
+use crate::program_tests::Program;
+use crate::storage::SettingsRec;
+use egui::{pos2, vec2, Event, ViewportId};
+
+const CAL: Panel = Panel::Calendar;
+const BOOK: Panel = Panel::Notebook;
+const AWAY: Pos2 = pos2(600., 790.);
+
+/// 1200 x 800, and 1200 x 800 at 150 % to the right of it.
+fn main() -> Screen {
+    Screen::sample(Rect::from_min_size(Pos2::ZERO, vec2(1200., 800.)), 1.)
+}
+fn second() -> Screen {
+    let mut s = Screen::sample(Rect::from_min_size(pos2(1200., 0.), vec2(1200., 800.)), 1.5);
+    (s.id, s.name, s.primary) = ("B".into(), "B".into(), false);
+    s
+}
+fn tab_id(panel: Panel) -> ViewportId {
+    ViewportId::from_hash_of(("edge-panel", panel as usize))
+}
+fn calendar() -> ViewportId {
+    ViewportId::from_hash_of("calendar")
+}
+
+/// The program, and somebody with a mouse.
+struct Hand {
+    p: Program,
+    /// The title and place of every frame's windows is in `p`.
+    frames: usize,
+}
+impl Drop for Hand {
+    fn drop(&mut self) {
+        TOLD.set(None);
+        crate::system::HAND.set(None);
+    }
+}
+impl Hand {
+    fn new() -> Self {
+        Self::with(vec![main(), second()])
+    }
+    fn with(screens: Vec<Screen>) -> Self {
+        let pointer = Pointer {
+            pos: AWAY,
+            down: false,
+            hit: None,
+            front: Some(99),
+        };
+        TOLD.set(Some(Told { screens, pointer }));
+        crate::system::HAND.set(Some(((AWAY.x as i32, AWAY.y as i32), false)));
+        let mut app = App::sample(chrono::Local::now().date_naive());
+        app.extra.tutorial = 0;
+        app.studio.windows.clear();
+        // No alarm of the sample is to come in between.
+        for n in app.data.notes.iter_mut() {
+            (n.reminder, n.topmost) = (None, false);
+        }
+        app.main_open = false;
+        let mut hand = Self {
+            p: Program::new(app),
+            frames: 0,
+        };
+        hand.p.settle(1.);
+        hand
+    }
+    fn screens(&mut self, screens: Vec<Screen>) {
+        TOLD.with_borrow_mut(|t| t.as_mut().unwrap().screens = screens);
+        // The watch wakes the program for it.
+        self.wait(2.1);
+        self.p.settle(0.1);
+    }
+    /// Time passes; the keyboard may go from window to window.
+    fn wait(&mut self, seconds: f64) {
+        let end = self.p.time() + seconds;
+        loop {
+            let front = self.p.keys().map_or(Some(99), |id| Some(told_window(id)));
+            let before = TOLD.with_borrow_mut(|t| {
+                std::mem::replace(&mut t.as_mut().unwrap().pointer.front, front)
+            });
+            if before != front {
+                self.p.frame();
+                self.frames += 1;
+            }
+            if !self.p.step(end) {
+                return;
+            }
+            self.frames += 1;
+        }
+    }
+    /// The pointer goes there, onto this window, and rests.
+    fn point(&mut self, pos: Pos2, on: Option<ViewportId>, seconds: f64) {
+        TOLD.with_borrow_mut(|t| {
+            let p = &mut t.as_mut().unwrap().pointer;
+            (p.pos, p.hit) = (pos, on.map(told_window));
+            crate::system::HAND.set(Some(((pos.x as i32, pos.y as i32), p.down)));
+        });
+        self.p.frame();
+        self.wait(seconds);
+    }
+    fn button(&mut self, down: bool) {
+        TOLD.with_borrow_mut(|t| {
+            let p = &mut t.as_mut().unwrap().pointer;
+            p.down = down;
+            crate::system::HAND.set(Some(((p.pos.x as i32, p.pos.y as i32), down)));
+        });
+    }
+    fn away(&mut self, seconds: f64) {
+        self.point(AWAY, None, seconds);
+    }
+    fn put(&mut self, panel: Panel, screen: Screen, side: Side) {
+        let put = self.p.app.set_panel_edge(panel, Some((&screen, side)));
+        assert_eq!(put, Ok(()));
+        self.p.settle(0.1);
+    }
+    fn edge(&self, panel: Panel) -> Option<(String, Side)> {
+        let screens = self.p.app.edge_screens();
+        screens.iter().find_map(|s| {
+            let at = |side: &Side| self.p.app.panel_at(s, *side) == Some(panel);
+            Side::ALL
+                .into_iter()
+                .find(at)
+                .map(|side| (s.id.clone(), side))
+        })
+    }
+    fn tab(&self, panel: Panel) -> Rect {
+        let app = &self.p.app;
+        let screens = app.edge_screens();
+        let (id, side) = self.edge(panel).unwrap();
+        let s = screens.iter().find(|s| s.id == id).unwrap();
+        s.tab(
+            side,
+            app.desktop.panels.along_of(panel),
+            app.desktop.edge,
+            1.,
+        )
+        .unwrap()
+    }
+    fn shown(&self, id: ViewportId) -> bool {
+        self.p.windows().iter().any(|w| w.0 == id)
+    }
+    fn open(&self, panel: Panel) -> bool {
+        self.shown(panel.viewport())
+    }
+    /// To the edge, and onto the tab that comes.
+    fn hover(&mut self, panel: Panel, seconds: f64) {
+        let tab = self.tab(panel);
+        let left = self.edge(panel).unwrap().1 == Side::Left;
+        let x = if left { tab.left() } else { tab.right() - 1. };
+        self.point(pos2(x, tab.center().y + 30.), None, 0.2);
+        assert!(self.shown(tab_id(panel)), "its tab is there");
+        self.point(tab.center(), Some(tab_id(panel)), seconds);
+    }
+    fn press(&mut self, panel: Panel, name: &str) {
+        self.p.press(panel.viewport(), name);
+    }
+    fn key(&mut self, window: ViewportId, key: egui::Key) {
+        let key = Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        self.p.send(window, vec![key]);
+        self.p.settle(0.1);
+    }
+}
+
+#[test]
+fn hidden_it_costs_nothing_and_its_tab_brings_it_out_and_it_goes_back() {
+    let mut h = Hand::new();
+    h.p.app.show_calendar();
+    h.p.app.open_project_dock();
+    h.p.settle(0.2);
+    h.put(CAL, main(), Side::Left);
+    h.put(BOOK, main(), Side::Right);
+    h.p.app.toast.clear();
+    assert!(h.p.windows().is_empty(), "both are hidden at once");
+    let n = h.p.frames_at_rest();
+    assert!(n < 30, "{n} frames in ten minutes");
+    assert!(h.p.windows().is_empty());
+    h.p.give_keys(None);
+
+    for (panel, name) in [(CAL, "캘린더 탭"), (BOOK, "수첩 탭")] {
+        h.hover(panel, 0.);
+        assert_eq!(h.p.windows()[0].1, name);
+        assert_eq!(h.p.windows().len(), 1, "the tab alone");
+        h.wait(0.4);
+        assert!(h.open(panel));
+        assert_eq!(h.p.keys(), None, "the keyboard stays where it was");
+        let (at, size) = h.p.app.studio.edge.panels.put_at(panel).unwrap();
+        let (tab, window) = (h.tab(panel), Rect::from_min_size(at, size));
+        assert!(main().work.contains_rect(window), "{window:?}");
+        assert!(!window.shrink(1.).intersects(tab));
+        let beside = if panel == CAL {
+            window.left() - tab.right()
+        } else {
+            tab.left() - window.right()
+        };
+        assert!(beside.abs() < 1., "{beside}");
+        // Read for a while: hardly any frames.
+        h.frames = 0;
+        h.point(window.center(), Some(panel.viewport()), 0.5);
+        h.frames = 0;
+        h.wait(60.);
+        assert!(h.open(panel));
+        assert!(h.frames < 100, "{} frames a minute", h.frames);
+        // A moment outside is not leaving.
+        h.away(0.3);
+        h.point(window.center(), Some(panel.viewport()), 0.2);
+        h.away(0.3);
+        assert!(h.open(panel));
+        h.wait(0.4);
+        assert!(!h.open(panel));
+        h.wait(1.);
+        assert!(h.p.windows().is_empty(), "the tab goes, too");
+        let n = h.p.frames_at_rest();
+        assert!(n < 30, "{panel:?}: {n} frames in ten minutes");
+        h.p.app.toast.clear();
+    }
+    assert_eq!(h.p.trouble(), Vec::<String>::new());
+}
+
+#[test]
+fn a_pointer_that_passes_or_presses_opens_nothing() {
+    let mut h = Hand::new();
+    h.put(CAL, main(), Side::Left);
+    let edge = pos2(0., 300.);
+    // The corners, a button that is down, a window that covers it.
+    for at in [pos2(0., 30.), pos2(0., 790.)] {
+        h.point(at, None, 0.5);
+        assert!(h.p.windows().is_empty(), "{at:?}");
+    }
+    h.away(0.1);
+    h.button(true);
+    h.point(edge, None, 0.5);
+    h.button(false);
+    h.wait(0.5);
+    assert!(h.p.windows().is_empty(), "it was pressed on the way");
+    // Its tab alone does not open it, nor does passing over that.
+    h.away(0.1);
+    h.point(edge, None, 2.);
+    assert!(h.shown(tab_id(CAL)) && !h.open(CAL));
+    let tab = h.tab(CAL).center();
+    h.point(tab, Some(tab_id(CAL)), 0.05);
+    h.away(1.);
+    assert!(h.p.windows().is_empty());
+    // 나오는 시간 and 바로 펼치기.
+    h.p.app.desktop.panels.show_after = 0.8;
+    h.hover(CAL, 0.6);
+    assert!(!h.open(CAL));
+    h.wait(0.4);
+    assert!(h.open(CAL));
+    h.p.app.desktop.panels.hide_after = 2.;
+    h.away(1.7);
+    assert!(h.open(CAL));
+    h.wait(1.5);
+    assert!(!h.open(CAL));
+    h.p.app.desktop.panels.at_once = true;
+    h.p.app.desktop.panels.show_after = 0.;
+    h.point(edge, None, 0.1);
+    assert!(h.open(CAL), "no tab has to be hit");
+    h.p.app.desktop.panels.hide_after = 0.2;
+    h.wait(3.);
+    assert!(h.open(CAL), "the pointer is still at the edge");
+    h.away(0.4);
+    assert!(!h.open(CAL));
+}
+
+#[test]
+fn it_stays_while_it_is_written_in_or_something_of_it_is_open() {
+    let mut h = Hand::new();
+    h.p.app.put_in_project_dock(0, true);
+    h.p.settle(0.2);
+    h.put(BOOK, main(), Side::Left);
+    let note = (0..h.p.app.data.notes.len())
+        .find(|&i| h.p.app.data.notes[i].project == Some(0) && !h.p.app.data.notes[i].done)
+        .unwrap();
+    h.p.give_keys(None);
+    h.hover(BOOK, 0.5);
+    let inside = pos2(200., 300.);
+    h.point(inside, Some(BOOK.viewport()), 0.2);
+
+    // The title of a memo of it.
+    let title = h.p.app.data.notes[note].title.clone();
+    h.p.press(BOOK.viewport(), &title);
+    h.wait(0.6);
+    assert!(h.p.app.project_dock.holds(note));
+    let field = h.p.text(BOOK.viewport(), &title).unwrap();
+    h.p.click(BOOK.viewport(), field);
+    h.p.send(BOOK.viewport(), vec![Event::PointerGone]);
+    h.away(1.);
+    h.p.send(BOOK.viewport(), vec![Event::Text("한글".into())]);
+    h.p.frame();
+    assert_ne!(h.p.app.data.notes[note].title, title);
+    h.frames = 0;
+    h.wait(30.);
+    assert!(h.open(BOOK), "somebody writes in it");
+    assert!(h.frames < 60, "{}", h.frames);
+    // Escape leaves the field first, and hides it then.
+    h.key(BOOK.viewport(), egui::Key::Escape);
+    assert!(h.open(BOOK));
+    h.key(BOOK.viewport(), egui::Key::Escape);
+    assert!(!h.open(BOOK));
+    // The memo is there when it comes back.
+    h.p.give_keys(None);
+    h.hover(BOOK, 0.5);
+    assert!(h.open(BOOK) && h.p.app.project_dock.holds(note));
+
+    // A menu that belongs to it.
+    h.point(inside, Some(BOOK.viewport()), 0.1);
+    h.press(BOOK, "표시할 프로젝트 고르기");
+    let menu = h.p.windows().iter().find(|w| w.1 == "메모 메뉴").unwrap().0;
+    h.p.give_keys(Some(menu));
+    h.p.send(BOOK.viewport(), vec![Event::PointerGone]);
+    h.point(pos2(700., 300.), Some(menu), 3.);
+    assert!(h.open(BOOK), "its menu is open");
+    h.key(menu, egui::Key::Escape);
+    h.p.give_keys(None);
+    h.away(1.);
+    assert!(!h.open(BOOK));
+
+    // A question of the calendar, and its options over it.
+    h.put(CAL, main(), Side::Right);
+    h.hover(CAL, 0.5);
+    h.p.app.pending_date_drop = Some((note, h.p.app.day));
+    h.away(3.);
+    assert!(h.open(CAL), "it asks something");
+    h.p.app.pending_date_drop = None;
+    h.p.frame();
+    h.wait(1.);
+    assert!(!h.open(CAL));
+    assert_eq!(h.p.trouble(), Vec::<String>::new());
+}
+
+#[test]
+fn a_memo_carried_to_its_edge_brings_the_calendar_out() {
+    let mut h = Hand::new();
+    h.put(CAL, main(), Side::Right);
+    h.p.app.open_sticker(1, None);
+    h.p.settle(0.3);
+    h.p.give_keys(None);
+    let carry = |h: &mut Hand, on: bool| {
+        h.button(on);
+        let started = h.p.time();
+        h.p.app.studio.drag = on.then_some(StickerDrag {
+            shift: false,
+            note: 1,
+            origin: pos2(300., 300.),
+            mode: Mode::Sticker,
+            always_restore: false,
+            started,
+            saw_down: true,
+            carry: None,
+        });
+    };
+    // Whoever does not want it.
+    h.p.app.desktop.panels.drag_opens = false;
+    carry(&mut h, true);
+    h.point(pos2(1195., 400.), None, 0.5);
+    assert!(!h.open(CAL));
+    h.p.app.desktop.panels.drag_opens = true;
+    h.point(pos2(1195., 400.), None, 0.5);
+    assert!(h.open(CAL), "it comes, to be dropped on");
+    h.point(pos2(700., 400.), None, 3.);
+    assert!(h.open(CAL), "while it is carried");
+    let day = h.p.app.cal_cells[&calendar()].1[10];
+    let now = h.p.time();
+    let hit = h.p.app.schedule_target_at(day.0.center(), now);
+    assert_eq!(hit, Some((day.1, true)), "its days take it");
+    carry(&mut h, false);
+    h.away(1.);
+    assert!(!h.open(CAL));
+
+    // The edge takes no memo, wherever it is let go.
+    h.p.app.desktop.edge.enabled = true;
+    let drag = |at| StickerDrag {
+        shift: false,
+        note: 1,
+        origin: at,
+        mode: Mode::Sticker,
+        always_restore: false,
+        started: 0.,
+        saw_down: true,
+        carry: None,
+    };
+    let d = drag(pos2(300., 300.));
+    assert!(!h.p.app.drop_at_edge(&d, pos2(1195., 400.)));
+    assert!(h.p.app.drop_at_edge(&d, pos2(5., 400.)));
+}
+
+#[test]
+fn the_same_command_brings_it_out_and_hides_it() {
+    let mut h = Hand::new();
+    h.put(CAL, main(), Side::Left);
+    h.put(BOOK, second(), Side::Right);
+    for (panel, toggle) in [
+        (CAL, App::toggle_calendar as fn(&mut App)),
+        (BOOK, App::toggle_project_dock),
+    ] {
+        h.p.give_keys(None);
+        toggle(&mut h.p.app);
+        h.p.settle(0.2);
+        assert!(h.open(panel));
+        assert_eq!(h.p.keys(), Some(panel.viewport()), "with the keyboard");
+        h.wait(20.);
+        assert!(h.open(panel), "while it has that");
+        toggle(&mut h.p.app);
+        h.p.settle(0.1);
+        assert!(!h.open(panel));
+        // Another window is used: it goes back by itself.
+        toggle(&mut h.p.app);
+        h.p.settle(0.2);
+        h.wait(1.);
+        h.p.give_keys(None);
+        h.wait(1.);
+        assert!(!h.open(panel));
+        // Brought out by the pointer, the command gives it the keyboard.
+        h.hover(panel, 0.5);
+        toggle(&mut h.p.app);
+        h.p.settle(0.2);
+        assert!(h.open(panel) && h.p.keys() == Some(panel.viewport()));
+        toggle(&mut h.p.app);
+        h.p.settle(0.2);
+        assert!(!h.open(panel));
+        h.away(1.);
+    }
+    // 수첩에 띄우기 always shows it.
+    for _ in 0..2 {
+        h.p.app.put_in_project_dock(0, true);
+        h.p.settle(0.2);
+        assert!(h.open(BOOK));
+    }
+    // Without an edge the command shows it, as ever.
+    h.p.app.set_panel_edge(CAL, None).unwrap();
+    for _ in 0..2 {
+        h.p.app.toggle_calendar();
+        h.p.settle(0.2);
+        assert!(h.open(CAL));
+    }
+    let anew = |t: &String| t.ends_with("made anew");
+    assert!(!h.p.trouble().iter().any(anew));
+}
+
+#[test]
+fn the_buttons_of_the_bars() {
+    if !cfg!(windows) {
+        return;
+    }
+    for panel in [CAL, BOOK] {
+        let mut h = Hand::new();
+        let at = pos2(500., 50.);
+        let size = panel.sizes().1 + vec2(30., 20.);
+        h.p.app.cal.set_place(at, size);
+        h.p.app.project_dock.prefs.at = Some([at.x, at.y, size.x, size.y]);
+        match panel {
+            Panel::Calendar => h.p.app.show_calendar(),
+            Panel::Notebook => h.p.app.open_project_dock(),
+        }
+        h.p.settle(0.2);
+        h.press(panel, "화면 끝에 숨기기");
+        assert!(!h.open(panel));
+        assert_eq!(h.edge(panel), Some(("A".into(), Side::Right)), "the nearer");
+        assert!(h.p.app.toast.ends_with("화면 오른쪽 끝에 숨겼어요"));
+        // 되돌리기.
+        assert!(h.p.app.take_back_said());
+        h.p.settle(0.1);
+        assert!(h.open(panel) && h.edge(panel).is_none());
+        // The other panel is there: the other side.
+        h.put(panel.other(), main(), Side::Right);
+        h.p.settle(3.);
+        h.press(panel, "화면 끝에 숨기기");
+        assert_eq!(h.edge(panel), Some(("A".into(), Side::Left)));
+
+        // 열어 두기.
+        h.p.give_keys(None);
+        h.hover(panel, 0.5);
+        h.press(panel, "열어 두기");
+        h.p.give_keys(None);
+        h.p.send(panel.viewport(), vec![Event::PointerGone]);
+        h.away(1.);
+        h.frames = 0;
+        h.wait(60.);
+        assert!(h.open(panel));
+        assert!(h.frames < 20, "{} frames a minute", h.frames);
+        h.press(panel, "열어 두기");
+        h.p.give_keys(None);
+        h.p.send(panel.viewport(), vec![Event::PointerGone]);
+        h.away(1.5);
+        assert!(!h.open(panel));
+
+        // 닫기 and 최소화 hide it at once.
+        for k in 0..2 {
+            h.hover(panel, 0.5);
+            let all = h.p.find_all(panel.viewport(), "숨기기");
+            assert_eq!(all.len(), 2);
+            h.p.click(panel.viewport(), all[k]);
+            assert!(!h.open(panel));
+            assert!(h.p.app.panel_hides(panel));
+            h.p.give_keys(None);
+            h.away(1.);
+        }
+
+        // Its size is remembered, and that of the window is another.
+        h.hover(panel, 0.5);
+        let pulled = size + vec2(60., 40.);
+        h.p.resize(panel.viewport(), pulled);
+        h.point(pos2(300., 300.), Some(panel.viewport()), 0.3);
+        h.away(1.5);
+        h.hover(panel, 0.5);
+        let window = |h: &Hand| {
+            h.p.windows()
+                .iter()
+                .find(|w| w.0 == panel.viewport())
+                .unwrap()
+                .2
+        };
+        assert_eq!(window(&h), pulled);
+
+        // 화면 끝에서 꺼내기: where and as large as it was.
+        h.press(panel, "화면 끝에서 꺼내기");
+        h.p.settle(0.2);
+        h.away(2.);
+        assert!(h.open(panel) && !h.p.app.panel_hides(panel));
+        assert_eq!(window(&h), size);
+        assert_eq!(h.p.trouble(), Vec::<String>::new());
+
+        // 바탕화면에 고정 takes it from the edge.
+        h.press(panel, "화면 끝에 숨기기");
+        h.p.give_keys(None);
+        h.hover(panel, 0.5);
+        h.p.app.panel_from_edge_to_desktop(&h.p.ctx.clone(), panel);
+        h.p.settle(0.3);
+        h.away(2.);
+        assert!(h.open(panel) && !h.p.app.panel_hides(panel));
+        let stands = match panel {
+            Panel::Calendar => h.p.app.cal.stands(),
+            Panel::Notebook => h.p.app.project_dock.prefs.pinned,
+        };
+        assert!(stands);
+        assert_eq!(window(&h), size);
+        // And hiding at the edge ends that.
+        h.put(panel, main(), Side::Left);
+        assert!(!h.open(panel));
+        assert!(!h.p.app.cal.stands() && !h.p.app.project_dock.prefs.pinned);
+        assert_eq!(h.p.trouble(), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn a_tab_is_dragged_along_its_edge_to_another_one_and_away() {
+    let mut h = Hand::new();
+    h.put(CAL, main(), Side::Left);
+    h.put(BOOK, second(), Side::Right);
+    let drag = |h: &mut Hand, panel: Panel, to: Pos2| {
+        let tab = h.tab(panel).center();
+        h.p.app.desktop.panels.show_after = 1.;
+        h.hover(panel, 0.1);
+        h.button(true);
+        let [press, _] = crate::picture::Camera::click(pos2(12., 50.));
+        h.p.send(tab_id(panel), press);
+        h.point(tab, Some(tab_id(panel)), 0.05);
+        h.point(to, Some(tab_id(panel)), 0.2);
+        assert!(h.p.windows().iter().any(|w| w.1 == "탭 이동"));
+        h.button(false);
+        h.point(to, None, 0.1);
+        h.p.app.desktop.panels.show_after = 0.1;
+    };
+    drag(&mut h, CAL, pos2(3., 600.));
+    assert_eq!(h.edge(CAL), Some(("A".into(), Side::Left)));
+    assert!((h.tab(CAL).center().y - 600.).abs() < 2., "along its edge");
+    h.away(1.);
+    drag(&mut h, CAL, pos2(1190., 200.));
+    assert_eq!(h.edge(CAL), Some(("A".into(), Side::Right)));
+    assert!((h.tab(CAL).center().y - 200.).abs() < 2.);
+    h.away(1.);
+    // Not onto the other one.
+    drag(&mut h, CAL, pos2(2390., 300.));
+    assert_eq!(h.edge(CAL), Some(("A".into(), Side::Right)));
+    assert_eq!(h.p.app.toast, "수첩이 숨는 자리예요");
+    h.away(1.);
+    drag(&mut h, CAL, pos2(1205., 300.));
+    assert_eq!(h.edge(CAL), Some(("B".into(), Side::Left)));
+    h.away(1.);
+    assert!(!h.open(CAL));
+    // Away from all of them it is a window there.
+    drag(&mut h, CAL, pos2(600., 100.));
+    h.p.settle(0.3);
+    assert!(h.open(CAL) && !h.p.app.panel_hides(CAL));
+    let (at, size) = h.p.app.cal.ordinary().unwrap();
+    assert!(Rect::from_min_size(at, size).contains(pos2(600., 100.)));
+    h.wait(3.);
+    assert!(h.open(CAL));
+
+    // A press without moving brings it out, with the keyboard.
+    h.hover(BOOK, 0.);
+    let [press, release] = crate::picture::Camera::click(pos2(12., 50.));
+    h.button(true);
+    h.p.send(tab_id(BOOK), press);
+    h.p.frame();
+    h.button(false);
+    h.p.send(tab_id(BOOK), release);
+    h.p.settle(0.2);
+    assert!(h.open(BOOK) && h.p.keys() == Some(BOOK.viewport()));
+}
+
+#[test]
+fn never_both_at_one_edge() {
+    let mut h = Hand::new();
+    h.put(CAL, main(), Side::Left);
+    let why = |h: &mut Hand, panel, side| {
+        let put = h.p.app.set_panel_edge(panel, Some((&main(), side)));
+        put.unwrap_err()
+    };
+    assert_eq!(why(&mut h, BOOK, Side::Left), "캘린더가 숨는 자리예요");
+    assert_eq!(
+        why(&mut h, BOOK, Side::Top),
+        "왼쪽과 오른쪽에만 숨길 수 있어요"
+    );
+    assert!(!h.p.app.panel_hides(BOOK));
+    h.put(BOOK, main(), Side::Right);
+    // What a file says does not matter.
+    let same = r#"{"calendar":{"monitor":"A","side":"Left"},
+        "notebook":{"monitor":"A","side":"Left"}}"#;
+    let panels: Panels = serde_json::from_str(same).unwrap();
+    // One monitor by its old and by its new name.
+    let mut old = main();
+    old.name = "OLD".into();
+    let mut alias: Panels = panels.clone();
+    alias.calendar_at("OLD");
+    for panels in [panels.clone(), panels.normalized(), alias] {
+        let mut screens = vec![old.clone()];
+        panels.mark(&mut screens);
+        assert_eq!(screens[0].panel[Side::Left as usize], Some((CAL, false)));
+        let (other, _) = screens[0].panel[Side::Right as usize].unwrap();
+        assert_eq!(other, BOOK);
+    }
+}
+
+#[test]
+fn a_missing_monitor_and_its_return() {
+    let mut h = Hand::new();
+    h.put(CAL, second(), Side::Left);
+    h.put(BOOK, second(), Side::Right);
+    h.screens(vec![main()]);
+    assert_eq!(h.edge(CAL), Some(("A".into(), Side::Left)));
+    assert_eq!(h.edge(BOOK), Some(("A".into(), Side::Right)));
+    h.hover(CAL, 0.5);
+    assert!(h.open(CAL));
+    h.away(1.5);
+    h.screens(vec![main(), second()]);
+    assert_eq!(h.edge(CAL), Some(("B".into(), Side::Left)));
+    assert_eq!(h.edge(BOOK), Some(("B".into(), Side::Right)));
+    // The same side is taken: the other one.
+    h.put(BOOK, main(), Side::Left);
+    h.screens(vec![main()]);
+    assert_eq!(h.edge(BOOK), Some(("A".into(), Side::Left)));
+    assert_eq!(h.edge(CAL), Some(("A".into(), Side::Right)));
+    // No edge is long enough: windows, until there is one again.
+    let mut flat = main();
+    flat.work.max.y = 100.;
+    h.screens(vec![flat]);
+    assert!(h.open(CAL) && h.open(BOOK));
+    assert!(h.edge(CAL).is_none());
+    h.away(3.);
+    assert!(h.open(CAL) && h.open(BOOK));
+    h.screens(vec![main(), second()]);
+    assert!(!h.open(CAL) && !h.open(BOOK));
+    assert_eq!(h.edge(CAL), Some(("B".into(), Side::Left)));
+    assert_eq!(h.p.trouble(), Vec::<String>::new());
+}
+
+#[test]
+fn no_memo_gets_to_the_edge_of_a_panel() {
+    let mut h = Hand::with(vec![main()]);
+    h.p.app.desktop.edge.enabled = true;
+    h.p.app.desktop.edge.hide_folded = true;
+    let lane = |h: &Hand, id: usize| h.p.app.studio.windows[&id].dock.clone().map(|d| d.side);
+    // Two in tabs at the left, one at the top.
+    for (id, side) in [(0, Side::Left), (1, Side::Left), (2, Side::Top)] {
+        let mut w = Window::new(Mode::Sticker);
+        w.last_pos = Some(pos2(140., 220.));
+        h.p.app.studio.windows.insert(id, w);
+        commit(&mut h.p.app.studio.windows, id, &main().key(side), 9);
+    }
+    h.p.settle(0.2);
+    assert_eq!(lane(&h, 0), Some(Side::Left));
+    // Taken by the calendar they go where they go when it is switched off.
+    h.put(CAL, main(), Side::Left);
+    h.p.settle(0.2);
+    for id in [0, 1] {
+        let side = lane(&h, id);
+        assert!(side.is_some() && side != Some(Side::Left), "{side:?}");
+    }
+    let mut screens = h.p.app.edge_screens();
+    assert!(!h.p.app.memos_may_hide(&screens[0], Side::Left));
+    assert!(h.p.app.memos_may_hide(&screens[0], Side::Top));
+    // Whatever looks for an edge.
+    let (at, rect) = (
+        pos2(2., 400.),
+        Rect::from_min_size(pos2(2., 300.), Vec2::splat(200.)),
+    );
+    assert_eq!(target(&screens, at, 100), None);
+    assert_ne!(screens[0].nearest(at), Some(Side::Left));
+    assert_ne!(screens[0].nearest_to(rect), Some(Side::Left));
+    screens[0].off = [false; 4];
+    assert!(!screens[0].takes(Side::Left), "whatever the switches say");
+    // 가장자리로 숨기기, and a folded one beside it.
+    let mut w = Window::new(Mode::Sticker);
+    w.last_pos = Some(pos2(4., 300.));
+    let ctx = h.p.ctx.clone();
+    h.p.app.desktop.arrange_monitor = Some(0);
+    h.p.app.dock_on_arrange_monitor(&mut w, &ctx);
+    assert_ne!(w.dock.as_ref().unwrap().side, Side::Left);
+    let mut w = Window::new(Mode::Swatch);
+    (w.last_pos, w.hwnd) = (Some(pos2(4., 300.)), Some(5));
+    h.p.app.studio.windows.insert(3, w);
+    let mut state = std::mem::take(&mut h.p.app.studio.edge);
+    for t in [100., 105., 110.] {
+        h.p.app.studio.windows.get_mut(&3).unwrap().hwnd = Some(5);
+        let sample = Pointer {
+            pos: AWAY,
+            down: false,
+            hit: None,
+            front: Some(99),
+        };
+        h.p.app.hide_unused(&ctx, &mut state, t, &sample);
+    }
+    let side = lane(&h, 3);
+    assert!(side.is_some() && side != Some(Side::Left), "{side:?}");
+}
+
+/// The edge is only borrowed while the panel's own monitor is missing.
+#[test]
+fn memos_go_back_to_an_edge_that_was_only_borrowed() {
+    let mut h = Hand::new();
+    h.p.app.desktop.edge.enabled = true;
+    let mut w = Window::new(Mode::Sticker);
+    w.last_pos = Some(pos2(140., 220.));
+    h.p.app.studio.windows.insert(0, w);
+    commit(&mut h.p.app.studio.windows, 0, &main().key(Side::Left), 0);
+    h.put(CAL, second(), Side::Left);
+    let side = |h: &Hand| h.p.app.studio.windows[&0].dock.as_ref().unwrap().side;
+    assert_eq!(side(&h), Side::Left);
+    h.screens(vec![main()]);
+    assert_eq!(h.edge(CAL), Some(("A".into(), Side::Left)));
+    assert_ne!(side(&h), Side::Left);
+    h.screens(vec![main(), second()]);
+    assert_eq!(side(&h), Side::Left);
+}
+
+#[test]
+fn older_and_damaged_data() {
+    let read = |json: &str| {
+        let rec: SettingsRec = serde_json::from_str(json).unwrap();
+        rec.edge_panels.normalized()
+    };
+    assert_eq!(read("{}"), Panels::default());
+    let odd = read(
+        r#"{"edge_panels":{"calendar":{"monitor":"A","side":"Top"},"notebook":{"monitor":7},
+        "show_after":-4,"hide_after":1e300,"full":"yes","at_once":true,"later":[1]}}"#,
+    );
+    let mut usual = Panels::default();
+    (usual.at_once, usual.show_after) = (true, 0.);
+    assert_eq!(odd, usual, "what can be read is");
+    let bent = read(
+        r#"{"edge_panels":{"calendar":{"monitor":"A","side":"Right","along":"x","above":1e300,
+        "size":[-3,1e300],"open":7}}}"#,
+    );
+    assert!(bent.any());
+
+    // What was open or standing at the edge starts hidden, and there is a way
+    // to it.
+    let mut h = Hand::new();
+    h.p.app.desktop.panels = bent;
+    let mut saved = h.p.app.snapshot(&std::env::temp_dir());
+    (saved.settings.cal_state, saved.settings.cal_standing) = (1, true);
+    h.p.app.restore(&saved);
+    h.p.settle(0.5);
+    assert_eq!(h.p.app.cal.state, DockState::Hidden);
+    assert!(!h.p.app.cal.stands());
+    h.hover(CAL, 0.5);
+    assert!(h.open(CAL));
+    // That it is out is not kept, its place is.
+    let again = h.p.app.snapshot(&std::env::temp_dir());
+    assert_eq!(again.settings.cal_state, 0);
+    assert!(again.settings.edge_panels == h.p.app.desktop.panels);
+    // A monitor nobody knows.
+    h.p.app.desktop.panels.calendar_at("gone");
+    h.p.app.cal.state = DockState::Hidden;
+    h.away(3.);
+    assert_eq!(h.edge(CAL), Some(("A".into(), Side::Right)));
+}
+
+#[test]
+fn as_high_as_the_screen_if_one_likes() {
+    let mut h = Hand::new();
+    h.p.app.desktop.panels.full = true;
+    h.put(BOOK, main(), Side::Left);
+    h.hover(BOOK, 0.5);
+    let (at, size) = h.p.app.studio.edge.panels.put_at(BOOK).unwrap();
+    assert_eq!((at.y, size.y), (0., 800.));
+    assert_eq!(size.x, BOOK.sizes().0.x);
+    // Pulled wider, its own height is still known.
+    h.p.resize(BOOK.viewport(), vec2(450., size.y));
+    h.point(at + vec2(50., 50.), Some(BOOK.viewport()), 0.2);
+    h.p.app.desktop.panels.full = false;
+    h.p.settle(0.2);
+    let (_, size) = h.p.app.studio.edge.panels.put_at(BOOK).unwrap();
+    assert_eq!(size.x, 450.);
+    assert_eq!(size.y, BOOK.sizes().0.y);
+}
+
+/// From a list in the notebook, which stays as long as well.
+#[test]
+fn a_row_carried_to_its_edge_brings_the_calendar_out() {
+    let mut h = Hand::new();
+    h.p.app.put_in_project_dock(0, true);
+    h.p.settle(0.2);
+    h.put(BOOK, main(), Side::Left);
+    h.put(CAL, main(), Side::Right);
+    h.p.give_keys(None);
+    h.hover(BOOK, 0.5);
+    let notes = h.p.app.data.notes.iter().enumerate();
+    let mut open = notes.filter(|(_, n)| n.project == Some(0) && !n.done);
+    let (note, n) = open.next().unwrap();
+    let title = n.title.clone();
+    let window = BOOK.viewport();
+    let row = h.p.find(window, &title).unwrap();
+    h.p.point(window, row);
+    h.button(true);
+    h.p.button(window, row, true);
+    h.p.point(window, pos2(1190., 400.));
+    h.point(pos2(1195., 400.), None, 0.6);
+    assert!(h.open(CAL) && h.open(BOOK));
+    let (_, cells) = &h.p.app.cal_cells[&calendar()];
+    let (cell, day) = cells[13];
+    h.point(cell.center(), Some(calendar()), 0.1);
+    h.button(false);
+    h.p.frame();
+    assert!(
+        h.p.app.pending_date_drop == Some((note, day))
+            || h.p.app.data.notes[note].date == Some(day)
+    );
+    h.p.app.pending_date_drop = None;
+    h.p.frame();
+    h.away(1.5);
+    assert!(!h.open(CAL) && !h.open(BOOK));
+}
+
+/// A window is told where it is once, also where there is hardly room for it.
+#[test]
+fn a_small_monitor_holds_it_too() {
+    let mut small = main();
+    small.work.max = pos2(420., 390.);
+    let mut h = Hand::with(vec![small]);
+    for (panel, side) in [(CAL, Side::Left), (BOOK, Side::Right)] {
+        let s = h.p.app.edge_screens().remove(0);
+        h.put(panel, s.clone(), side);
+        h.hover(panel, 0.5);
+        let (at, size) = h.p.app.studio.edge.panels.put_at(panel).unwrap();
+        assert!(s.work.contains_rect(Rect::from_min_size(at, size)));
+        h.wait(5.);
+        let title =
+            h.p.windows()
+                .iter()
+                .find(|w| w.0 == panel.viewport())
+                .unwrap()
+                .1
+                .clone();
+        let asked = h.p.asked();
+        let put = asked
+            .iter()
+            .filter(|a| a.contains(&title) && a.contains(": put"));
+        assert_eq!(put.count(), 1, "{asked:?}");
+        h.point(pos2(200., 380.), None, 1.5);
+        assert!(!h.open(panel));
+    }
+}

@@ -68,6 +68,8 @@ pub enum Undo {
     MyDay(usize, Box<anniversary::MyDay>),
     /// All vacations, as they were.
     Vacations(Vec<vacation::Vacation>),
+    /// The calendar or the notebook hides at an edge.
+    Panel(Box<studio::edge::PanelWas>),
     /// A project's color, and that of its memos.
     #[cfg(not(feature = "catalog-revamp"))]
     ProjectColor,
@@ -222,6 +224,7 @@ impl App {
                 self.extra.vacations.list = was;
                 self.own_days_changed();
             }
+            Undo::Panel(was) => self.take_back_panel(*was),
             Undo::Trash(memos) => {
                 for (i, open) in memos {
                     if self.data.notes.get(i).is_none_or(|n| !n.deleted) {
@@ -332,15 +335,18 @@ impl App {
                     draw(ui, rect);
                 });
         } else {
-            let Some(host) = chrome::host(ctx) else {
+            // A window that has just hidden at an edge says so on its monitor.
+            let said = self.said_at();
+            let host = || {
+                let hwnd = chrome::host(ctx)?.hwnd;
+                let r = win_style::rect_of(hwnd);
+                Some((r?, win_style::scale_of(hwnd)))
+            };
+            let Some((over, scale)) = said.or_else(host) else {
                 // Nobody is looking: gone when its time is over.
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
                 return;
             };
-            let Some(over) = win_style::rect_of(host.hwnd) else {
-                return;
-            };
-            let scale = win_style::scale_of(host.hwnd);
             let small = over.height() < 420. * scale;
             let below = if small { -8. } else { size.y + 26. };
             let at = egui::pos2(

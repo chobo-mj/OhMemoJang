@@ -1,13 +1,10 @@
 //! The notebook's window: where it is, its bar, and standing on the desktop.
 use super::*;
+use crate::studio::edge::{Act, Panel};
 use crate::{chrome, icons, lists, native_window, win_style};
 use egui::{UiBuilder, ViewportBuilder, ViewportCommand, ViewportId};
 
-/// Its size the first time, and the least it can have, in points.
-const SIZE: Vec2 = Vec2::new(390., 610.);
-const LEAST: Vec2 = Vec2::new(320., 400.);
-
-pub(super) fn viewport() -> ViewportId {
+pub(crate) fn viewport() -> ViewportId {
     ViewportId::from_hash_of("project_notebook")
 }
 
@@ -16,6 +13,7 @@ pub(super) fn viewport() -> ViewportId {
 struct Pressed {
     stand: bool,
     close: bool,
+    edge: Option<Act>,
 }
 
 impl Dock {
@@ -42,6 +40,21 @@ impl Dock {
         }
     }
 
+    /// Not standing any more, while its window goes: it is not brought to the
+    /// front for that.
+    pub fn leave_desktop_quietly(&mut self) {
+        self.prefs.pinned = false;
+        if let Some(hwnd) = self.standing.take() {
+            win_style::forget_desktop(hwnd);
+        }
+    }
+    pub fn goes_home(&mut self) {
+        self.moves = true;
+    }
+    pub fn take_keys(&mut self) {
+        self.focus = true;
+    }
+
     /// Where the window opens: where it was, on a monitor that is there, or
     /// at the right edge of the one the user is working on.
     fn opens_at(&self, ctx: &egui::Context) -> (Option<Pos2>, Vec2) {
@@ -50,9 +63,10 @@ impl Dock {
             Some(at) => native_window::screen_at(at + Vec2::new(40., 12.)),
             None => native_window::work_screen(ctx),
         };
+        let (usual, least) = Panel::Notebook.sizes();
         let fit = |size: Vec2, at: Option<Pos2>| {
             let room = screen(at).map_or(size, |s| s.work.size() / (s.scale * zoom));
-            size.max(LEAST).min(room)
+            size.max(least).min(room)
         };
         if let Some([x, y, w, h]) = self.prefs.at {
             let at = Pos2::new(x, y);
@@ -62,7 +76,7 @@ impl Dock {
             let at = native_window::seen_at(at, size * zoom, whole);
             return (Some(at), size);
         }
-        let size = fit(SIZE, None);
+        let size = fit(usual, None);
         let at = screen(None).map(|s| {
             let margin = Vec2::new(24., 72.) * s.scale;
             let at = Pos2::new(
@@ -78,6 +92,10 @@ impl Dock {
 impl App {
     /// Shows the notebook in front, as an ordinary window.
     pub(crate) fn open_project_dock(&mut self) {
+        if self.panel_comes_out(Panel::Notebook) {
+            self.project_dock.take_keys();
+            return;
+        }
         let dock = &mut self.project_dock;
         dock.prefs.pinned = false;
         dock.leave_desktop();
@@ -86,18 +104,35 @@ impl App {
         self.saving.request();
     }
 
+    /// The same, and at an edge the second time hides it again.
+    pub(crate) fn toggle_project_dock(&mut self) {
+        if !self.panel_hides_again(Panel::Notebook) {
+            self.open_project_dock();
+        }
+    }
+
     pub(super) fn close_project_dock(&mut self) {
         self.open_in_dock(None);
+        self.project_dock.choosing = false;
+        self.hide_project_dock();
+        self.saving.request();
+    }
+
+    /// Its window goes. It comes back with what is open in it.
+    pub(crate) fn hide_project_dock(&mut self) {
         let dock = &mut self.project_dock;
         dock.prefs.open = false;
-        dock.shown = None;
-        dock.choosing = false;
         dock.clicked = None;
-        if self.extra.scope_owner == viewport() {
-            // The question about one day is asked in this window.
-            self.extra.completion_scope = None;
-        }
-        self.saving.request();
+        dock.focus = false;
+        // The question about one day is asked in this window.
+        self.drop_questions(viewport());
+    }
+
+    /// Something in it goes with Escape first.
+    pub(crate) fn dock_takes_escape(&self) -> bool {
+        let dock = &self.project_dock;
+        let open = dock.selected.and_then(|id| self.data.notes.get(id));
+        dock.find.is_some() || open.is_some_and(|n| n.document.takes_escape())
     }
 
     pub(crate) fn project_dock_window(&mut self, root: &egui::Context) {
@@ -105,12 +140,15 @@ impl App {
             return;
         }
         let id = viewport();
-        // Not there in the last frame: it is a new window.
-        let pass = root.cumulative_pass_nr_for(ViewportId::ROOT);
-        let last = self.project_dock.shown.replace(pass);
-        let opens = last.is_none_or(|last| pass > last + 1);
-        if opens {
+        let panel = Panel::Notebook;
+        let at_edge = self.panel_has_edge(panel);
+        let opens = self.project_dock.made.look(root, at_edge);
+        let edge = self.place_panel(root, panel, opens);
+        let moves = std::mem::take(&mut self.project_dock.moves) || opens;
+        if moves {
             self.project_dock.drawn = None;
+        }
+        if moves && edge.is_none() {
             if let (Some(at), size) = self.project_dock.opens_at(root) {
                 native_window::put(root, id, at, Some(size));
             }
@@ -119,8 +157,14 @@ impl App {
         let mut builder = ViewportBuilder::default()
             .with_title("OhMemoJang · 프로젝트 수첩")
             .with_icon(crate::app_icon::window())
-            .with_inner_size(SIZE)
-            .with_min_inner_size(LEAST)
+            .with_inner_size(panel.sizes().0)
+            .with_min_inner_size(edge.map_or(panel.sizes().1, |e| e.least))
+            .with_taskbar(self.project_dock.made.taskbar())
+            .with_window_level(if edge.is_some() {
+                egui::WindowLevel::AlwaysOnTop
+            } else {
+                egui::WindowLevel::Normal
+            })
             .with_decorations(false);
         if opens {
             // Only looked at when the window is made: it takes the keyboard
@@ -148,12 +192,17 @@ impl App {
             }
             win_style::shape(ctx, 1.);
             // Standing on the desktop it keeps its place and size.
-            win_style::resize_edges(ctx, if standing { 0. } else { 6. });
+            let (width, fixed) = (if standing { 0. } else { 6. }, edge.map_or(0, |e| e.fixed));
+            win_style::resize_free_edges(ctx, width, fixed);
+            if edge.is_none() && !standing {
+                self.project_dock.made.show_in_taskbar(ctx);
+            }
+            let escaped = edge.is_some() && self.panel_escaped(ctx, panel);
             chrome::note_host(ctx);
             self.note_solid(ctx);
             self.drag_input(ctx);
-            pressed.close = ctx.input(|i| i.viewport().close_requested());
-            if !standing {
+            pressed.close = escaped || ctx.input(|i| i.viewport().close_requested());
+            if !standing && edge.is_none() {
                 self.note_dock_place(ctx);
             }
             let fill = ctx.style().visuals.panel_fill;
@@ -165,14 +214,19 @@ impl App {
                     bottom: 12,
                 }))
                 .show(ctx, |ui| {
-                    let bar = self.dock_bar(ui, standing);
+                    let bar = self.dock_bar(ui, standing, edge.is_some());
                     pressed.stand = bar.stand;
                     pressed.close |= bar.close;
+                    pressed.edge = bar.edge;
                     self.dock_contents(ui);
                 });
             // Completing one day of a longer schedule is asked about here,
             // where it was ticked.
             self.scope_dialog(ctx);
+            if let Some(edge) = edge {
+                self.note_panel(ctx, panel, edge);
+                return;
+            }
             if pressed.stand && !standing {
                 self.project_dock.prefs.pinned = true;
                 self.saving.request();
@@ -187,13 +241,24 @@ impl App {
                 }
             }
         });
-        if standing {
+        if edge.is_some() {
+            if pressed.close {
+                self.put_panel_away(root, panel);
+            } else if pressed.stand {
+                self.panel_from_edge_to_desktop(root, panel);
+                self.saving.request();
+            } else if let Some(act) = pressed.edge {
+                self.panel_act(root, panel, act);
+            }
+        } else if standing {
             if pressed.stand {
                 self.project_dock.prefs.pinned = false;
                 self.project_dock.leave_desktop();
                 self.saving.request();
                 root.request_repaint();
             }
+        } else if let Some(act) = pressed.edge {
+            self.panel_act(root, panel, act);
         } else if pressed.close {
             self.close_project_dock();
         }
@@ -212,25 +277,37 @@ impl App {
 
     /// Its name, what is shown in it, and what becomes of the window; it is
     /// moved by the place in between.
-    fn dock_bar(&mut self, ui: &mut egui::Ui, standing: bool) -> Pressed {
+    fn dock_bar(&mut self, ui: &mut egui::Ui, standing: bool, at_edge: bool) -> Pressed {
         let mut out = Pressed::default();
         let size = Vec2::new(ui.available_width(), chrome::BAR);
         let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
         let screen = ui.ctx().screen_rect();
         if !standing {
             let whole = Rect::from_x_y_ranges(screen.x_range(), bar.y_range());
-            chrome::drag_area(ui, whole, true);
+            if at_edge {
+                out.edge = self.panel_bar(ui, whole);
+            } else {
+                chrome::drag_area(ui, whole, true);
+            }
         }
-        notebook::title(ui, bar);
+        let edges = self.edge_button_count(Panel::Notebook);
+        notebook::title(ui, bar, if standing { 2 } else { 4 + edges });
         let row = bar.shrink2(Vec2::new(0., 7.));
         ui.allocate_new_ui(UiBuilder::new().max_rect(row), |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.;
                 if !standing {
+                    let (close, minimize) = if at_edge {
+                        ("숨기기", "숨기기")
+                    } else {
+                        ("닫기", "최소화")
+                    };
                     out.close =
-                        icons::icon_button_sized(ui, icons::Icon::Close, "닫기", 32.).clicked();
-                    if icons::icon_button_sized(ui, icons::Icon::Minus, "최소화", 32.).clicked()
-                    {
+                        icons::icon_button_sized(ui, icons::Icon::Close, close, 32.).clicked();
+                    let small = icons::icon_button_sized(ui, icons::Icon::Minus, minimize, 32.);
+                    if small.clicked() && at_edge {
+                        out.close = true;
+                    } else if small.clicked() {
                         ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
                     }
                 }
@@ -243,6 +320,10 @@ impl App {
                     out.stand =
                         icons::toggle_icon_sized(ui, icons::Icon::Stand, tip, standing, 32.)
                             .clicked();
+                }
+                if !standing {
+                    let act = self.edge_buttons(ui, Panel::Notebook);
+                    out.edge = act.or(out.edge);
                 }
                 let choose = icons::icon_button_sized(
                     ui,

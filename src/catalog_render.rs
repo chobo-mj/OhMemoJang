@@ -2041,7 +2041,7 @@ impl App {
             }
             Tool::Manual => self.catalog.folder_manual = !self.catalog.folder_manual,
             Tool::Manage => self.extra.project_manager = true,
-            Tool::Notebook => self.open_project_dock(),
+            Tool::Notebook => self.toggle_project_dock(),
             Tool::Style => self.revamp_open_style_dialog(),
             Tool::Favorite => {
                 if let Some(key) = self.revamp_selected_key() {
