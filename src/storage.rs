@@ -609,8 +609,13 @@ impl SettingsRec {
         };
         d.unpin_minimized = self.unpin_minimized;
         d.default_color = to_color(self.default_color);
-        d.font = self.font.clone();
-        d.note_font = self.note_font.clone();
+        // Left out by an old or damaged file: a memo made without a font name
+        // looked different after the next start.
+        let named =
+            |name: &String, usual: &String| if name.is_empty() { usual } else { name }.clone();
+        let usual = crate::desktop::Desktop::default();
+        d.font = named(&self.font, &usual.font);
+        d.note_font = named(&self.note_font, &usual.note_font);
         d.font_size = self.font_size.clamp(8., 32.);
         d.note_font_size = self.note_font_size.clamp(8., 48.);
         d.letter_spacing = self.letter_spacing;
