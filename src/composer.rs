@@ -4110,7 +4110,9 @@ fn tabs(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
         );
         doc.delete_tab(i);
     }
-    if let Some(i) = doc.rename {
+    // Open in two windows, the memo asks in the one it was used in.
+    let asked_here = doc.used_in.is_none_or(|v| v == ui.ctx().viewport_id());
+    if let Some(i) = doc.rename.filter(|_| asked_here) {
         if i < doc.tabs.len() {
             let mut open = true;
             let (mut keep, mut cancelled) = (false, false);
