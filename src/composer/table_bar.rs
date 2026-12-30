@@ -374,6 +374,10 @@ pub(super) mod tests {
         out: Option<egui::PlatformOutput>,
     }
     impl Desk {
+        /// Where the text is seen.
+        fn view(&self) -> Rect {
+            TABLE_VIEW.with(|v| v.get())
+        }
         pub fn new(before: &str, table: Table, after: &str, size: Vec2) -> Self {
             let mut doc = Document::default();
             doc.tabs[0].body = format!("{before}{after}");
@@ -527,14 +531,15 @@ pub(super) mod tests {
         }
     }
     fn bar_id(d: &Desk) -> Id {
+        grid_id(d).with("bar")
+    }
+    fn grid_id(d: &Desk) -> Id {
         let mut root = None;
         let _ = d.ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default()
                 .show(ctx, |ui| root = Some(ui.make_persistent_id("desk")));
         });
-        root.unwrap()
-            .with(("table_grid", 0usize, 0usize))
-            .with("bar")
+        root.unwrap().with(("table_grid", 0usize, 0usize))
     }
 
     #[test]
@@ -711,6 +716,196 @@ pub(super) mod tests {
             d.click(at);
             assert_eq!(d.head(), Some(((1, 5), false)));
         }
+    }
+
+    /// Whatever is pressed around the lower border of a table that is wider
+    /// than the memo does one thing: the border sizes the last row, the bar
+    /// below it scrolls, and nothing else changes with either.
+    #[test]
+    fn the_scroll_bar_of_a_wide_table_sizes_nothing() {
+        // Whole, at the very end of the memo, in a narrow sticker, zoomed,
+        // and one that goes on below what is seen.
+        for (rows, width, zoom) in [
+            (2, 420., 1.),
+            (2, 190., 1.),
+            (2, 420., 0.7),
+            (2, 420., 1.6),
+            (30, 420., 1.),
+        ] {
+            let (mut sized, mut scrolled) = (0, 0);
+            for y in -14..18 {
+                let table = Table::new(rows, 6);
+                let mut d = Desk::new("앞\n", table.clone(), "", Vec2::new(width, 420.));
+                d.doc.zoom = zoom;
+                for _ in 0..4 {
+                    d.frame(vec![]);
+                }
+                let left = || TABLE_LEFT.with(|l| l.get());
+                let seen = d.view().bottom();
+                let from = egui::pos2(60., d.grid().bottom().min(seen) + y as f32);
+                if from.y >= seen {
+                    continue;
+                }
+                let (was, at) = (left(), from + Vec2::new(60., 25.));
+                d.frame(vec![egui::Event::PointerMoved(from)]);
+                // The bar has grown under the mouse.
+                for _ in 0..4 {
+                    d.frame(vec![]);
+                }
+                let caret = d.doc.selection_range();
+                d.button(from, true);
+                d.frame(vec![egui::Event::PointerMoved(at)]);
+                d.frame(vec![]);
+                d.button(at, false);
+                d.frame(vec![]);
+                let moved = left() != was;
+                let sizes = |t: &Table| (t.row_manual.clone(), t.col_widths.clone());
+                let changed = sizes(d.table().unwrap()) != sizes(&table);
+                let picked = d.head().is_some();
+                assert!(
+                    !(moved && (changed || picked)),
+                    "{rows} {width} {zoom}: {y}"
+                );
+                if moved || changed || y < BAR_ROOM as i32 {
+                    let now = d.doc.selection_range();
+                    assert_eq!(now, caret, "{rows} {width} {zoom}: {y}");
+                }
+                sized += usize::from(changed);
+                scrolled += usize::from(moved);
+            }
+            assert!(scrolled >= 7, "{rows} {width} {zoom}: {scrolled}");
+            assert!(rows > 9 || sized >= 5, "{rows} {width} {zoom}: {sized}");
+        }
+    }
+
+    /// A picture above a table, where the picture is, and the bar of the table.
+    fn with_picture() -> (Desk, egui::Pos2, egui::LayerId) {
+        let mut d = Desk::new("앞\n\n\n", Table::new(2, 2), "\n뒤", Vec2::new(420., 420.));
+        let blue = [40, 80, 200, 255].repeat(100 * 60);
+        let picture = Picture::from_rgba(0, "p".into(), blue, [100, 60], 1., false);
+        d.doc.tabs[0].insert_picture(2..2, picture);
+        d.body = d.doc.tabs[0].body.clone();
+        let bar = grid_id(&d).with("bar_area");
+        for _ in 0..4 {
+            d.frame(vec![]);
+        }
+        let at = egui::pos2(40., d.grid().top() - 40.);
+        (d, at, egui::LayerId::new(egui::Order::Foreground, bar))
+    }
+    /// The tools of the picture are on the screen; those of the table are.
+    fn tools(d: &mut Desk, bar: egui::LayerId) -> (bool, bool) {
+        d.frame(vec![]);
+        let picture = d.ctx.memory(|m| {
+            let mut areas = m.areas().visible_layer_ids().into_iter();
+            areas.any(|l| l.order == egui::Order::Foreground && l != bar)
+        });
+        (picture, d.tool("더보기").is_some())
+    }
+
+    #[test]
+    fn one_block_has_its_tools_at_a_time() {
+        let (mut d, picture, bar) = with_picture();
+        let foot = egui::pos2(8. + 2. * 30. + 14., 420. - 8. - 14.);
+        d.click(picture);
+        assert_eq!(tools(&mut d, bar), (true, false));
+        // The table: a press on a cell is enough.
+        let cell = d.cell(1, 1);
+        d.frame(vec![egui::Event::PointerMoved(cell)]);
+        d.button(cell, true);
+        assert_eq!(tools(&mut d, bar), (false, true));
+        d.button(cell, false);
+        assert_eq!(d.head(), Some(((1, 1), false)));
+        // The picture again; what was written in the cell stays.
+        d.text("가");
+        d.click(picture);
+        assert_eq!(tools(&mut d, bar), (true, false));
+        assert_eq!((d.head(), d.doc.selected_cell), (None, None));
+        assert_eq!(d.table().unwrap().cells[1][1].text, "가");
+        // The text, a tool at the foot, its own picture, Escape.
+        d.click(egui::pos2(200., 15.));
+        assert_eq!(tools(&mut d, bar), (false, false));
+        d.click(picture);
+        d.click(picture);
+        assert_eq!(tools(&mut d, bar), (true, false));
+        d.click(foot);
+        assert_eq!(tools(&mut d, bar), (false, false));
+        d.click(picture);
+        assert!(d.doc.takes_escape());
+        d.key(Key::Escape, Modifiers::NONE);
+        assert_eq!(tools(&mut d, bar), (false, false));
+        assert!(!d.doc.takes_escape());
+        // What is typed is for the text, whose keyboard it was all the time.
+        d.click(picture);
+        d.text("나");
+        assert_eq!(tools(&mut d, bar), (false, false));
+        assert!(d.body.contains('나'));
+        // A field above the memo; another tab of it, and back.
+        d.field = Some("찾기".into());
+        d.frame(vec![]);
+        let picture = egui::pos2(40., d.grid().top() - 40.);
+        d.click(picture);
+        assert_eq!(tools(&mut d, bar), (true, false));
+        d.ctx.memory_mut(|m| m.request_focus(Id::new("find")));
+        d.frame(vec![]);
+        assert_eq!(tools(&mut d, bar), (false, false));
+        d.click(picture);
+        d.doc.add_tab();
+        assert_eq!(tools(&mut d, bar), (false, false));
+        d.doc.active = 0;
+        assert_eq!(tools(&mut d, bar), (false, false));
+    }
+
+    #[test]
+    fn a_selected_picture_is_deleted_and_comes_back() {
+        let (mut d, picture, bar) = with_picture();
+        let format = Format {
+            bold: true,
+            ..Default::default()
+        };
+        let end = d.body.chars().count();
+        let bold = vec![Span {
+            range: end - 1..end,
+            format,
+        }];
+        d.doc.tabs[0].spans = bold.clone();
+        let before = d.body.clone();
+        d.click(picture);
+        for delete in [Key::Delete, Key::Backspace] {
+            d.key(delete, Modifiers::NONE);
+            assert_eq!(d.body.chars().count(), end - 1, "{delete:?}");
+            assert_eq!(d.doc.status, "이미지를 삭제했어요 · Ctrl+Z로 되돌리기");
+            assert_eq!(d.doc.tabs[0].spans[0].range, end - 2..end - 1);
+            d.key(Key::Z, Modifiers::CTRL);
+            assert_eq!(d.body, before);
+            assert_eq!(d.doc.tabs[0].spans, bold);
+            // The next such key is for the text again.
+            assert_eq!(tools(&mut d, bar), (false, false));
+            d.click(picture);
+        }
+    }
+
+    /// Scrolling to another column goes on with what was being written.
+    #[test]
+    fn the_scroll_bar_leaves_the_keyboard_with_the_cells() {
+        let mut d = Desk::new("앞\n\n\n", Table::new(2, 6), "뒤", Vec2::new(420., 420.));
+        let bar = egui::pos2(60., d.grid().bottom() + 8.);
+        d.click(d.cell(0, 0));
+        d.click(bar);
+        assert_eq!(d.head(), Some(((0, 0), false)));
+        d.text("가");
+        d.click(bar);
+        assert_eq!(d.head(), Some(((0, 0), true)));
+        d.text("나");
+        d.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(d.table().unwrap().cells[0][0].text, "가나");
+        // The tools come below the bar where there is no room above.
+        let mut d = Desk::new("", Table::new(2, 6), "뒤", Vec2::new(420., 420.));
+        d.click(d.cell(0, 0));
+        let tools = d.tool("더보기").unwrap();
+        assert!(
+            tools.y > d.grid().bottom() + BAR_ROOM + SIDE / 2.,
+            "{tools:?}"
+        );
     }
 
     #[test]

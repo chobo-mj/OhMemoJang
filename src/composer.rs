@@ -765,7 +765,8 @@ pub struct Document {
     ime: bool,
     zoom_until: f64,
     first_tab_changed: bool,
-    selected_picture: Option<u32>,
+    /// The picture that has its tools, and the tab it is in.
+    selected_picture: Option<(usize, u32)>,
     /// Where a right click on the picture asked for its toolbar.
     picture_tool_at: Option<egui::Pos2>,
     /// The caret as of the last frame: a move that the editor did not scroll
@@ -1160,8 +1161,7 @@ impl Document {
         if self.active == tab {
             self.selected_cell = None;
             self.tsel = None;
-            self.selected_picture = None;
-            self.picture_tool_at = None;
+            self.leave_picture();
             self.undo_cursor = None;
             if let Some(map) = cursor_map {
                 self.selection = map_removed_chars(&map, &self.selection);
@@ -1256,6 +1256,44 @@ impl Document {
         if let Some(s) = self.tsel.take() {
             self.end_writing(s, now);
         }
+    }
+    fn leave_picture(&mut self) {
+        self.selected_picture = None;
+        self.picture_tool_at = None;
+    }
+    /// The selected picture, if it is in the text that is shown.
+    fn picture_shown(&self) -> Option<u32> {
+        let (_, id) = self.selected_picture.filter(|p| p.0 == self.active)?;
+        let text = &self.tabs.get(self.active)?.body;
+        text.contains(placeholder(id)).then_some(id)
+    }
+    /// Puts a picture on the clipboard. Said either way: nothing else shows
+    /// it.
+    fn copy_picture(&mut self, id: u32) -> bool {
+        let blocks = &self.tabs[self.active].blocks;
+        let Some(p) = blocks.iter().find_map(|b| match b {
+            Block::Picture(p) if p.id == id => Some(p),
+            _ => None,
+        }) else {
+            return false;
+        };
+        let copied = crate::clipboard_copy::Clipboard::new().and_then(|mut c| {
+            c.set_image(arboard::ImageData {
+                width: p.width,
+                height: p.height,
+                bytes: p.rgba(),
+            })
+        });
+        let done = copied.is_ok();
+        self.status = match copied {
+            Ok(()) => "이미지를 복사했어요".into(),
+            Err(e) => format!("이미지를 복사하지 못했어요: {e}"),
+        };
+        done
+    }
+    /// The memo has something selected that Escape lets go of first.
+    pub(crate) fn takes_escape(&self) -> bool {
+        self.keys_in_cells || self.picture_shown().is_some()
     }
     /// What was written in a cell that is no longer selected is a step of
     /// its own to undo.
@@ -1842,6 +1880,7 @@ fn content_impl(
         });
     if doc.used_in != Some(window) && (used || doc.used_in.is_none()) {
         doc.leave_cells(now);
+        doc.leave_picture();
         doc.used_in = Some(window);
         // The first key may be a shortcut: it is for what is selected here.
         let state = egui::TextEdit::load_state(ui.ctx(), id.with(("text", doc.active)));
@@ -1934,6 +1973,9 @@ fn content_impl(
     let text_id = id.with(("text", doc.active));
     if here && std::mem::take(&mut doc.undo_focus) {
         ui.memory_mut(|m| m.request_focus(text_id));
+    }
+    if here && doc.selected_picture.is_some() {
+        keep_picture(ui, doc, text_id);
     }
     let mut before = doc.tabs[doc.active].body.clone();
     let spans_before = doc.tabs[doc.active].spans.clone();
@@ -2172,18 +2214,29 @@ fn content_impl(
                 ui.input_mut(|i| i.consume_key(i.modifiers, Key::Paste));
             }
         }
-        if let Some(id) = doc.selected_picture {
-            if ui.input_mut(|i| {
-                i.consume_key(Modifiers::NONE, Key::Delete)
-                    || i.consume_key(Modifiers::NONE, Key::Backspace)
-            }) {
+        if let Some(id) = doc.picture_shown().filter(|_| here) {
+            let copy = |e: &egui::Event| matches!(e, egui::Event::Copy | egui::Event::Cut);
+            let (copied, cut) = ui.input_mut(|i| {
+                let copied = i.events.iter().any(copy);
+                let cut = i.events.contains(&egui::Event::Cut);
+                i.events.retain(|e| !copy(e));
+                (copied, cut)
+            });
+            let on_clipboard = !copied || doc.copy_picture(id);
+            if cut && on_clipboard
+                || ui.input_mut(|i| {
+                    i.consume_key(Modifiers::NONE, Key::Delete)
+                        || i.consume_key(Modifiers::NONE, Key::Backspace)
+                })
+            {
                 let c = placeholder(id);
                 let tab = &mut doc.tabs[doc.active];
                 if let Some(at) = tab.body.chars().position(|x| x == c) {
                     replace_chars(&mut tab.body, at..at + 1, "");
                     pending_cursor = Some(at);
                 }
-                doc.selected_picture = None;
+                doc.leave_picture();
+                doc.status = PICTURE_DELETED.into();
             }
         }
     }
@@ -3020,9 +3073,7 @@ pub fn view(ui: &mut egui::Ui, legacy: &str, doc: &Document, id: impl Hash) {
                 if table.cells.is_empty() {
                     continue;
                 }
-                egui::ScrollArea::horizontal()
-                    .id_salt(id.with(("view_table", active, bi)))
-                    .show(ui, |ui| table_view(ui, table, doc));
+                table_in_place(ui, id.with(("view_table", active, bi)), table, doc);
             }
             Block::Picture(picture) => {
                 if picture.width == 0 || picture.height == 0 {
@@ -3159,11 +3210,13 @@ fn link_format(format: &mut TextFormat, ink: Color32) {
     format.color = link;
     format.underline = Stroke::new(1.0_f32, link);
 }
+fn is_light(ink: Color32) -> bool {
+    u32::from(ink.r()) + u32::from(ink.g()) + u32::from(ink.b()) > 3 * 128
+}
 /// Blue that can be read wherever `ink` can: on dark paper, and on the deep
 /// ones a project's color can give.
 fn link_color(ink: Color32) -> Color32 {
-    let light = u32::from(ink.r()) + u32::from(ink.g()) + u32::from(ink.b()) > 3 * 128;
-    if light {
+    if is_light(ink) {
         Color32::from_rgb(138, 180, 248)
     } else {
         Color32::from_rgb(27, 72, 140)
@@ -4414,6 +4467,42 @@ fn picture_toolbar_pos(rect: egui::Rect, clip_top: f32) -> egui::Pos2 {
         rect.left_bottom() + Vec2::new(0., 2.)
     }
 }
+const PICTURE_DELETED: &str = "이미지를 삭제했어요 · Ctrl+Z로 되돌리기";
+/// The selected picture goes with Escape, once something is written or the
+/// caret is moved, and when anything but the text has the keyboard.
+fn keep_picture(ui: &egui::Ui, doc: &mut Document, text_id: Id) {
+    let other = ui.memory(|m| m.focused()).is_some_and(|f| f != text_id);
+    let moves = [
+        Key::ArrowUp,
+        Key::ArrowDown,
+        Key::ArrowLeft,
+        Key::ArrowRight,
+        Key::Home,
+        Key::End,
+        Key::PageUp,
+        Key::PageDown,
+        Key::Enter,
+        Key::Tab,
+    ];
+    let text = |e: &egui::Event| match e {
+        egui::Event::Text(_) | egui::Event::Paste(_) => true,
+        egui::Event::Ime(e) => !matches!(e, egui::ImeEvent::Enabled | egui::ImeEvent::Disabled),
+        egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } => moves.contains(key) || *key == Key::A && modifiers.command,
+        _ => false,
+    };
+    if other
+        || doc.picture_shown().is_none()
+        || ui.input(|i| i.events.iter().any(text))
+        || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+    {
+        doc.leave_picture();
+    }
+}
 fn paint_pictures(
     ui: &mut egui::Ui,
     doc: &mut Document,
@@ -4427,7 +4516,12 @@ fn paint_pictures(
     let wrap = output.galley.job.wrap.max_width;
     let origin = output.galley_pos.to_vec2();
     let painter = ui.painter().with_clip_rect(output.text_clip_rect);
-    let mut clicked_any = false;
+    let here = doc.used_in == Some(ui.ctx().viewport_id());
+    let selected = doc.selected_picture.filter(|_| here);
+    let tab = doc.active;
+    // A press anywhere else in the memo lets go of the selected picture.
+    let mut elsewhere = here && ui.input(|i| i.pointer.any_pressed());
+    let (mut clicked, mut copy, mut delete) = (None, None, None);
     for (idx, _, c) in placeholders(&doc.tabs[doc.active].body) {
         let Some(size) = pictures.iter().find(|p| p.key == c) else {
             continue;
@@ -4474,30 +4568,28 @@ fn paint_pictures(
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if r.clicked() {
-            doc.selected_picture = Some(pid);
-            doc.picture_tool_at = None;
-            clicked_any = true;
-            doc.undo_focus = true;
+            clicked = Some((pid, None));
         }
         // A right click opens the toolbar right where the mouse is.
         if r.secondary_clicked() {
-            doc.selected_picture = Some(pid);
-            doc.picture_tool_at = r
-                .interact_pointer_pos()
-                .or_else(|| ui.input(|i| i.pointer.latest_pos()));
-            clicked_any = true;
+            let mouse = r.interact_pointer_pos();
+            clicked = Some((pid, mouse.or(ui.input(|i| i.pointer.latest_pos()))));
         }
-        if doc.selected_picture != Some(pid) {
+        if selected != Some((tab, pid)) {
             continue;
         }
+        elsewhere &= !r.contains_pointer();
         painter.rect_stroke(
-            rect.expand(1.),
+            rect,
             2.,
             Stroke::new(2.0_f32, crate::ui::accent(ui)),
-            egui::StrokeKind::Outside,
+            // Whole also where the picture touches the edge of the text.
+            egui::StrokeKind::Inside,
         );
-        let mut close = false;
-        let mut delete = false;
+        // As the tools of a table: not while another window is used.
+        if !ui.input(|i| i.focused) {
+            continue;
+        }
         // The text layout may extend beyond the viewport for oversized images.
         // Keep controls in the visible viewport, independently of that layout.
         let toolbar_bounds = output
@@ -4522,13 +4614,17 @@ fn paint_pictures(
             .order(egui::Order::Foreground)
             .fixed_pos(toolbar_pos)
             .constrain_to(toolbar_bounds)
+            .fade_in(false)
             .show(ui.ctx(), |ui| {
                 ui.set_width(toolbar_width);
                 egui::Frame::popup(ui.style())
                     .inner_margin(egui::Margin::same(4))
                     .show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 2.;
+                            ui.spacing_mut().item_spacing = Vec2::splat(2.);
+                            // On one row, or on two in a narrow sticker.
+                            let narrow = toolbar_width < 270.;
+                            ui.spacing_mut().button_padding.x = if narrow { 3. } else { 5. };
                             for (value, label) in
                                 [(0.25, "25%"), (0.5, "50%"), (0.75, "75%"), (1., "100%")]
                             {
@@ -4546,57 +4642,46 @@ fn paint_pictures(
                             if ui.selectable_label(p.fit, "너비 맞춤").clicked() {
                                 p.fit = true;
                             }
-                            ui.separator();
-                            if ui.button("복사").clicked() {
-                                let copied =
-                                    crate::clipboard_copy::Clipboard::new().and_then(|mut c| {
-                                        c.set_image(arboard::ImageData {
-                                            width: p.width,
-                                            height: p.height,
-                                            bytes: p.rgba(),
-                                        })
-                                    });
-                                // Said either way: nothing else shows it.
-                                doc.status = match copied {
-                                    Ok(()) => "이미지를 복사했어요".into(),
-                                    Err(e) => format!("이미지를 복사하지 못했어요: {e}"),
-                                };
-                                close = true;
+                            if !narrow {
+                                ui.separator();
                             }
-                            if ui
-                                .button("삭제")
-                                .on_hover_text("Ctrl+Z로 되돌릴 수 있어요")
-                                .clicked()
+                            // The icons of the tools of a table.
+                            use crate::icons::{icon_button_sized, Icon};
+                            if icon_button_sized(ui, Icon::Copy, "이미지 복사", 24.).clicked()
                             {
-                                delete = true;
-                                close = true;
+                                copy = Some(pid);
+                            }
+                            if icon_button_sized(ui, Icon::Trash, "이미지 삭제", 24.).clicked()
+                            {
+                                delete = Some(pid);
                             }
                         });
                     });
             });
         // The text keeps the keyboard: Delete removes the picture, and
         // nothing around the text gets that key.
-        if tools.response.contains_pointer() && ui.input(|i| i.pointer.any_released()) {
-            doc.undo_focus = true;
-        }
-        if delete {
-            let tab = &mut doc.tabs[doc.active];
-            let key = placeholder(pid);
-            tab.body = tab.body.chars().filter(|c| *c != key).collect();
-        }
-        if close {
-            doc.selected_picture = None;
-            doc.picture_tool_at = None;
-            return;
+        if tools.response.contains_pointer() {
+            elsewhere = false;
+            doc.undo_focus |= ui.input(|i| i.pointer.any_released());
         }
     }
-    if !clicked_any
-        && doc.selected_picture.is_some()
-        && ui.input(|i| i.pointer.any_pressed())
-        && output.response.hovered()
-    {
-        doc.selected_picture = None;
-        doc.picture_tool_at = None;
+    if let Some(pid) = copy {
+        doc.copy_picture(pid);
+    }
+    if let Some(pid) = delete {
+        let tab = &mut doc.tabs[tab];
+        tab.body.retain(|c| c != placeholder(pid));
+        doc.status = PICTURE_DELETED.into();
+    }
+    if elsewhere || copy.is_some() || delete.is_some() {
+        doc.leave_picture();
+    }
+    if let Some((pid, mouse)) = clicked {
+        // Only one thing in the memo has tools: not the cells as well.
+        doc.leave_cells(ui.input(|i| i.time));
+        doc.selected_picture = Some((tab, pid));
+        doc.picture_tool_at = mouse;
+        doc.undo_focus = true;
     }
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -4611,7 +4696,13 @@ struct TableSize {
 impl TableSize {
     fn at(&self, wrap: f32) -> Vec2 {
         let room = (wrap - 4.).max(16.);
-        Vec2::new(self.content.x.min(room), self.content.y)
+        // Without the two points beside the columns: see `table_sizes_with`.
+        let bar = if self.content.x - 2. > room {
+            BAR_ROOM
+        } else {
+            0.
+        };
+        Vec2::new(self.content.x.min(room), self.content.y + bar)
     }
 }
 #[cfg(test)]
@@ -4719,6 +4810,10 @@ thread_local! {
 thread_local! {
     /// Where the last drawn table was, for tests (which have no window to ask).
     static LAST_TABLE_RECT: std::cell::Cell<Option<egui::Rect>> = const { std::cell::Cell::new(None) };
+    /// Where its first column begins, also out of view, and what is seen of
+    /// the text.
+    static TABLE_LEFT: std::cell::Cell<f32> = const { std::cell::Cell::new(0.) };
+    static TABLE_VIEW: std::cell::Cell<Rect> = const { std::cell::Cell::new(Rect::ZERO) };
 }
 /// What a table needs from its document while it is drawn.
 struct TableCtx<'a> {
@@ -4738,6 +4833,8 @@ struct TableCtx<'a> {
     leave: bool,
     /// The keyboard went to this cell.
     show: &'a mut Option<Rect>,
+    /// How high its rows are together, once it was drawn.
+    height: f32,
     /// See `Document::ime_opens`.
     opens: bool,
 }
@@ -4812,7 +4909,7 @@ fn paint_tables(
         if !output.text_clip_rect.intersects(rect) {
             continue;
         }
-        let (mut removed, mut leave) = (false, false);
+        let (mut removed, mut leave, mut actual) = (false, false, 0.);
         // A child of the body's scroll content, not a floating window: the
         // scroll area clips it (it cannot cover the title or the tabs) and
         // its clicks stay inside the visible body.
@@ -4837,19 +4934,22 @@ fn paint_tables(
                 left: &mut left,
                 leave: false,
                 show: &mut doc.cell_to_show,
+                height: 0.,
                 opens: doc.ime_opens,
             };
             removed = table_widget(&mut child, id, t, font, bold_font, zoom, &mut cx);
-            leave = cx.leave;
+            (leave, actual) = (cx.leave, cx.height);
         }
         if leave {
             doc.undo_cursor = Some(idx + 1);
             doc.undo_focus = true;
         }
         #[cfg(test)]
-        LAST_TABLE_RECT.with(|r| r.set(Some(child.min_rect())));
+        LAST_TABLE_RECT.with(|r| {
+            let table = child.min_rect();
+            r.set(Some(table.with_max_y(table.top() + actual)))
+        });
         // The text reserves the table's real height from the next frame on.
-        let actual = child.min_rect().height();
         let key = id.with(("table_h", tab, tid));
         let known = ui.data(|d| d.get_temp::<f32>(key));
         if known.is_none_or(|k| (k - actual).abs() > 0.5) {
@@ -4949,6 +5049,7 @@ fn show_blocks(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
                     left: &mut left,
                     leave: false,
                     show: &mut doc.cell_to_show,
+                    height: 0.,
                     opens: doc.ime_opens,
                 };
                 if table_widget(ui, id, t, &font, &bold_font, zoom, &mut cx) {
@@ -4999,8 +5100,27 @@ struct RowGeo {
     total: f32,
 }
 const ROW_SPACING: f32 = 1.;
+/// Below a table that is wider than the memo: its scroll bar has this strip
+/// for itself, clear of the border the last row is sized by.
+const BAR_ROOM: f32 = 14.;
 /// Between the border of a cell and its text.
 const CELL_PAD: f32 = 6.;
+/// How the bar lies in that strip: faint there, not only under the mouse,
+/// and in the ink of the paper, which is bright in the dark look as well.
+fn bar_in_strip(ui: &mut egui::Ui) {
+    let ink = ui.visuals().text_color();
+    let looks = &mut ui.visuals_mut().widgets;
+    for look in [&mut looks.inactive, &mut looks.hovered, &mut looks.active] {
+        look.fg_stroke.color = ink;
+    }
+    ui.visuals_mut().extreme_bg_color = ink.gamma_multiply(0.15);
+    let bar = &mut ui.spacing_mut().scroll;
+    bar.floating = true;
+    bar.floating_allocated_width = 0.;
+    (bar.bar_width, bar.floating_width) = (8., 4.);
+    bar.bar_outer_margin = 2.;
+    bar.dormant_handle_opacity = 0.2;
+}
 /// The left edge of every column, and the width of them all.
 fn column_places(widths: &[f32]) -> (Vec<f32>, f32) {
     let mut left = 0.;
@@ -5045,15 +5165,30 @@ fn cell_text(
     let at = cr.min + Vec2::new(CELL_PAD + wide * cell.align.factor(), CELL_PAD);
     (at, galley)
 }
-/// Black cell borders (a light gray on a dark theme).
+/// Black cell borders (a light gray where the text is light: paper is
+/// bright in the dark look as well).
 fn cell_line(ui: &egui::Ui) -> Stroke {
-    let dark = ui.visuals().dark_mode;
-    let line = if dark {
+    let line = if is_light(ui.visuals().text_color()) {
         Color32::from_gray(200)
     } else {
         Color32::BLACK
     };
     Stroke::new(1.0_f32, line)
+}
+/// [`table_view`] in the room there is: scrolled sideways if it is wider.
+pub fn table_in_place(ui: &mut egui::Ui, id: impl Hash, t: &Table, doc: &Document) {
+    let wide = column_places(&t.col_widths).1 > ui.available_width();
+    let usual = ui.style().clone();
+    bar_in_strip(ui);
+    egui::ScrollArea::horizontal().id_salt(id).show(ui, |ui| {
+        ui.set_style(usual.clone());
+        ui.spacing_mut().item_spacing.y = 0.;
+        table_view(ui, t, doc);
+        if wide {
+            ui.add_space(BAR_ROOM);
+        }
+    });
+    ui.set_style(usual);
 }
 /// A table that is only looked at, as large as it is in the memo. Its text
 /// can be selected.
@@ -5682,19 +5817,62 @@ fn table_widget(
     let edit_id = |r: usize, c: usize| id.with(("table_cell", tab, bi, r, c));
     let mut act: Option<TAct> = None;
     let accent = crate::ui::accent(ui);
-    // Used the bar or a tool of the memo: the cells keep the keyboard.
-    let keep = sel.is_some() && (cx.keep || table_bar::pressed(ui.ctx(), gid));
-    let view = ui.clip_rect();
+    cx.height = total_h.max(1.);
+    let mut view = ui.clip_rect();
     let mut origin = ui.cursor().min;
     let margin = origin.x;
+    // The strip for its scroll bar. While the table goes on below what is
+    // seen, egui keeps the bar in view: it lies on the cells there, unless
+    // only the first of them are seen.
+    let wide = total_w > ui.available_width();
+    let strip = if wide { BAR_ROOM } else { 0. };
+    let foot = origin.y + cx.height + strip;
+    let below = foot > view.bottom();
+    let with_bar = wide && (!below || view.bottom() - origin.y > 3. * BAR_ROOM);
+    let scroll_bar = if with_bar {
+        let end = foot.min(view.bottom());
+        Rect::from_x_y_ranges(view.x_range(), end - 10.0..=end)
+    } else {
+        Rect::NOTHING
+    };
+    let on_scroll_bar = ui.input(|i| {
+        let mouse = i.pointer.interact_pos();
+        i.pointer.any_pressed() && mouse.is_some_and(|p| scroll_bar.contains(p))
+    });
+    // Used the bar, a tool of the memo, or scrolled the table: the cells keep
+    // the keyboard.
+    let keep = sel.is_some() && (cx.keep || on_scroll_bar || table_bar::pressed(ui.ctx(), gid));
+    let usual = ui.style().clone();
+    bar_in_strip(ui);
+    if below {
+        // It would not grow under the mouse there.
+        ui.spacing_mut().scroll.floating_width = 8.;
+    }
     egui::ScrollArea::horizontal()
         .id_salt(id.with(("table_scroll", tab, bi)))
         .drag_to_scroll(false)
+        .scroll_bar_visibility(if with_bar {
+            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+        } else {
+            egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+        })
         .show(ui, |ui| {
-            let (rect, _) =
-                ui.allocate_exact_size(Vec2::new(total_w.max(1.), total_h.max(1.)), Sense::hover());
+            ui.set_style(usual.clone());
+            let size = Vec2::new(total_w.max(1.), cx.height);
+            let (rect, _) = ui.allocate_exact_size(size + Vec2::new(0., strip), Sense::hover());
+            let rect = Rect::from_min_size(rect.min, size);
+            if wide {
+                // What misses the bar in it is not for the text below.
+                let strip = Rect::from_x_y_ranges(ui.clip_rect().x_range(), rect.bottom()..=foot);
+                ui.interact(strip, gid.with("strip"), Sense::click_and_drag());
+            }
             let resp = ui.interact(rect, gid, Sense::click_and_drag());
             origin = rect.min;
+            #[cfg(test)]
+            {
+                TABLE_LEFT.with(|l| l.set(origin.x));
+                TABLE_VIEW.with(|v| v.set(view));
+            }
             let head_box = |t: &Table, s: &TSel| {
                 let place = te::span_rect(t, s.head.0, s.head.1);
                 cell_box(rect.min, &col_x, &widths, &geo, place)
@@ -5726,8 +5904,11 @@ fn table_widget(
                 } else {
                     pointer.interact_pos()
                 };
-                let over = hit_pos
-                    .is_some_and(|p| handle.contains(p) && ctx.layer_id_at(p) == Some(layer));
+                let over = hit_pos.is_some_and(|p| {
+                    handle.contains(p)
+                        && !scroll_bar.contains(p)
+                        && ctx.layer_id_at(p) == Some(layer)
+                });
                 let response = ui
                     .interact(handle, gid.with(("row_edge", r)), Sense::click())
                     .on_hover_cursor(egui::CursorIcon::ResizeVertical)
@@ -5806,8 +5987,11 @@ fn table_widget(
                 } else {
                     pointer.interact_pos()
                 };
-                let over = hit_pos
-                    .is_some_and(|p| handle.contains(p) && ctx.layer_id_at(p) == Some(layer));
+                let over = hit_pos.is_some_and(|p| {
+                    handle.contains(p)
+                        && !scroll_bar.contains(p)
+                        && ctx.layer_id_at(p) == Some(layer)
+                });
                 if over {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 }
@@ -5879,6 +6063,7 @@ fn table_widget(
                 if let Some(p) = pos.filter(|p| {
                     rect.contains(*p)
                         && ui.clip_rect().contains(*p)
+                        && !scroll_bar.contains(*p)
                         && ctx.layer_id_at(*p) == Some(layer)
                 }) {
                     let editing_box = sel.as_ref().filter(|s| s.editing).map(|s| {
@@ -6315,6 +6500,7 @@ fn table_widget(
                 }
             });
         });
+    ui.set_style(usual);
     // The bar floats: it takes no room and moves nothing. Not while cells
     // are being selected with the mouse, it would lie on them, and not over
     // other text once the table was scrolled away.
@@ -6334,10 +6520,14 @@ fn table_widget(
         Some(s) if table_bar::wanted(ui.ctx(), gid, active) => {
             let place = |rng| cell_box(origin, &col_x, &widths, &geo, rng);
             let rng = s.range(t);
+            if below && with_bar {
+                view.max.y = scroll_bar.top();
+            }
             let bar = table_bar::Bar {
                 id: gid,
-                // Where the text begins, also when it is scrolled sideways.
-                table: table.with_min_x(table.left().max(margin)),
+                // Where the text begins, also when it is scrolled sideways,
+                // and clear of its scroll bar.
+                table: (table.with_min_x(table.left().max(margin))).with_max_y(foot),
                 cells: place(rng),
                 head: place(te::span_rect(t, s.head.0, s.head.1)),
                 view,
@@ -10428,11 +10618,11 @@ mod inline_table_tests {
         assert_eq!(full.font_id.size, 244.);
         assert_eq!(full.line_height, Some(3. * 33. + 4.));
         assert_eq!(full.color, Color32::TRANSPARENT);
-        // A narrower wrap clamps the reserved width but not the height —
-        // `table_widget`'s own horizontal scroll area absorbs the rest.
+        // A narrower wrap clamps the reserved width: `table_widget`'s own
+        // horizontal scroll area absorbs the rest, with its bar below.
         let clamped = sizes[0].at(100.);
         assert_eq!(clamped.x, 96.);
-        assert_eq!(clamped.y, 3. * 33.);
+        assert_eq!(clamped.y, 3. * 33. + BAR_ROOM);
     }
 }
 #[cfg(test)]

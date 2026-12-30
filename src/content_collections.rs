@@ -424,11 +424,8 @@ impl App {
                             });
                         });
                         ui.add_space(8.);
-                        egui::ScrollArea::horizontal()
-                            .id_salt(("content_table_scroll", key))
-                            .show(ui, |ui| {
-                                crate::composer::table_view(ui, table, &n.document);
-                            });
+                        let id = ("content_table_scroll", key);
+                        crate::composer::table_in_place(ui, id, table, &n.document);
                     });
                 ui.add_space(12.);
             });

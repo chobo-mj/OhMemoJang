@@ -2340,7 +2340,7 @@ impl App {
         // cells of a table take it to end writing, and to be left: not while
         // the memo is folded or locked, and its text not shown.
         if ctx.input(|v| v.key_pressed(egui::Key::Escape) && v.modifiers.is_none())
-            && !(open && self.data.notes[i].document.keys_in_cells)
+            && !(open && self.data.notes[i].document.takes_escape())
         {
             // The find bar goes first; the memo stays.
             if let Some(bar) = &mut w.find {
