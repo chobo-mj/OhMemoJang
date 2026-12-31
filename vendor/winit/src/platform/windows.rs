@@ -801,3 +801,16 @@ impl IconExtWindows for Icon {
 pub fn take_os_repaint(hwnd: isize) -> bool {
     crate::platform_impl::take_os_damaged(hwnd as _)
 }
+
+/// OhMemoJang: whether the event just handled came while the program was busy with another one and
+/// had to wait. That is so for every size it gives a window itself while it draws a frame.
+pub fn event_is_late() -> bool {
+    crate::platform_impl::is_late()
+}
+
+/// OhMemoJang: where the window `hwnd` is about to be (physical pixels), during a `Resized` event
+/// that comes before the size: its border is held. The window answers with the new place and size
+/// already; the program shows its picture together with them (`UpdateLayeredWindow`).
+pub fn coming_place(hwnd: isize) -> Option<(i32, i32)> {
+    crate::platform_impl::coming(hwnd as _).map(|rect| (rect.left, rect.top))
+}

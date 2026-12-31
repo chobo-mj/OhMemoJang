@@ -6,13 +6,88 @@
 //!   8 bottom).
 //! * `OhMemoJang.MaximizeButton`: where the program draws its maximize button, as four 16-bit
 //!   numbers (left, top, right, bottom in client pixels).
+//!
+//! And the size a translucent window is about to get while its border is held ([`announce`]).
+
+use std::cell::Cell;
 
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
-use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetPropW, GetWindowRect, IsZoomed, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTMAXBUTTON,
-    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+use windows_sys::Win32::Graphics::Gdi::{
+    MonitorFromRect, MonitorFromWindow, ScreenToClient, MONITOR_DEFAULTTONEAREST,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetClientRect, GetPropW, GetWindowLongW, GetWindowRect, IsZoomed, GWL_EXSTYLE, GWL_STYLE,
+    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT,
+    HTTOPRIGHT, WS_CHILD, WS_EX_LAYERED,
+};
+
+thread_local! {
+    static COMING: Cell<Option<(HWND, RECT)>> = const { Cell::new(None) };
+    static LATE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Hands on an event that came while the program was busy with another one.
+pub(crate) fn as_late(hand_on: impl FnOnce()) {
+    struct End;
+    impl Drop for End {
+        fn drop(&mut self) {
+            LATE.set(false);
+        }
+    }
+    LATE.set(true);
+    let _end = End;
+    hand_on();
+}
+
+/// Whether the event just handled is one of those.
+pub(crate) fn is_late() -> bool {
+    LATE.get()
+}
+
+/// Whether `window` can take the place and size `rect` together with its picture: a translucent
+/// window on the desktop without a Windows frame, and `rect` is on the same monitor (going to
+/// another one may change its scale, which Windows sees to).
+pub(crate) unsafe fn takes_all_at_once(window: HWND, rect: &RECT) -> bool {
+    let size = |r: &RECT| (r.right - r.left, r.bottom - r.top);
+    unsafe {
+        let style = |which| GetWindowLongW(window, which) as u32;
+        if style(GWL_EXSTYLE) & WS_EX_LAYERED == 0
+            || style(GWL_STYLE) & WS_CHILD != 0
+            || IsZoomed(window) != 0
+            || rect.right <= rect.left
+            || rect.bottom <= rect.top
+        {
+            return false;
+        }
+        let (mut outer, mut inner): (RECT, RECT) = (std::mem::zeroed(), std::mem::zeroed());
+        GetWindowRect(window, &mut outer) != 0
+            && GetClientRect(window, &mut inner) != 0
+            && size(&outer) == size(&inner)
+            && MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST)
+                == MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST)
+    }
+}
+
+/// Lets `tell` tell the program of the place and size the window is about to get. Meanwhile the
+/// window answers with them when asked. Shown together with a picture for them
+/// (`UpdateLayeredWindow`), they take effect in one step: otherwise the window is there for a
+/// moment in its new size with the old picture, and the edge that is not held trembles.
+pub(crate) fn announce(window: HWND, rect: RECT, tell: impl FnOnce()) {
+    struct End;
+    impl Drop for End {
+        fn drop(&mut self) {
+            COMING.set(None);
+        }
+    }
+    COMING.set(Some((window, rect)));
+    let _end = End;
+    tell();
+}
+
+/// The place and size `window` is about to get, if the program is just told of them.
+pub(crate) fn coming(window: HWND) -> Option<RECT> {
+    COMING.get().filter(|(w, _)| *w == window).map(|(_, rect)| rect)
+}
 
 unsafe fn property(window: HWND, name: &str) -> isize {
     let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();

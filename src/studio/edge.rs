@@ -1407,11 +1407,7 @@ impl App {
         });
         if let Some(d) = state.drag.as_ref().filter(|d| d.started) {
             let rect = Rect::from_center_size(p, layout.size);
-            let scale = state
-                .screens
-                .iter()
-                .find(|s| s.work.contains(p))
-                .map_or(1., |s| s.scale);
+            let scale = scale_near(&state.screens, rect);
             let id = egui::ViewportId::from_hash_of("edge-carry");
             let builder = overlay(root, id, rect, scale, "탭 이동").with_mouse_passthrough(true);
             root.show_viewport_immediate(id, builder, |ctx, _| {
@@ -1430,6 +1426,22 @@ impl App {
     }
 }
 
+/// The scale of the monitor that has most of `r`: as Windows takes it for a
+/// window there, also over the taskbar.
+fn scale_near(screens: &[Screen], r: Rect) -> f32 {
+    let share = |s: &Screen| {
+        let both = s.full.intersect(r);
+        if both.is_positive() {
+            both.area()
+        } else {
+            -s.full.distance_to_pos(r.center())
+        }
+    };
+    screens
+        .iter()
+        .max_by(|a, b| share(a).total_cmp(&share(b)))
+        .map_or(1., |s| s.scale)
+}
 /// A window for `r` (pixels) on a monitor of this scale; `native::place`
 /// then keeps it there to the pixel.
 fn overlay(

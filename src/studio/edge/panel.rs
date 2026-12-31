@@ -4,8 +4,8 @@
 //! brings it out beside itself; it goes back once nobody uses it.
 use super::settings::{ink_on, paint_tab};
 use super::{
-    contains_pixel, native, overlay, small_window, usable_screens, Lane, Layout, Pointer, Relaxed,
-    Runtime, Screen, Settings, Side, CORNER, LEAVE,
+    contains_pixel, native, overlay, scale_near, small_window, usable_screens, Lane, Layout,
+    Pointer, Relaxed, Runtime, Screen, Settings, Side, CORNER, LEAVE,
 };
 use crate::calendar_dock::DockState;
 use crate::icons::{self, Icon};
@@ -1107,6 +1107,9 @@ impl App {
         };
         let on_tab = tab.hwnd.is_some() && tab.hwnd == s.hit && contains_pixel(at.tab, s.pos);
         let mut wait = f64::INFINITY;
+        // A look now and then, should an event be lost: seldom, once it has been
+        // out for long.
+        let patience = ((now - tab.since) / 8.).clamp(1., 20.);
 
         let free = !look.blocked && run.blocked_at.is_none() && run.carry.is_none();
         let rests = !open && (brings || (free && if at_once { band } else { on_tab }));
@@ -1153,9 +1156,9 @@ impl App {
             let asked = out.asked && (keys || !out.used);
             let dialog = out.hwnd.is_some_and(|h| crate::ui::has_dialog(root, h));
             if dialog {
-                // Nobody tells when it has gone.
+                // Its end brings a frame as a rule.
                 out.idle = None;
-                wait = wait.min(1.);
+                wait = wait.min(patience);
             } else if held || near || asked || out.hwnd.is_none() {
                 out.idle = None;
             } else if s.down || out.busy {
@@ -1191,10 +1194,9 @@ impl App {
         } else if !open && !band {
             wait = wait.min(0.065);
         } else if near || band {
-            // Whatever comes next comes with an event, but beside the tab. A
-            // look now and then, should one be lost.
+            // Whatever comes next comes with an event, but beside the tab.
             let still = near || !look.moved;
-            wait = wait.min(if still { 1. } else { 0.065 });
+            wait = wait.min(if still { patience } else { 0.065 });
             run.still |= still;
         }
         self.paint_panel_tab(root, run, panel, at, tab, look);
@@ -1336,8 +1338,7 @@ impl App {
                     .map(|tab| Rect::from_center_size(p, tab.size())),
             };
             if let Some(rect) = spot {
-                let on = state.screens.iter().find(|s| s.work.contains(p));
-                let scale = on.map_or(1., |s| s.scale);
+                let scale = scale_near(&state.screens, rect);
                 let id = ViewportId::from_hash_of("edge-panel-carry");
                 let builder =
                     overlay(root, id, rect, scale, "탭 이동").with_mouse_passthrough(true);

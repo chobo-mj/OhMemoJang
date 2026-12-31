@@ -1636,6 +1636,20 @@ unsafe fn public_window_callback_inner(
                 .map(|inc| inc.to_physical(scale_factor))
                 .filter(|inc| inc.width > 0 && inc.height > 0)
             else {
+                // OhMemoJang: a translucent window gets its size together with its picture.
+                let rect = unsafe { *(lparam as *const RECT) };
+                if unsafe { super::frame::takes_all_at_once(window, &rect) } {
+                    let size = PhysicalSize::new(
+                        (rect.right - rect.left) as u32,
+                        (rect.bottom - rect.top) as u32,
+                    );
+                    super::frame::announce(window, rect, || {
+                        userdata.send_event(Event::WindowEvent {
+                            window_id: RootWindowId(WindowId(window)),
+                            event: WindowEvent::Resized(size),
+                        });
+                    });
+                }
                 result = ProcResult::Value(0);
                 return;
             };

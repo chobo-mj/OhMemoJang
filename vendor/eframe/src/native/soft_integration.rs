@@ -17,13 +17,15 @@
 //! * `eframe_stable_hover_rects`: areas in which moving the mouse changes
 //!   nothing, so it needs no new frame.
 //! * `eframe_win32_hwnd` (`isize`), written here: the native window.
+//! * `eframe_stale` (`bool`), written here: the window has another size than
+//!   its picture, which cannot be kept.
 
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Instant};
 
 use ahash::{HashMap, HashSet};
 use egui::{
     epaint::ClippedShape, DeferredViewportUiCallback, ImmediateViewport, TexturesDelta,
-    ViewportBuilder, ViewportClass, ViewportCommand, ViewportId, ViewportIdMap, ViewportIdPair,
+    ViewportBuilder, ViewportCommand, ViewportId, ViewportIdMap, ViewportIdPair,
     ViewportInfo, ViewportOutput,
 };
 #[cfg(feature = "accesskit")]
@@ -78,7 +80,6 @@ struct Windows {
 
 struct Viewport {
     ids: ViewportIdPair,
-    class: ViewportClass,
     builder: ViewportBuilder,
     deferred_commands: Vec<ViewportCommand>,
     info: ViewportInfo,
@@ -89,6 +90,16 @@ struct Viewport {
     viewport_ui_cb: Option<Arc<DeferredViewportUiCallback>>,
 
     native: Option<Native>,
+}
+
+impl Viewport {
+    /// The viewport whose frame draws this one: none if it has a frame of its
+    /// own. egui names the kind of a window, too, but calls an immediate one
+    /// `Root` once a frame is over.
+    fn drawn_in(&self) -> Option<ViewportId> {
+        let own = self.viewport_ui_cb.is_some() || self.ids.this == ViewportId::ROOT;
+        (!own).then_some(self.ids.parent)
+    }
 }
 
 /// What exists as long as the native window does.
@@ -191,13 +202,38 @@ impl Native {
         self.blank = true;
     }
 
-    /// Shows the window's picture as it is, if Windows lost it.
-    fn keep(&mut self) {
-        if let Some(surface) = &mut self.surface {
-            if !self.blank && os_damaged(&self.window) {
-                surface.show_all();
-            }
-        }
+    /// Whether the window has this size, or is about to get it, and no picture
+    /// for it.
+    fn lacks(&self, size: winit::dpi::PhysicalSize<u32>) -> bool {
+        self.window.inner_size() == size
+            && self
+                .surface
+                .as_ref()
+                .is_some_and(|s| s.lacks(size.width, size.height))
+    }
+
+    /// Whether the window's last picture is one for another size.
+    fn stale(&self) -> bool {
+        let size = self.window.inner_size();
+        size.width > 0
+            && size.height > 0
+            && self
+                .surface
+                .as_ref()
+                .is_some_and(|s| !s.fits(size.width, size.height))
+    }
+
+    /// Shows the window's picture as it is, if Windows lost it. Returns whether
+    /// that is all there was to do.
+    fn keep(&mut self) -> bool {
+        let size = self.window.inner_size();
+        let Some(surface) = &mut self.surface else {
+            return false;
+        };
+        !self.blank
+            && surface.fits(size.width, size.height)
+            && os_damaged(&self.window)
+            && surface.show_all()
     }
 
     /// Draws what changed and shows it.
@@ -345,7 +381,7 @@ impl<'app> SoftWinitApp<'app> {
             viewport_from_window: HashMap::default(),
             window_from_viewport: ViewportIdMap::default(),
         };
-        windows.update_viewport(ViewportIdPair::ROOT, ViewportClass::Root, builder, None);
+        windows.update_viewport(ViewportIdPair::ROOT, builder, None);
         windows.initialize_window(ViewportId::ROOT, event_loop)?;
         let window = windows.root_window();
         epi_integration::apply_window_settings(&window, settings);
@@ -515,6 +551,16 @@ impl WinitApp for SoftWinitApp<'_> {
 
     /// The Windows session ends: the process is gone as soon as this
     /// returns, so what is left to do is done here.
+    fn show_again(&mut self, window_id: WindowId) -> bool {
+        let Some(running) = &self.running else {
+            return false;
+        };
+        let mut windows = running.windows.borrow_mut();
+        let id = windows.viewport_from_window.get(&window_id).copied();
+        id.and_then(|id| windows.viewports.get_mut(&id)?.native.as_mut())
+            .is_some_and(Native::keep)
+    }
+
     fn suspended(&mut self, _: &ActiveEventLoop) -> Result<EventResult> {
         let Some(running) = &mut self.running else {
             return Ok(EventResult::Exit);
@@ -597,9 +643,7 @@ impl Running<'_> {
             let Some(viewport) = windows.viewports.get_mut(&viewport_id) else {
                 return Ok(EventResult::Wait);
             };
-            if viewport.viewport_ui_cb.is_none() && viewport_id != ViewportId::ROOT {
-                // An immediate viewport is drawn along with its parent.
-                let parent = viewport.ids.parent;
+            if let Some(parent) = viewport.drawn_in() {
                 return Ok(match windows.window(parent) {
                     Some(window) => EventResult::RepaintNext(window.id()),
                     None => EventResult::Wait,
@@ -683,8 +727,15 @@ impl Running<'_> {
 
         match event {
             WindowEvent::Resized(size) => {
-                // Zero is a window being minimized.
-                repaint_asap = size.width > 0 && size.height > 0 && viewport_id.is_some();
+                // Zero is a window being minimized. A size given by the program itself while
+                // it draws a frame is seen by that frame or waits for the next: a frame that
+                // gives two sizes in turn would call for another one for ever.
+                repaint_asap = size.width > 0
+                    && size.height > 0
+                    && !winit::platform::windows::event_is_late()
+                    && viewport_id
+                        .and_then(|id| windows.viewports.get(&id)?.native.as_ref())
+                        .is_some_and(|native| native.lacks(*size));
             }
             WindowEvent::CloseRequested => {
                 if viewport_id == Some(ViewportId::ROOT) && self.integration.should_close() {
@@ -813,10 +864,10 @@ impl Windows {
     fn drawn_by(&self, window: WindowId) -> WindowId {
         let mut id = self.viewport_from_window.get(&window).copied();
         for _ in 0..self.viewports.len() {
-            match id.and_then(|id| self.viewports.get(&id)) {
-                Some(v) if v.class == ViewportClass::Immediate => id = Some(v.ids.parent),
-                _ => break,
-            }
+            let Some(parent) = id.and_then(|id| self.viewports.get(&id)?.drawn_in()) else {
+                break;
+            };
+            id = Some(parent);
         }
         id.and_then(|id| self.window_from_viewport.get(&id).copied())
             .unwrap_or(window)
@@ -915,7 +966,7 @@ impl Windows {
             viewport_id,
             ViewportOutput {
                 parent,
-                class,
+                class: _, // see `Viewport::drawn_in`
                 builder,
                 viewport_ui_cb,
                 mut commands,
@@ -929,7 +980,7 @@ impl Windows {
                 continue;
             }
             let ids = ViewportIdPair::from_self_and_parent(viewport_id, parent);
-            let viewport = self.update_viewport(ids, class, builder, viewport_ui_cb);
+            let viewport = self.update_viewport(ids, builder, viewport_ui_cb);
             viewport.deferred_commands.append(&mut commands);
             self.obey(viewport_id);
         }
@@ -983,7 +1034,6 @@ impl Windows {
     fn update_viewport(
         &mut self,
         ids: ViewportIdPair,
-        class: ViewportClass,
         mut builder: ViewportBuilder,
         viewport_ui_cb: Option<Arc<DeferredViewportUiCallback>>,
     ) -> &mut Viewport {
@@ -997,7 +1047,6 @@ impl Windows {
         match self.viewports.entry(ids.this) {
             std::collections::hash_map::Entry::Vacant(entry) => entry.insert(Viewport {
                 ids,
-                class,
                 builder,
                 deferred_commands: vec![],
                 info: Default::default(),
@@ -1008,7 +1057,6 @@ impl Windows {
             std::collections::hash_map::Entry::Occupied(entry) => {
                 let viewport = entry.into_mut();
                 viewport.ids.parent = ids.parent;
-                viewport.class = class;
                 viewport.viewport_ui_cb = viewport_ui_cb;
                 let (mut delta_commands, recreate) = viewport.builder.patch(builder);
                 if recreate {
@@ -1041,7 +1089,7 @@ fn render_immediate_viewport(
     let input = {
         let mut windows = windows.borrow_mut();
         let size = builder.inner_size.unwrap_or(egui::vec2(400., 300.));
-        windows.update_viewport(ids, ViewportClass::Immediate, builder, None);
+        windows.update_viewport(ids, builder, None);
         // What changed about the window (its kind, size, place) takes effect
         // before it is drawn, so that it is right with this very picture.
         windows.obey(viewport_id);
@@ -1068,6 +1116,10 @@ fn render_immediate_viewport(
         }) = windows.viewports.get_mut(&viewport_id)
         {
             egui_winit::update_viewport_info(info, egui_ctx, &native.window, false);
+            let stale = native.stale();
+            egui_ctx.data_mut(|d| {
+                d.insert_temp(egui::Id::new("eframe_stale").with(viewport_id), stale);
+            });
             if let Ok(handle) = native.window.window_handle() {
                 if let raw_window_handle::RawWindowHandle::Win32(handle) = handle.as_raw() {
                     egui_ctx.data_mut(|data| {
@@ -1123,4 +1175,41 @@ fn render_immediate_viewport(
     event_loop_context::with_current_event_loop(|event_loop| {
         windows.handle_viewport_output(event_loop, &viewport_output);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A window whose size changes is drawn at once by the window whose frame
+    /// it belongs to, also after that frame is over.
+    #[test]
+    fn a_window_inside_a_frame_is_drawn_by_its_owner() {
+        let mut windows = Windows {
+            egui_ctx: egui::Context::default(),
+            unshown: HashMap::default(),
+            textures: Textures::default(),
+            viewports: ViewportIdMap::default(),
+            viewport_from_window: HashMap::default(),
+            window_from_viewport: ViewportIdMap::default(),
+        };
+        let id = |name: &str| ViewportId::from_hash_of(name);
+        let native = |n: u64| WindowId::from(n);
+        let own: Arc<DeferredViewportUiCallback> = Arc::new(|_| {});
+        for (n, this, parent, own_frame) in [
+            (1, ViewportId::ROOT, ViewportId::ROOT, None),
+            (2, id("memo"), ViewportId::ROOT, None),
+            (3, id("its menu"), id("memo"), None),
+            (4, id("apart"), ViewportId::ROOT, Some(own)),
+            (5, id("inside that"), id("apart"), None),
+        ] {
+            let ids = ViewportIdPair::from_self_and_parent(this, parent);
+            windows.update_viewport(ids, ViewportBuilder::default(), own_frame);
+            windows.viewport_from_window.insert(native(n), this);
+            windows.window_from_viewport.insert(this, native(n));
+        }
+        for (window, owner) in [(1, 1), (2, 1), (3, 1), (4, 4), (5, 4), (9, 9)] {
+            assert_eq!(windows.drawn_by(native(window)), native(owner), "{window}");
+        }
+    }
 }

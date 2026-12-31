@@ -33,12 +33,13 @@ OhMemoJang(이전 이름 MEMONOKING)은 Windows용 개인 메모·일정 작업 
 
 - **루트 호스트:** 모든 창은 egui의 *immediate viewport*이고, 보이지 않는 루트가 이들을 거느린다. 그래서 메인 창을 최소화해도 스티커는 바탕화면에 그대로 남는다.
 - **그리기(드라이버 없음):** egui가 만든 도형을 CPU에서 그려 메모리의 그림으로 만들고, 불투명한 창은 `BitBlt`, 투명한 창은 `UpdateLayeredWindowIndirect`로 보여 준다. 바뀐 부분만 다시 그린다. GPU 컨텍스트·스왑체인이 없으므로 드라이버 오류(블루스크린, 흰 창, 검은 창)와 모니터 구성에 영향을 받지 않는다. `vendor/eframe/src/soft`(그리기), `native/soft_present.rs`(보여 주기), `native/soft_integration.rs`(이벤트)로 나뉜다.
-- **프로그램 → 창 신호:** egui 임시 데이터에 `eframe_…` 키로 적는다. `eframe_rest`(이번에는 앞 그림 유지), `eframe_opacity`(창 전체 투명도), `eframe_place`(그리기 전에 옮길 곳, 물리 픽셀), `eframe_paint_once`, `eframe_stable_hover_rects`. `eframe_win32_hwnd`는 거꾸로 창 핸들을 알려 준다.
+- **프로그램 → 창 신호:** egui 임시 데이터에 `eframe_…` 키로 적는다. `eframe_rest`(이번에는 앞 그림 유지), `eframe_opacity`(창 전체 투명도), `eframe_place`(그리기 전에 옮길 곳, 물리 픽셀), `eframe_paint_once`, `eframe_stable_hover_rects`. `eframe_win32_hwnd`(창 핸들)와 `eframe_stale`(지금 그림이 다른 크기의 것)은 거꾸로 창이 알려 준다.
 - **창 모양:** 모든 창은 Windows 테두리 없이 만든다. 제목 줄 역할은 `chrome.rs`(옮기기, 최소화·최대화·닫기)가, 둥근 모서리와 그림자는 DWM이 맡는다. winit 사본은 숨은 옛 제목 줄을 `DefWindowProc`이 그리지 못하게 막는다(포커스가 바뀔 때마다 깜빡이던 원인).
 - **창 자리:** 자리는 언제나 **바탕화면 전체의 물리 픽셀**, 크기는 포인트로 다룬다. `native_window::put`에 넣으면 창이 그려지기 전에 한 번에 옮겨진다. 배율이 다른 모니터 사이에서도 같은 곳에 놓인다. 이동과 크기 조절은 OS에 맡기고 앱은 결과만 본다.
+- **크기 조절 중의 그림:** 테두리를 잡고 있는 동안 크기가 바뀔 때마다 그 자리에서 한 프레임을 그린다. immediate viewport는 자기 프레임이 없으므로 거느리는 창의 프레임을 그린다(`soft_integration.rs`의 `drawn_in`). 투명한 창은 `WM_SIZING`에서 곧 될 자리와 크기를 미리 알리고(vendor/winit `frame.rs`의 `announce`), 자리·크기·그림을 한 번에 넘긴다. 따로 넘기면 잡지 않은 변이 떨린다. 그동안 다른 창은 앞 그림을 유지한다(`studio.rs`의 `Held`). 프로그램이 프레임 안에서 스스로 정한 크기로는 바로 그리지 않는다(`event_is_late`). 그러지 않으면 한 프레임에 크기를 두 번 정하는 창이 프레임을 끝없이 불러 프로그램이 멈춘다.
 - **메뉴·팝업:** `float.rs`와 `studio/menu.rs`가 저마다 테두리 없는 작은 창으로 띄운다. 작은 스티커 밖으로도 나올 수 있다.
 - **처음 보이는 그림:** 새 창은 첫 그림이 들어갈 때까지 가려 둔다(`DWMWA_CLOAK`). 메뉴는 두 프레임의 높이가 같아질 때까지, 새 표가 있는 대화상자는 다음 프레임까지 보이지 않는다(`ui::keep_picture`). 그래서 빈 창이나 크기가 틀린 창이 보이지 않는다.
-- **다시 그리기:** 할 일이 있을 때만 깨어난다. 입력, 다른 스레드의 알림(`wake::now`), 다음 알람·잠금·저장 시각까지의 예약(`next_wake`, 길어야 30초)이 전부다. Windows의 메뉴(트레이 메뉴 등)는 떠 있는 동안 그리기 요청을 꺼내서 버리고, egui는 이미 요청한 것을 다시 요청하지 않는다. 그래서 요청한 창이 그리지 않으면 50ms 뒤부터 간격을 늘리며 다시 요청한다(vendor/eframe `run.rs`의 `Asked`, 시험은 `tray.rs`의 `frames_go_on_after_a_menu_was_open`).
+- **다시 그리기:** 할 일이 있을 때만 깨어난다. 입력, 다른 스레드의 알림(`wake::now`), 다음 알람·잠금·저장 시각까지의 예약(`next_wake`, 길어야 30초)이 전부다. 가려졌다 드러나는 것처럼 Windows만 다시 그려 달라고 할 때는 새로 만들지 않고 가진 그림을 다시 붙인다(`show_again`). Windows의 메뉴(트레이 메뉴 등)는 떠 있는 동안 그리기 요청을 꺼내서 버리고, egui는 이미 요청한 것을 다시 요청하지 않는다. 그래서 요청한 창이 그리지 않으면 50ms 뒤부터 간격을 늘리며 다시 요청한다(vendor/eframe `run.rs`의 `Asked`, 시험은 `tray.rs`의 `frames_go_on_after_a_menu_was_open`).
 
 ## 3. 모듈 구성 (src/)
 
@@ -200,6 +201,7 @@ App
 - **화면 그림(`picture.rs`):** 창을 띄우지 않고 프로그램의 화면을 실제 글꼴과 그리기로 `target/pictures`에 PNG로 남긴다. `cargo test main_screens -- --ignored`. 화면을 고친 테스트마다 이런 그림 테스트(`#[ignore]`)를 둔다.
 - **단위 테스트(`cargo test`, 1,000여 개):** 일정·반복·완료, 끌어놓기, 찾아 바꾸기, 저장·복원·잠금, 알람, 클립보드 저장소, 목록, 창 순서, 화면 배치를 다룬다. `cargo test --no-default-features`는 예전 목록 화면을 검사한다.
 - **프로그램 전체 시험(`program_tests.rs`):** 창 없이 프로그램을 통째로 돌린다. 시계는 누군가 요청한 다음 프레임으로 건너뛰므로, 가만히 있을 때 몇 번 깨어나는지 셀 수 있다. 손으로 돌리는 `random_use_of_the_whole_program`(`SEED`, `RUNS`, `STEPS`)은 아무 조작이나 하면서 멈춤·잃은 데이터·쉬지 않는 화면을 찾는다.
+- **그리기·창 사본의 시험:** `cargo test -p eframe --lib`.
 - **정적 검사:** `cargo clippy --all-targets -- -D warnings`와 `cargo fmt --all --check`. 릴리즈 작업도 같은 검사를 한다.
 - **수동 검증:** 실제 Windows PC에서 확인하고 결과를 `docs/WORKLOG-*.md`에 남긴다. `OHMEMOJANG_SANDBOX=1`과 별도 `APPDATA`·`LOCALAPPDATA`로 시작하면 사용자의 데이터·레지스트리·시작 메뉴·전역 단축키를 건드리지 않는 시험용 복사본이 뜬다.
 - **테스트 시계:** `OMNIMEMOJANG_TEST_NOW="YYYY-MM-DD HH:MM:SS"`로 매일 메모의 시계를 지정할 수 있다.

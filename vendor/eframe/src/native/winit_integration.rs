@@ -80,6 +80,12 @@ pub trait WinitApp {
         window_id: WindowId,
     ) -> crate::Result<EventResult>;
 
+    /// OhMemoJang: Windows wants a window painted again, and nobody else does.
+    /// Whether its picture is still here and was put there once more.
+    fn show_again(&mut self, _window_id: WindowId) -> bool {
+        false
+    }
+
     fn suspended(&mut self, event_loop: &ActiveEventLoop) -> crate::Result<EventResult>;
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) -> crate::Result<EventResult>;

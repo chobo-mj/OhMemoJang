@@ -7,7 +7,8 @@
 //! * A translucent window is handed to Windows whole, with the transparency
 //!   of every pixel and of the window as such (`UpdateLayeredWindow`).
 //!   Content, size and transparency change in one step: nothing half done is
-//!   ever on the screen. Fully transparent pixels let the mouse through.
+//!   ever on the screen. Its place changes with them while its border is held
+//!   (`coming_place`). Fully transparent pixels let the mouse through.
 //!
 //! No graphics driver takes part in either.
 
@@ -30,8 +31,9 @@ use windows_sys::Win32::{
         HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
         WindowsAndMessaging::{
             GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, SetWindowPos,
-            UpdateLayeredWindowIndirect, GWL_EXSTYLE, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
-            SWP_NOZORDER, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, WS_EX_LAYERED,
+            UpdateLayeredWindowIndirect, GWL_EXSTYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, ULW_ALPHA,
+            UPDATELAYEREDWINDOWINFO, WS_EX_LAYERED,
         },
     },
 };
@@ -239,6 +241,8 @@ pub struct Surface {
     layered: bool,
     bitmap: Option<Bitmap>,
     size: [i32; 2],
+    /// Where the window gets this size, if it is still to get it.
+    place: Option<(i32, i32)>,
     /// Windows takes the picture of a translucent window for all of it, and
     /// makes the window as large as the picture: it has to have the rim, left
     /// clear, or a maximized window would lose that much with every picture.
@@ -261,6 +265,7 @@ impl Surface {
             layered,
             bitmap: None,
             size: [0; 2],
+            place: None,
             rim: [0; 4],
             alpha: 255,
             handed: None,
@@ -269,6 +274,24 @@ impl Surface {
     }
     pub fn layered(&self) -> bool {
         self.layered
+    }
+    /// Whether the picture here is one for a window of this size.
+    pub fn fits(&self, width: u32, height: u32) -> bool {
+        self.bitmap.is_some() && self.size == [width as i32, height as i32]
+    }
+    /// Whether a window that has this size, or is about to get it, still needs
+    /// its picture.
+    pub fn lacks(&self, width: u32, height: u32) -> bool {
+        if self.layered {
+            let size = [width as i32, height as i32];
+            self.handed.is_none_or(|h| h.size != size)
+        } else {
+            // It is drawn into the window, which has to have the size.
+            self.coming().is_none()
+        }
+    }
+    fn coming(&self) -> Option<(i32, i32)> {
+        winit::platform::windows::coming_place(self.hwnd as isize)
     }
     fn complain(&mut self, what: &str) {
         if !std::mem::replace(&mut self.complained, true) {
@@ -282,7 +305,8 @@ impl Surface {
     /// before is gone.
     pub fn resize(&mut self, width: u32, height: u32) -> bool {
         let size = [width.max(1) as i32, height.max(1) as i32];
-        let rim = if self.layered {
+        self.place = self.coming();
+        let rim = if self.layered && self.place.is_none() {
             rim(self.hwnd, size)
         } else {
             [0; 4]
@@ -421,6 +445,7 @@ impl Surface {
         };
         let [cx, cy] = self.whole();
         let size = SIZE { cx, cy };
+        let place = self.place.map(|(x, y)| POINT { x, y });
         let origin = POINT { x: 0, y: 0 };
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
@@ -433,7 +458,7 @@ impl Surface {
         let mut info = UPDATELAYEREDWINDOWINFO {
             cbSize: std::mem::size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
             hdcDst: std::ptr::null_mut(),
-            pptDst: std::ptr::null(),
+            pptDst: place.as_ref().map_or(std::ptr::null(), |p| p),
             psize: &size,
             hdcSrc: b.dc,
             pptSrc: &origin,
@@ -455,6 +480,13 @@ impl Surface {
                 SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, style | layered);
                 info.prcDirty = std::ptr::null();
                 done = UpdateLayeredWindowIndirect(self.hwnd, &info) != 0;
+            }
+            if done && place.is_some() {
+                // The window has its new place and size, but shows no more of
+                // the picture than fitted into it before.
+                let only = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER;
+                let flags = SWP_FRAMECHANGED | SWP_NOACTIVATE | only;
+                SetWindowPos(self.hwnd, std::ptr::null_mut(), 0, 0, 0, 0, flags);
             }
             done
         };

@@ -92,6 +92,8 @@ pub struct Window {
 /// A window resting (see [`may_rest`]) is built in full again at least this
 /// often, and once more this long after the last rest.
 pub(crate) const REST_MAX: f64 = 0.25;
+/// The same while another window is held by its border or bar.
+const HELD_MAX: f64 = 10.;
 /// The main window behind a memo window rests only while the pointer is at
 /// least this far (points) inside that memo window: leaving it, the pointer
 /// meets a main window that was built for it.
@@ -107,6 +109,9 @@ pub(crate) struct Quiet {
     /// drag or window command of its own under way.
     pub busy: bool,
     pub pointer_near: bool,
+    /// A window is held by its border or its bar, this one or another: that
+    /// one alone is drawn at every step, or it falls behind the hand.
+    pub held: Held,
     /// Data changed by input since the window was last built.
     pub changed: bool,
     pub since_drawn: f64,
@@ -115,7 +120,30 @@ pub(crate) struct Quiet {
 /// one). A window none of that concerns keeps its last picture, so moving
 /// the mouse costs about what one window costs, not all of them.
 pub(crate) fn may_rest(q: Quiet) -> bool {
-    !q.busy && !q.pointer_near && !q.changed && (0. ..REST_MAX).contains(&q.since_drawn)
+    let (near, longest) = match q.held {
+        Held::This => return false,
+        Held::Other => (false, HELD_MAX),
+        Held::None => (q.pointer_near, REST_MAX),
+    };
+    !q.busy && !near && !q.changed && (0. ..longest).contains(&q.since_drawn)
+}
+/// Which window of the program is moved or sized by the user just now, seen
+/// from one of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Held {
+    #[default]
+    None,
+    This,
+    Other,
+}
+impl Held {
+    fn of(ctx: &egui::Context) -> Self {
+        match crate::win_style::held() {
+            None => Self::None,
+            held if held == crate::win_style::hwnd(ctx) => Self::This,
+            Some(_) => Self::Other,
+        }
+    }
 }
 /// The pointer is over the window `ctx` draws, or not far from it.
 fn pointer_near(ctx: &egui::Context) -> bool {
@@ -2220,6 +2248,8 @@ impl App {
                 || v.pointer.any_down()
                 || v.viewport().close_requested()
         }) || crate::tutorial::active()
+            // Its picture is one for another size.
+            || ctx.data(|d| d.get_temp(egui::Id::new("eframe_stale").with(here))) == Some(true)
             // A dialog or menu it shows lives only as long as it is called:
             // left out of one frame, it would be closed and made anew.
             || ctx.has_child_viewports()
@@ -2263,6 +2293,7 @@ impl App {
         Quiet {
             busy: self.window_busy(ctx),
             pointer_near: !self.pointer_inside_a_memo(ctx),
+            held: Held::of(ctx),
             changed: changes != drawn_changes,
             since_drawn: now - drawn_at,
         }
@@ -2281,6 +2312,7 @@ impl App {
         let rests = may_rest(Quiet {
             busy: self.window_busy(ctx) || ctx.input(|v| v.viewport().focused == Some(true)),
             pointer_near: pointer_near(ctx),
+            held: Held::of(ctx),
             changed: changes != drawn_changes,
             since_drawn: now - drawn_at,
         });
@@ -2317,6 +2349,7 @@ impl App {
         Quiet {
             busy,
             pointer_near: pointer_near(ctx),
+            held: Held::of(ctx),
             changed: changes != w.drawn_changes,
             since_drawn: now - w.drawn_at,
         }
@@ -2908,6 +2941,13 @@ mod tests {
             busy(vec![egui::Event::Text("가".into())]),
             "typing reaches it"
         );
+        // It got another size, and shows a picture for the old one.
+        assert!(!busy(vec![]));
+        let stale = egui::Id::new("eframe_stale").with(egui::ViewportId::ROOT);
+        ctx.data_mut(|d| d.insert_temp(stale, true));
+        assert!(busy(vec![]));
+        ctx.data_mut(|d| d.insert_temp(stale, false));
+        assert!(!busy(vec![]));
     }
     #[test]
     fn a_window_rests_only_when_nothing_concerns_it() {
@@ -2962,6 +3002,28 @@ mod tests {
         ] {
             assert!(!may_rest(q), "{what}");
         }
+        // Another window is held: nothing but what concerns this one counts.
+        let held = Quiet {
+            held: Held::Other,
+            pointer_near: true,
+            since_drawn: 3.,
+            ..quiet
+        };
+        assert!(may_rest(held));
+        assert!(!may_rest(Quiet {
+            held: Held::This,
+            pointer_near: false,
+            ..held
+        }));
+        assert!(!may_rest(Quiet { busy: true, ..held }));
+        assert!(!may_rest(Quiet {
+            changed: true,
+            ..held
+        }));
+        assert!(!may_rest(Quiet {
+            since_drawn: f64::INFINITY,
+            ..held
+        }));
         let w = Window::new(Mode::Sticker);
         assert_eq!(
             w.drawn_at,

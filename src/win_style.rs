@@ -286,6 +286,25 @@ pub fn hwnd(ctx: &egui::Context) -> Option<isize> {
     ctx.data(|d| d.get_temp::<isize>(key))
 }
 
+/// The window of the program that is held by its border or its bar just now:
+/// Windows moves or sizes it in a loop of its own.
+pub fn held() -> Option<isize> {
+    #[cfg(windows)]
+    // SAFETY: asks about the calling thread, which has all of the windows.
+    unsafe {
+        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetGUIThreadInfo, GUITHREADINFO, GUI_INMOVESIZE,
+        };
+        let mut info: GUITHREADINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+        (GetGUIThreadInfo(GetCurrentThreadId(), &mut info) != 0 && info.flags & GUI_INMOVESIZE != 0)
+            .then_some(info.hwndMoveSize as isize)
+    }
+    #[cfg(not(windows))]
+    None
+}
+
 /// Stack the ordinary windows immediately below the main window in their
 /// current order, without activating them.
 pub fn stack_below(main: isize, windows: &[isize]) {

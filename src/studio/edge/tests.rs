@@ -352,6 +352,35 @@ fn settings_drags_resize_only_the_grabbed_preview_and_title_switch_hides_text() 
     assert!(titles(false).is_empty());
 }
 
+/// A tab carried over the taskbar, or past a border, has the scale Windows
+/// gives a window there: with another one it would change its size twice in
+/// every frame.
+#[test]
+fn a_carried_tab_has_the_scale_of_the_monitor_it_is_on() {
+    let rect =
+        |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+    let screen = |full: Rect, scale: f32| Screen {
+        full,
+        work: Rect::from_min_max(full.min, full.max - Vec2::new(0., 96.)),
+        scale,
+        ..display()
+    };
+    let screens = [
+        screen(rect(0., 0., 2880., 1800.), 2.),
+        screen(rect(2880., 0., 1920., 1080.), 1.),
+    ];
+    let at = |x, y| {
+        scale_near(
+            &screens,
+            Rect::from_center_size(Pos2::new(x, y), Vec2::new(60., 200.)),
+        )
+    };
+    assert_eq!(at(1400., 900.), 2.);
+    assert_eq!(at(1400., 1760.), 2., "over the taskbar");
+    assert_eq!(at(1400., 1990.), 2., "below everything");
+    assert_eq!(at(2875., 500.), 2., "most of it is still on the left one");
+    assert_eq!(at(2890., 500.), 1.);
+}
 #[test]
 fn a_drag_release_can_change_monitors_but_a_corner_rolls_back() {
     let mut app = sample();

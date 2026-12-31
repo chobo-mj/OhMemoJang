@@ -162,6 +162,9 @@ impl Window {
 
     #[inline]
     pub fn outer_position(&self) -> Result<PhysicalPosition<i32>, NotSupportedError> {
+        if let Some(rect) = super::frame::coming(self.hwnd()) {
+            return Ok(PhysicalPosition::new(rect.left, rect.top));
+        }
         // OhMemoJang: a window destroyed from outside (a child of the
         // desktop layer when Explorer restarts) reads as zero, no panic.
         util::WindowArea::Outer
@@ -172,6 +175,10 @@ impl Window {
 
     #[inline]
     pub fn inner_position(&self) -> Result<PhysicalPosition<i32>, NotSupportedError> {
+        if super::frame::coming(self.hwnd()).is_some() {
+            // Such a window has no frame.
+            return self.outer_position();
+        }
         let mut position: POINT = unsafe { mem::zeroed() };
         if unsafe { ClientToScreen(self.hwnd(), &mut position) } == false.into() {
             // OhMemoJang: destroyed from outside.
@@ -209,6 +216,9 @@ impl Window {
 
     #[inline]
     pub fn inner_size(&self) -> PhysicalSize<u32> {
+        if super::frame::coming(self.hwnd()).is_some() {
+            return self.outer_size();
+        }
         let mut rect: RECT = unsafe { mem::zeroed() };
         if unsafe { GetClientRect(self.hwnd(), &mut rect) } == false.into() {
             // OhMemoJang: destroyed from outside.
@@ -219,8 +229,8 @@ impl Window {
 
     #[inline]
     pub fn outer_size(&self) -> PhysicalSize<u32> {
-        util::WindowArea::Outer
-            .get_rect(self.hwnd())
+        super::frame::coming(self.hwnd())
+            .map_or_else(|| util::WindowArea::Outer.get_rect(self.hwnd()), Ok)
             .map(|rect| {
                 PhysicalSize::new((rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32)
             })

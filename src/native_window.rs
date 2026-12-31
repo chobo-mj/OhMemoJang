@@ -141,7 +141,13 @@ impl State {
         band: f32,
     ) {
         self.move_input(ctx);
-        if !enabled || ctx.input(|i| i.viewport().focused == Some(false)) {
+        // The press that makes a window the active one may come before it hears
+        // that it is: its border was then to be pressed twice.
+        let (inactive, pressed) = ctx.input(|i| {
+            let inactive = i.viewport().focused == Some(false);
+            (inactive, i.pointer.primary_pressed())
+        });
+        if !enabled || inactive && !pressed {
             return;
         }
         let Some(inner) = ctx.input(|i| i.viewport().inner_rect) else {
@@ -501,6 +507,8 @@ pub fn fit_position(position: Pos2, size: Vec2, area: Rect) -> Pos2 {
 pub fn direction(pos: Pos2, size: Vec2, horizontal: bool) -> Option<egui::ResizeDirection> {
     direction_in(pos, size, horizontal, 7.)
 }
+/// How much longer than its edges are wide a corner is (points).
+const CORNER_REACH: f32 = 10.;
 /// The resize direction for a press at `pos` (inside the window) when the
 /// edge band is `band` points wide.
 pub fn direction_in(
@@ -509,10 +517,11 @@ pub fn direction_in(
     horizontal: bool,
     band: f32,
 ) -> Option<egui::ResizeDirection> {
-    let left = pos.x <= band;
-    let right = pos.x >= size.x - band;
-    let top = pos.y <= band;
-    let bottom = pos.y >= size.y - band;
+    let on = |reach: f32| {
+        let (left, right) = (pos.x <= reach, pos.x >= size.x - reach);
+        (left, right, pos.y <= reach, pos.y >= size.y - reach)
+    };
+    let (left, right, top, bottom) = on(band);
     if horizontal {
         return if left {
             Some(egui::ResizeDirection::West)
@@ -522,6 +531,12 @@ pub fn direction_in(
             None
         };
     }
+    // The end of an edge counts as the corner: that one is round, and only a
+    // few of its points can be taken hold of.
+    let near = on(band + CORNER_REACH);
+    let (side, level) = (left || right, top || bottom);
+    let (left, right) = (left || level && near.0, right || level && near.1);
+    let (top, bottom) = (top || side && near.2, bottom || side && near.3);
     use egui::ResizeDirection::*;
     match (left, right, top, bottom) {
         (true, _, true, _) => Some(NorthWest),
@@ -556,6 +571,15 @@ mod tests {
             direction(Pos2::new(100., 100.), Vec2::splat(360.), false),
             None
         );
+        // The end of an edge is the corner; inside the edges nothing is.
+        let at = |x, y| direction(Pos2::new(x, y), Vec2::splat(360.), false);
+        use egui::ResizeDirection::*;
+        assert_eq!(at(357., 346.), Some(SouthEast));
+        assert_eq!(at(346., 357.), Some(SouthEast));
+        assert_eq!(at(14., 3.), Some(NorthWest));
+        assert_eq!(at(357., 330.), Some(East));
+        assert_eq!(at(330., 357.), Some(South));
+        assert_eq!(at(346., 346.), None);
     }
     #[test]
     fn restored_window_fits_work_area_and_preserves_negative_monitor_origins() {
@@ -598,6 +622,37 @@ mod tests {
             .observe_move(bounds.translate(Vec2::new(10., 0.)), 2.)
             .is_none());
         assert!(state.moving.is_none());
+    }
+    /// The corner of a memo that is not the active window is taken by the
+    /// first press, as that of any other window.
+    #[test]
+    fn the_first_press_on_an_inactive_window_takes_its_border() {
+        let size = Vec2::splat(360.);
+        let place = Rect::from_min_size(Pos2::new(100., 100.), size);
+        for (at, wanted) in [(357., true), (180., false)] {
+            let ctx = egui::Context::default();
+            let mut state = State::default();
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                events: vec![egui::Event::PointerButton {
+                    pos: Pos2::new(at, at),
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            let window = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            window.focused = Some(false);
+            (window.inner_rect, window.outer_rect) = (Some(place), Some(place));
+            let least = Vec2::splat(120.);
+            let out = ctx.run(input, |ctx| {
+                state.input(ctx, false, false, true, least, Vec2::splat(9000.), 7.);
+            });
+            let taken = egui::ViewportCommand::BeginResize(egui::ResizeDirection::SouthEast);
+            let commands = &out.viewport_output[&egui::ViewportId::ROOT].commands;
+            assert_eq!(commands.contains(&taken), wanted, "{at}: {commands:?}");
+        }
     }
     #[test]
     fn a_finished_fast_resize_is_applied_once_and_keeps_the_opposite_corner() {

@@ -85,8 +85,9 @@ impl Asked {
         let times = self.0.get(&window).map_or(0, |(_, times)| times + 1);
         self.0.insert(window, (now, times));
     }
-    fn painted(&mut self, window: WindowId) {
-        self.0.remove(&window);
+    /// Returns whether it was asked at all.
+    fn painted(&mut self, window: WindowId) -> bool {
+        self.0.remove(&window).is_some()
     }
     /// When to ask again: soon, then less and less often.
     fn again((at, times): &(Instant, u32)) -> Instant {
@@ -151,21 +152,16 @@ impl<T: WinitApp> WinitAppWrapper<T> {
                 EventResult::RepaintNow(window_id) => {
                     log::trace!("RepaintNow of {window_id:?}",);
 
-                    let now = Instant::now();
-                    let just_drawn = self
-                        .last_frames
-                        .get(&window_id)
-                        .is_some_and(|last| now < *last + MIN_FRAME / 2);
-                    if cfg!(target_os = "windows") && !just_drawn {
+                    if cfg!(target_os = "windows") {
                         // Fix flickering on Windows, see https://github.com/emilk/egui/pull/2280
-                        self.last_frames.insert(window_id, now);
-                        self.winit_app.run_ui_and_paint(event_loop, window_id)
-                    } else if just_drawn {
-                        // OhMemoJang: not more often than a screen can show;
-                        // the latest size is drawn in any case.
-                        self.windows_next_repaint_times
-                            .insert(window_id, self.spaced(window_id, now));
-                        Ok(event_result)
+                        // OhMemoJang: also if the last frame was only just now. The hand that
+                        // holds the border waits for this one, and a size that is put off is
+                        // on the screen with a picture that does not fit.
+                        let result = self.winit_app.run_ui_and_paint(event_loop, window_id);
+                        // Counted from its end: what asks for one more frame comes after the
+                        // next size, not in between.
+                        self.last_frames.insert(window_id, Instant::now());
+                        result
                     } else {
                         // Fix for https://github.com/emilk/egui/issues/2425
                         self.windows_next_repaint_times
@@ -416,7 +412,9 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
         event_loop_context::with_event_loop_context(event_loop, move || {
             let event_result = match event {
                 winit::event::WindowEvent::RedrawRequested => {
-                    self.asked.painted(window_id);
+                    if !self.asked.painted(window_id) && self.winit_app.show_again(window_id) {
+                        return;
+                    }
                     self.last_frames.insert(window_id, Instant::now());
                     self.winit_app.run_ui_and_paint(event_loop, window_id)
                 }

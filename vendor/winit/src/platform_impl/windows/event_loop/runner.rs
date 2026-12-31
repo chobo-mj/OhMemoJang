@@ -266,7 +266,10 @@ impl<T> EventLoopRunner<T> {
             // `process_event` will fail.
             let buffered_event_opt = self.event_buffer.borrow_mut().pop_front();
             match buffered_event_opt {
-                Some(e) => e.dispatch_event(|e| self.call_event_handler(e)),
+                // OhMemoJang: the program may ask whether an event had to wait for it.
+                Some(e) => super::super::frame::as_late(|| {
+                    e.dispatch_event(|e| self.call_event_handler(e))
+                }),
                 None => break,
             }
         }
