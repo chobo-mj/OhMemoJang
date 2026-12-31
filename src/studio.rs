@@ -1301,11 +1301,18 @@ impl App {
     /// password, a comment, a link to another memo, a tab in the tab trash.
     pub fn is_blank(&self, i: usize) -> bool {
         let n = &self.data.notes[i];
-        let empty = |t: &crate::composer::Tab| t.body.trim().is_empty() && t.blocks.is_empty();
+        // Only the untouched initial tab is disposable. Even a tab with no
+        // body can hold a heading the user wrote, including in the trash.
+        let [tab] = n.document.tabs.as_slice() else {
+            return false;
+        };
         n.title.trim().is_empty()
             && n.body.trim().is_empty()
             && !n.has_image
-            && n.document.tabs.iter().chain(&n.document.trash).all(empty)
+            && n.document.trash.is_empty()
+            && tab.title == "본문"
+            && tab.body.trim().is_empty()
+            && tab.blocks.is_empty()
             && n.reminder.is_none()
             && n.alarm_more.is_empty()
             && !n.locked
@@ -1740,14 +1747,27 @@ impl App {
                 let working = ctx.input(|v| {
                     v.viewport().focused.unwrap_or(false) || v.pointer.hover_pos().is_some()
                 });
+                let band = if working { 11. } else { 7. };
+                let resizable = !locked && !maximized && mode != Mode::Swatch;
+                // A border press must not also start a drag of the header.
+                let native_edges = crate::win_style::sticker_edges(
+                    ctx,
+                    if resizable && mode == Mode::Sticker {
+                        // Entering a native edge ends client hover. Keep the
+                        // hit area stable on both sides of that transition.
+                        11.
+                    } else {
+                        0.
+                    },
+                );
                 w.native.input(
                     ctx,
                     mode == Mode::Title,
                     false,
-                    !locked && !maximized && mode != Mode::Swatch,
+                    resizable && !native_edges,
                     min,
                     max,
-                    if working { 11. } else { 7. },
+                    band,
                 );
                 let base = self.data.notes[i].color;
                 let opacity = self.data.notes[i].document.opacity.clamp(0.2, 1.);
@@ -3211,6 +3231,28 @@ mod tests {
         a.studio.windows.get_mut(&kept).unwrap().open = false;
         a.drop_blank_drafts();
         assert!(!a.data.notes[kept].deleted && a.drafts.is_empty());
+    }
+    #[test]
+    fn closing_empty_bodies_preserves_tab_names_and_tab_trash() {
+        let today = Local::now().date_naive();
+        let mut a = App::sample(today);
+        let renamed = a.new_sticker_on(today);
+        a.data.notes[renamed].document.tabs[0].title = "회의 안건".into();
+        let added = a.new_sticker_on(today);
+        a.data.notes[added].document.add_tab();
+        let trashed = a.new_sticker_on(today);
+        let doc = &mut a.data.notes[trashed].document;
+        doc.add_tab();
+        doc.tabs[1].title = "다음 회의".into();
+        doc.delete_tab(1);
+        for i in [renamed, added, trashed] {
+            a.studio.windows.get_mut(&i).unwrap().open = false;
+        }
+        a.drop_blank_drafts();
+        for i in [renamed, added, trashed] {
+            assert!(!a.data.notes[i].deleted);
+        }
+        assert_eq!(a.data.notes[trashed].document.trash[0].title, "다음 회의");
     }
     #[test]
     fn quitting_erases_a_new_memo_left_blank_and_keeps_its_written_neighbour() {

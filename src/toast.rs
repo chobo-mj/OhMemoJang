@@ -53,20 +53,44 @@ fn queue_file() -> Option<std::path::PathBuf> {
     })
 }
 
+/// Keep one file so a second process can never append to a file another
+/// process has just read and is about to delete. Closing releases the lock.
+fn locked_queue(path: &std::path::Path, create: bool) -> std::io::Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(create)
+        .truncate(false)
+        .open(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
+fn enqueue(path: &std::path::Path, arguments: &str) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut file = locked_queue(path, true)?;
+    file.seek(SeekFrom::End(0))?;
+    writeln!(file, "{arguments}")
+}
+
+fn drain_queue(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut file = locked_queue(path, false)?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    if !text.is_empty() {
+        file.set_len(0)?;
+    }
+    Ok(text)
+}
+
 /// A second launch (started for a press) leaves it for the running copy.
 pub fn queue_for_running(arguments: &str) {
-    use std::io::Write;
     if let Some(path) = queue_file() {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-        {
-            let _ = writeln!(f, "{arguments}");
-        }
+        let _ = enqueue(&path, arguments);
     }
 }
 
@@ -75,10 +99,9 @@ pub fn take_queued() -> bool {
     let Some(path) = queue_file() else {
         return false;
     };
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Ok(text) = drain_queue(&path) else {
         return false;
     };
-    let _ = std::fs::remove_file(&path);
     let mut any = false;
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         // A press on the start notice only shows the main window.
@@ -439,6 +462,56 @@ pub use imp::{notice, prepare, remove, show};
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn concurrent_launches_and_readers_deliver_each_press_once() {
+        let path = std::env::temp_dir().join(format!(
+            "ohmemojang-answers-{}-{}.txt",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        // Already-queued presses from the previous version still work.
+        std::fs::write(&path, "ohmemojang:open:0\n").unwrap();
+        let barrier = std::sync::Barrier::new(4);
+        let mut text = std::thread::scope(|scope| {
+            let mut workers = vec![];
+            for i in 0..4 {
+                let (barrier, path) = (&barrier, &path);
+                workers.push(scope.spawn(move || {
+                    barrier.wait();
+                    let mut batch = String::new();
+                    for n in 1..=12 {
+                        if i < 2 {
+                            enqueue(path, &format!("ohmemojang:open:{}", i * 12 + n)).unwrap();
+                        } else {
+                            batch.push_str(&drain_queue(path).unwrap());
+                        }
+                    }
+                    batch
+                }));
+            }
+            workers
+                .into_iter()
+                .map(|w| w.join().unwrap())
+                .collect::<String>()
+        });
+        text.push_str(&drain_queue(&path).unwrap());
+        assert!(drain_queue(&path).unwrap().is_empty());
+        std::fs::remove_file(&path).unwrap();
+        let mut ids: Vec<_> = text
+            .lines()
+            .map(|line| {
+                let Some(Answer::Open(id, None)) = parse(line) else {
+                    panic!("{line}")
+                };
+                id
+            })
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, (0..=24).collect::<Vec<_>>());
+    }
     #[test]
     fn the_start_notice_link_is_no_alarm_answer() {
         assert!(!super::is_alarm("ohmemojang:show:"));

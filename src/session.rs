@@ -4,6 +4,12 @@
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 static LOCKED: AtomicBool = AtomicBool::new(false);
+static TASKBAR_CHANGED: AtomicBool = AtomicBool::new(false);
+
+/// Explorer may have lost the tray icon while rebuilding the taskbar.
+pub fn take_taskbar_change() -> bool {
+    TASKBAR_CHANGED.swap(false, Relaxed)
+}
 
 /// Windows was locked (or the user switched away) since the last call.
 pub fn take_locked() -> bool {
@@ -22,8 +28,9 @@ pub fn watch() {
 
 #[cfg(windows)]
 mod native {
-    use super::{Relaxed, LOCKED};
+    use super::{Relaxed, LOCKED, TASKBAR_CHANGED};
     use std::ptr::{null, null_mut};
+    use std::sync::atomic::AtomicU32;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::RemoteDesktop::{
@@ -31,14 +38,17 @@ mod native {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, RegisterClassW,
-        SetTimer, MSG, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_POPUP, WTS_CONSOLE_DISCONNECT,
-        WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
+        RegisterWindowMessageW, SetTimer, MSG, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_POPUP,
+        WTS_CONSOLE_DISCONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
     };
 
     /// Right after signing in the service that tells it may not run yet.
     const AGAIN_MS: u32 = 5000;
+    static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
     pub(super) unsafe fn run() {
+        let taskbar: Vec<u16> = "TaskbarCreated\0".encode_utf16().collect();
+        TASKBAR_CREATED.store(RegisterWindowMessageW(taskbar.as_ptr()), Relaxed);
         let class: Vec<u16> = "OhMemoJangSession\0".encode_utf16().collect();
         let module = GetModuleHandleW(null());
         let mut wc: WNDCLASSW = std::mem::zeroed();
@@ -94,6 +104,11 @@ mod native {
             }
             WM_TIMER => {
                 ask(window);
+                0
+            }
+            _ if msg != 0 && msg == TASKBAR_CREATED.load(Relaxed) => {
+                TASKBAR_CHANGED.store(true, Relaxed);
+                crate::wake::now();
                 0
             }
             _ => DefWindowProcW(window, msg, w, l),

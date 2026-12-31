@@ -2,6 +2,7 @@
 //! parts of one. The program keeps them with the window (`SetPropW`, `src/win_style.rs`):
 //!
 //! * `OhMemoJang.ResizeEdges`: how many pixels from its edges the window can be resized.
+//! * `OhMemoJang.StickerEdges`: the same for a sticker with an anchored resize.
 //! * `OhMemoJang.FixedEdges`: the sides that stay where they are (1 left, 2 top, 4 right,
 //!   8 bottom).
 //! * `OhMemoJang.MaximizeButton`: where the program draws its maximize button, as four 16-bit
@@ -96,7 +97,9 @@ unsafe fn property(window: HWND, name: &str) -> isize {
 
 /// The part of the frame at `point` (on the screen), if the program told of any.
 pub(crate) unsafe fn hit_test(window: HWND, point: (i32, i32)) -> Option<u32> {
-    let edges = unsafe { property(window, "OhMemoJang.ResizeEdges") } as i32;
+    let edges = unsafe {
+        property(window, "OhMemoJang.ResizeEdges").max(property(window, "OhMemoJang.StickerEdges"))
+    } as i32;
     if edges > 0 && unsafe { IsZoomed(window) } == 0 {
         let mut r: RECT = unsafe { std::mem::zeroed() };
         if unsafe { GetWindowRect(window, &mut r) } != 0 {
@@ -116,6 +119,50 @@ pub(crate) unsafe fn hit_test(window: HWND, point: (i32, i32)) -> Option<u32> {
         }
     }
     None
+}
+
+/// The Windows sizing loop can stretch both vertical edges at a monitor
+/// boundary. A sticker instead tracks the pointer relative to the press.
+/// All coordinates stay in physical screen pixels, even on a scaled monitor.
+#[derive(Clone, Copy)]
+pub(crate) struct StickerDrag {
+    pub(crate) original: RECT,
+    press: (i32, i32),
+    edge: u32,
+}
+
+impl StickerDrag {
+    pub(crate) unsafe fn start(window: HWND, edge: u32, press: (i32, i32)) -> Option<Self> {
+        if !(HTLEFT..=HTBOTTOMRIGHT).contains(&edge)
+            || unsafe { property(window, "OhMemoJang.StickerEdges") } == 0
+        {
+            return None;
+        }
+        let mut original = unsafe { std::mem::zeroed() };
+        if unsafe { GetWindowRect(window, &mut original) } == 0
+            || !unsafe { takes_all_at_once(window, &original) }
+        {
+            return None;
+        }
+        Some(Self { original, press, edge })
+    }
+
+    pub(crate) fn at(self, p: (i32, i32), min: (i32, i32), max: (i32, i32)) -> RECT {
+        let mut r = self.original;
+        let (dx, dy) = (p.0 - self.press.0, p.1 - self.press.1);
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        if matches!(self.edge, HTLEFT | HTTOPLEFT | HTBOTTOMLEFT) {
+            r.left = r.right - (w - dx).clamp(min.0, max.0.max(min.0));
+        } else if matches!(self.edge, HTRIGHT | HTTOPRIGHT | HTBOTTOMRIGHT) {
+            r.right = r.left + (w + dx).clamp(min.0, max.0.max(min.0));
+        }
+        if matches!(self.edge, HTTOP | HTTOPLEFT | HTTOPRIGHT) {
+            r.top = r.bottom - (h - dy).clamp(min.1, max.1.max(min.1));
+        } else if matches!(self.edge, HTBOTTOM | HTBOTTOMLEFT | HTBOTTOMRIGHT) {
+            r.bottom = r.top + (h + dy).clamp(min.1, max.1.max(min.1));
+        }
+        r
+    }
 }
 
 fn in_button(packed: u64, x: i32, y: i32) -> bool {
@@ -160,6 +207,29 @@ fn edge_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sticker_edges_are_anchored_even_after_repeated_reversals() {
+        let original = RECT { left: -900, top: 200, right: -400, bottom: 600 };
+        let drag = |edge, dx, dy| {
+            StickerDrag { original, press: (-895, 204), edge }
+                .at((-895 + dx, 204 + dy), (363, 275), (2000, 1500))
+        };
+        for d in [-200, -199, -200, -190, -200, 1, 999, -2000, 0] {
+            let left = drag(HTLEFT, d, 99);
+            assert_eq!((left.right, left.top, left.bottom), (-400, 200, 600));
+            assert_eq!(left.left, (-900 + d).clamp(-2400, -763));
+            let top = drag(HTTOP, 99, d);
+            assert_eq!((top.left, top.right, top.bottom), (-900, -400, 600));
+            assert_eq!(top.top, (200 + d).clamp(-900, 325));
+            let bottom = drag(HTBOTTOM, 99, -d);
+            assert_eq!((bottom.left, bottom.right, bottom.top), (-900, -400, 200));
+            assert_eq!(bottom.bottom, (600 - d).clamp(475, 1700));
+            let corner = drag(HTTOPLEFT, d, d);
+            assert_eq!((corner.left, corner.top), (left.left, top.top));
+            assert_eq!((corner.right, corner.bottom), (-400, 600));
+        }
+    }
 
     #[test]
     fn edges_and_corners_are_told_apart() {

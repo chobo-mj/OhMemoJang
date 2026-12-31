@@ -28,6 +28,18 @@ pub fn shape(ctx: &egui::Context, opacity: f32) {
 pub fn resize_edges(ctx: &egui::Context, width: f32) {
     resize_free_edges(ctx, width, 0);
 }
+
+/// Stickers have their own drag handling in winit. Zero clears it when this
+/// same window is folded, locked or opened as an editor.
+pub fn sticker_edges(ctx: &egui::Context, width: f32) -> bool {
+    #[cfg(windows)]
+    return imp::sticker_edges(ctx, width);
+    #[cfg(not(windows))]
+    {
+        let _ = (ctx, width);
+        false
+    }
+}
 /// The same but for the sides in `fixed` (1 left, 2 top, 4 right, 8 bottom).
 pub fn resize_free_edges(ctx: &egui::Context, width: f32, fixed: u8) {
     #[cfg(windows)]
@@ -885,6 +897,7 @@ mod imp {
         hwnd: isize,
         translucent: Option<bool>,
         edges: i32,
+        sticker_edges: i32,
         fixed: u8,
         button: [i16; 4],
     }
@@ -939,6 +952,19 @@ mod imp {
         // SAFETY: a number kept with a window of this thread; read by the
         // window procedure (`vendor/winit`, `WM_NCHITTEST`).
         unsafe { SetPropW(hwnd as HWND, name.as_ptr(), value as _) };
+    }
+
+    pub fn sticker_edges(ctx: &egui::Context, width: f32) -> bool {
+        let Some((key, mut t)) = told(ctx) else {
+            return false;
+        };
+        let px = (width * ctx.pixels_per_point()).round() as i32;
+        if t.sticker_edges != px {
+            t.sticker_edges = px;
+            set_property(t.hwnd, "OhMemoJang.StickerEdges", px as isize);
+            ctx.data_mut(|d| d.insert_temp(key, t));
+        }
+        px > 0
     }
 
     pub fn resize_edges(ctx: &egui::Context, width: f32, fixed: u8) {

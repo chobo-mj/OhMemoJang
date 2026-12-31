@@ -445,7 +445,9 @@ impl Surface {
         };
         let [cx, cy] = self.whole();
         let size = SIZE { cx, cy };
-        let place = self.place.map(|(x, y)| POINT { x, y });
+        // A later WM_PAINT may replay this bitmap after the window moved.
+        // Only the original size announcement owns the proposed position.
+        let place = self.place.take().map(|(x, y)| POINT { x, y });
         let origin = POINT { x: 0, y: 0 };
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,

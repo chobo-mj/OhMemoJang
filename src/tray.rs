@@ -25,7 +25,7 @@ pub struct Tray {
     icon: Option<tray_icon::TrayIcon>,
     /// There should be an icon.
     wanted: bool,
-    /// Windows has shown the icon at least once.
+    /// The icon was seen or retries ended for the current taskbar.
     seen: bool,
     /// The next time to look for it, and how often it was missing (egui time).
     look_at: f64,
@@ -143,10 +143,32 @@ impl Tray {
         false
     }
 
-    /// Looks for the icon from time to time until it was there once, and puts
-    /// it there again when it is missing. Returns false once it never came.
+    /// Give tray-icon its first attempt on a new taskbar. Explorer can still
+    /// be busy then, even if the previous taskbar had the icon for days.
+    fn due(&mut self, ctx: &eframe::egui::Context, now: f64, new_taskbar: bool) -> bool {
+        if !self.wanted {
+            return false;
+        }
+        if new_taskbar {
+            self.seen = false;
+            self.missing = 0;
+            self.look_at = now + EVERY;
+        }
+        if self.seen {
+            return false;
+        }
+        if now < self.look_at {
+            // An unrelated or slightly early frame must not lose the retry.
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(self.look_at - now));
+            return false;
+        }
+        true
+    }
+
+    /// Looks for the icon on each new taskbar until seen, and puts it there
+    /// again when missing. Returns false when all retries have failed.
     pub fn keep(&mut self, ctx: &eframe::egui::Context, now: f64) -> bool {
-        if self.seen || !self.wanted || now < self.look_at {
+        if !self.due(ctx, now, crate::session::take_taskbar_change()) {
             return true;
         }
         self.look_at = now + EVERY;
@@ -302,6 +324,25 @@ mod tests {
     use winit::platform::windows::EventLoopBuilderExtWindows;
 
     const OPEN_MENU: u32 = WM_APP + 1;
+
+    #[test]
+    fn a_new_taskbar_restarts_the_check_after_success_or_exhaustion() {
+        let ctx = egui::Context::default();
+        for missing in [0, super::TRIES + 1] {
+            let mut tray = super::Tray {
+                wanted: true,
+                seen: true,
+                missing,
+                ..Default::default()
+            };
+            assert!(!tray.due(&ctx, 10., false));
+            assert!(!tray.due(&ctx, 10., true));
+            assert_eq!(tray.missing, 0);
+            assert!(!tray.due(&ctx, 10. + super::EVERY - 0.01, false));
+            assert!(tray.due(&ctx, 10. + super::EVERY, false));
+        }
+        assert!(!super::Tray::default().due(&ctx, 10., true));
+    }
 
     /// Shows a menu as the icon's own window does on a right click.
     unsafe extern "system" fn menu_owner(

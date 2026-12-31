@@ -105,13 +105,19 @@ pub fn left_rescue() -> Option<Rescue> {
     })
 }
 
-/// Asks whether to try saving once more. `kept`: where the memos are kept if
-/// not.
-pub fn ask_to_retry(error: &str, kept: Option<&Path>) -> bool {
+/// A local copy of the database. Newly pasted pictures are separate files.
+pub(super) struct RescueCopy {
+    pub(super) dir: PathBuf,
+    complete: bool,
+}
+
+/// Asks whether to try saving once more.
+pub(super) fn ask_to_retry(error: &str, kept: Option<&RescueCopy>) -> bool {
     if cfg!(test) || crate::system::sandboxed() {
         return false;
     }
     let kept = match kept {
+        Some(copy) if !copy.complete => "메모는 이 PC에 따로 보관했지만 일부 그림을 저장하지 못했어요. ‘취소’를 누르면 해당 그림 없이 종료해요.",
         Some(_) => "‘취소’를 누르면 지금 메모를 이 PC에 따로 보관하고 종료해요. 다음에 켤 때 되살릴 수 있어요.",
         None => "‘취소’를 누르면 저장하지 않고 종료해요.",
     };
@@ -384,17 +390,28 @@ impl App {
         }
     }
 
-    /// Keeps all memos on this PC. Returns where.
-    pub(super) fn keep_rescue(&mut self) -> Option<PathBuf> {
-        let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
-        let dir = rescue_root().join(stamp);
-        for p in self.new_pictures().0 {
-            let _ = write_picture(&dir, &p);
+    /// No edits are possible during the modal exit retry. Keep the first
+    /// database safe even if a later retry runs out of space.
+    pub(super) fn keep_rescue(&mut self, previous: Option<RescueCopy>) -> Option<RescueCopy> {
+        if previous.as_ref().is_some_and(|copy| copy.complete) {
+            return previous;
         }
-        let mut saved = self.meta();
-        saved.notes = self.data.notes.iter().map(note_rec).collect();
-        write_all(&dir, &saved).ok()?;
-        Some(dir)
+        let pictures = self.new_pictures().0;
+        let dir = if let Some(copy) = previous {
+            copy.dir
+        } else {
+            let stamp = Local::now().format("%Y%m%d-%H%M%S-%f").to_string();
+            let dir = rescue_root().join(stamp);
+            let mut saved = self.meta();
+            saved.notes = self.data.notes.iter().map(note_rec).collect();
+            write_all(&dir, &saved).ok()?;
+            dir
+        };
+        let mut complete = true;
+        for p in pictures {
+            complete &= write_picture(&dir, &p).is_ok();
+        }
+        Some(RescueCopy { dir, complete })
     }
 
     /// Offers the memos that could not be saved at the end of the last run.
@@ -645,7 +662,7 @@ impl App {
         let Some(dir) = self.saving_dir() else {
             return;
         };
-        if self.keep_rescue().is_none() {
+        if !self.keep_rescue(None).is_some_and(|copy| copy.complete) {
             self.toast = "여기서 쓴 내용을 따로 보관하지 못해서 열지 않았어요".into();
             return;
         }
@@ -780,6 +797,32 @@ mod tests {
         assert_eq!(std::fs::read(kept).unwrap(), b"damaged");
         drop(app);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn retrying_a_rescue_keeps_the_database_and_retries_missing_pictures() {
+        let mut app = app_in(&temp(line!()), "남겨야 할 메모");
+        let mut pic = Picture::from_rgba(0, "점".into(), vec![255, 0, 0, 255], [1, 1], 1., true);
+        // A missing subdirectory makes only the picture write fail.
+        pic.file = "missing/dot.png".into();
+        app.data.notes[0].document.tabs[0]
+            .blocks
+            .push(Block::Picture(pic));
+        let first = app.keep_rescue(None).unwrap();
+        assert!(!first.complete);
+        let dir = first.dir.clone();
+        let original = base(&dir).unwrap();
+        let second = app.keep_rescue(Some(first)).unwrap();
+        assert!(!second.complete);
+        assert_eq!(title_of(&dir), "남겨야 할 메모");
+        std::fs::create_dir_all(dir.join("images/missing")).unwrap();
+        let third = app.keep_rescue(Some(second)).unwrap();
+        assert!(third.complete);
+        assert!(dir.join("images/missing/dot.png").is_file());
+        let last = app.keep_rescue(Some(third)).unwrap();
+        assert_eq!(last.dir, dir);
+        assert_eq!(base(&dir).unwrap(), original);
+        let _ = std::fs::remove_dir_all(rescue_root());
     }
 
     #[test]

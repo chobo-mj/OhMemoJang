@@ -13,6 +13,7 @@ pub struct State {
 }
 struct Attempt {
     bounds: Rect,
+    band: f32,
     origin: Pos2,
     end: Pos2,
     shift: bool,
@@ -52,6 +53,7 @@ impl State {
             if let Some((bounds, origin)) = self.press {
                 self.moving = Some(Attempt {
                     bounds,
+                    band: 0.,
                     origin,
                     end: latest.unwrap_or(origin),
                     shift: false,
@@ -158,7 +160,9 @@ impl State {
         let events = ctx.input(|i| i.events.clone());
         // A press and release may arrive in one frame before Windows can enter
         // its modal resize loop. Apply that already-finished gesture once.
-        if let Some(rect) = completed_resize(&events, outer, horizontal, square_mode, min, max) {
+        if let Some(rect) =
+            completed_resize(&events, outer, horizontal, square_mode, min, max, band)
+        {
             self.command_time = Some(now);
             self.square = None;
             self.attempt = None;
@@ -179,6 +183,7 @@ impl State {
                             self.command_time = Some(now);
                             self.attempt = Some(Attempt {
                                 bounds: outer,
+                                band,
                                 origin: pos,
                                 end: pos,
                                 shift: modifiers.shift,
@@ -259,9 +264,15 @@ impl State {
                     modifiers,
                 },
             ];
-            if let Some(rect) =
-                completed_resize(&events, attempt.bounds, horizontal, square_mode, min, max)
-            {
+            if let Some(rect) = completed_resize(
+                &events,
+                attempt.bounds,
+                horizontal,
+                square_mode,
+                min,
+                max,
+                attempt.band,
+            ) {
                 self.square = None;
                 if (rect.size() - outer.size()).length() > 0.5 || rect.min.distance(outer.min) > 0.5
                 {
@@ -347,6 +358,7 @@ fn completed_resize(
     square: bool,
     min: Vec2,
     max: Vec2,
+    band: f32,
 ) -> Option<Rect> {
     let mut start = None;
     for event in events {
@@ -358,8 +370,8 @@ fn completed_resize(
         } = event
         {
             if *pressed {
-                start =
-                    direction(*pos, bounds.size(), horizontal).map(|d| (*pos, d, modifiers.shift));
+                start = direction_in(*pos, bounds.size(), horizontal, band)
+                    .map(|d| (*pos, d, modifiers.shift));
             } else if let Some((origin, direction, shift)) = start.take() {
                 use egui::ResizeDirection::*;
                 let left = matches!(direction, West | NorthWest | SouthWest);
@@ -504,7 +516,8 @@ pub fn fit_position(position: Pos2, size: Vec2, area: Rect) -> Pos2 {
     )
 }
 
-pub fn direction(pos: Pos2, size: Vec2, horizontal: bool) -> Option<egui::ResizeDirection> {
+#[cfg(test)]
+fn direction(pos: Pos2, size: Vec2, horizontal: bool) -> Option<egui::ResizeDirection> {
     direction_in(pos, size, horizontal, 7.)
 }
 /// How much longer than its edges are wide a corner is (points).
@@ -603,6 +616,7 @@ mod tests {
         let bounds = Rect::from_min_size(Pos2::new(100., 100.), Vec2::splat(48.));
         let attempt = || Attempt {
             bounds,
+            band: 0.,
             origin: Pos2::new(12., 12.),
             end: Pos2::new(32., 28.),
             shift: false,
@@ -675,7 +689,8 @@ mod tests {
             false,
             false,
             Vec2::new(320., 220.),
-            Vec2::splat(8192.)
+            Vec2::splat(8192.),
+            7.,
         )
         .is_none());
         let rect = completed_resize(
@@ -685,6 +700,7 @@ mod tests {
             false,
             Vec2::new(320., 220.),
             Vec2::splat(8192.),
+            7.,
         )
         .unwrap();
         assert_eq!(rect.min, bounds.min);
@@ -695,7 +711,8 @@ mod tests {
             false,
             false,
             Vec2::splat(24.),
-            Vec2::splat(360.)
+            Vec2::splat(360.),
+            7.,
         )
         .is_none());
         let events = [
@@ -719,10 +736,37 @@ mod tests {
             true,
             Vec2::splat(24.),
             Vec2::splat(360.),
+            7.,
         )
         .unwrap();
         assert_eq!(rect.max, bounds.max);
         assert_eq!(rect.size(), Vec2::splat(330.));
+    }
+    #[test]
+    fn fast_resize_uses_the_same_wide_band_as_a_held_press() {
+        let bounds = Rect::from_min_size(Pos2::new(100., 100.), Vec2::splat(360.));
+        let button = |x, pressed| egui::Event::PointerButton {
+            pos: Pos2::new(x, 180.),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let events = [button(9., true), button(-14., false)];
+        let resize = |band| {
+            completed_resize(
+                &events,
+                bounds,
+                false,
+                false,
+                Vec2::splat(24.),
+                Vec2::splat(8192.),
+                band,
+            )
+        };
+        assert!(resize(7.).is_none());
+        let r = resize(11.).unwrap();
+        assert_eq!(r.max, bounds.max);
+        assert_eq!(r.min, Pos2::new(77., 100.));
     }
     #[test]
     fn live_bounds_never_produce_geometry_commands_and_square_finishes_once() {

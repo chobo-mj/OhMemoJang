@@ -22,7 +22,7 @@ use windows_sys::Win32::Foundation::{
     GetLastError, BOOL, FALSE, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_FAILED, WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, GetUpdateRect, MonitorFromRect, MonitorFromWindow, RedrawWindow, ScreenToClient,
+    ClientToScreen, GetMonitorInfoW, GetUpdateRect, MonitorFromRect, MonitorFromWindow, RedrawWindow, ScreenToClient,
     ValidateRect, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONULL, RDW_INTERNALPAINT, SC_SCREENSAVE,
 };
 use windows_sys::Win32::System::Ole::RevokeDragDrop;
@@ -36,7 +36,7 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::Controls::{HOVER_DEFAULT, WM_MOUSELEAVE};
 use windows_sys::Win32::UI::Input::Ime::{GCS_COMPSTR, GCS_RESULTSTR, ISC_SHOWUICOMPOSITIONWINDOW};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
+    GetCapture, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::UI::Input::Pointer::{
     POINTER_FLAG_DOWN, POINTER_FLAG_UP, POINTER_FLAG_UPDATE,
@@ -48,12 +48,12 @@ use windows_sys::Win32::UI::Input::Touch::{
 use windows_sys::Win32::UI::Input::{RAWINPUT, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
-    GetMenu, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW,
+    GetMenu, GetWindowRect, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW,
     RegisterClassExW, RegisterWindowMessageA, SetCursor, SetWindowPos, TranslateMessage,
     EnumThreadWindows, GetClassLongW, GetPropW, RemovePropW, GetForegroundWindow, GetWindow, IsWindowVisible, KillTimer,
     SetForegroundWindow, SetTimer, GCW_ATOM, GWLP_HWNDPARENT,
     GWL_EXSTYLE, GW_OWNER, HTMAXBUTTON, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
-    WM_NCLBUTTONUP, WM_NCMOUSEMOVE, WM_NCPAINT, WM_TIMER,
+    WM_CANCELMODE, WM_NCLBUTTONUP, WM_NCMOUSEMOVE, WM_NCPAINT, WM_TIMER,
     CREATESTRUCTW, GIDC_ARRIVAL, GIDC_REMOVAL, GWL_STYLE, GWL_USERDATA, HTCAPTION, HTCLIENT,
     MINMAXINFO, MNC_CLOSE, MSG, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_REMOVE, PT_PEN,
     PT_TOUCH, QS_ALLINPUT, RI_MOUSE_HWHEEL, RI_MOUSE_WHEEL, SC_MINIMIZE, SC_RESTORE,
@@ -130,9 +130,55 @@ pub(crate) struct WindowData {
     pub _file_drop_handler: Option<FileDropHandler>,
     pub userdata_removed: Cell<bool>,
     pub recurse_depth: Cell<u32>,
+    pub sticker_drag: Cell<Option<super::frame::StickerDrag>>,
 }
 
 impl WindowData {
+    fn announce_size(&self, window: HWND, rect: RECT) {
+        let size = PhysicalSize::new(
+            (rect.right - rect.left) as u32,
+            (rect.bottom - rect.top) as u32,
+        );
+        super::frame::announce(window, rect, || {
+            self.send_event(Event::WindowEvent {
+                window_id: RootWindowId(WindowId(window)),
+                event: WindowEvent::Resized(size),
+            });
+        });
+    }
+
+    // A layered sticker's new picture normally moves and sizes the window
+    // atomically. Fall back to Windows for a monitor change or a deferred draw.
+    unsafe fn resize_sticker(&self, window: HWND, rect: RECT) {
+        let differs = || {
+            let mut r: RECT = unsafe { mem::zeroed() };
+            (unsafe { GetWindowRect(window, &mut r) != 0 })
+                && (r.left, r.top, r.right, r.bottom) != (rect.left, rect.top, rect.right, rect.bottom)
+        };
+        if !differs() {
+            return;
+        }
+        if unsafe { super::frame::takes_all_at_once(window, &rect) } {
+            self.announce_size(window, rect);
+            if !differs() {
+                return;
+            }
+        }
+        unsafe {
+            SetWindowPos(
+                window, 0, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    unsafe fn finish_sticker_drag(&self, window: HWND) {
+        self.sticker_drag.set(None);
+        if unsafe { GetCapture() } == window {
+            unsafe { ReleaseCapture() };
+        }
+    }
+
     fn send_event(&self, event: Event<UserEventPlaceholder>) {
         self.event_loop_runner.send_event(event);
     }
@@ -1198,6 +1244,58 @@ unsafe fn public_window_callback_inner(
 ) -> LRESULT {
     let mut result = ProcResult::DefWindowProc(wparam);
 
+    // A sticker border is outside the editor's input area. Keep the entire
+    // gesture here, including the last move and cancellation. No modal
+    // sizing loop or second geometry update after presenting the frame.
+    if let Some(drag) = userdata.sticker_drag.get() {
+        let consume = || match msg {
+            // Windows also generates a hover when a window moves under the
+            // pointer. Only a held button or its release supplies a size.
+            WM_MOUSEMOVE if wparam & 1 == 0 => true, // MK_LBUTTON
+            WM_MOUSEMOVE | WM_LBUTTONUP => {
+                let mut p = POINT {
+                    x: super::get_x_lparam(lparam as u32) as i32,
+                    y: super::get_y_lparam(lparam as u32) as i32,
+                };
+                if unsafe { ClientToScreen(window, &mut p) } != 0 {
+                    let (min, max) = {
+                        let state = userdata.window_state_lock();
+                        let pixels = |s: crate::dpi::Size| {
+                            let size = s.to_physical::<i32>(state.scale_factor);
+                            (size.width, size.height)
+                        };
+                        (
+                            state.min_size.map(pixels).unwrap_or((1, 1)),
+                            state.max_size.map(pixels).unwrap_or((i32::MAX, i32::MAX)),
+                        )
+                    };
+                    unsafe { userdata.resize_sticker(window, drag.at((p.x, p.y), min, max)) };
+                }
+                if msg == WM_LBUTTONUP {
+                    unsafe { userdata.finish_sticker_drag(window) };
+                }
+                true
+            },
+            WM_KEYDOWN if wparam == 0x1b => {
+                unsafe { userdata.finish_sticker_drag(window) };
+                unsafe { userdata.resize_sticker(window, drag.original) };
+                true
+            },
+            WM_CAPTURECHANGED if lparam != window => {
+                userdata.sticker_drag.set(None);
+                false
+            },
+            WM_CANCELMODE | WM_KILLFOCUS | WM_DESTROY => {
+                unsafe { userdata.finish_sticker_drag(window) };
+                false
+            },
+            _ => false,
+        };
+        if userdata.event_loop_runner.catch_unwind(consume).unwrap_or(true) {
+            return 0;
+        }
+    }
+
     // Send new modifiers before sending key events.
     let mods_changed_callback = || match msg {
         WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
@@ -1383,6 +1481,18 @@ unsafe fn public_window_callback_inner(
         },
 
         WM_NCLBUTTONDOWN => {
+            let press = (
+                super::get_x_lparam(lparam as u32) as i32,
+                super::get_y_lparam(lparam as u32) as i32,
+            );
+            if let Some(drag) = unsafe { super::frame::StickerDrag::start(window, wparam as u32, press) } {
+                unsafe { SetCapture(window) };
+                if unsafe { GetCapture() } == window {
+                    userdata.sticker_drag.set(Some(drag));
+                    result = ProcResult::Value(0);
+                    return;
+                }
+            }
             if wparam == HTCAPTION as _ {
                 // Prevent the user event loop from pausing when left clicking the title bar.
                 //
@@ -1639,16 +1749,7 @@ unsafe fn public_window_callback_inner(
                 // OhMemoJang: a translucent window gets its size together with its picture.
                 let rect = unsafe { *(lparam as *const RECT) };
                 if unsafe { super::frame::takes_all_at_once(window, &rect) } {
-                    let size = PhysicalSize::new(
-                        (rect.right - rect.left) as u32,
-                        (rect.bottom - rect.top) as u32,
-                    );
-                    super::frame::announce(window, rect, || {
-                        userdata.send_event(Event::WindowEvent {
-                            window_id: RootWindowId(WindowId(window)),
-                            event: WindowEvent::Resized(size),
-                        });
-                    });
+                    userdata.announce_size(window, rect);
                 }
                 result = ProcResult::Value(0);
                 return;

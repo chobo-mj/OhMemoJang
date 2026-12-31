@@ -149,13 +149,16 @@ fn guide_stage() {
     let prices = crate::composer::Table::from_tsv(prices);
     n.document.tabs[0].insert_table(end..end, prices);
     n.body = n.document.tabs[0].body.clone();
-    let mut saved = a.snapshot(&dir);
-    saved.session = match std::env::var("OHMEMO_STAGE_MODE").as_deref() {
+    let mode = std::env::var("OHMEMO_STAGE_MODE");
+    let session = match mode.as_deref() {
+        Ok("resize") => vec![sticker(note(&mut a, "", "", None, 1), 260., 120., 3)],
         // Stickers on the desktop.
         Ok("stickers") => vec![sticker(shop, 260., 120., 3), sticker(meet, 640., 120., 3)],
         Ok("table") => vec![sticker(table, 260., 120., 3), sticker(meet, 640., 120., 3)],
         _ => vec![],
     };
+    let mut saved = a.snapshot(&dir);
+    saved.session = session;
     crate::storage::write_all(&dir, &saved).unwrap();
 }
 

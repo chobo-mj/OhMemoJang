@@ -1948,7 +1948,7 @@ impl App {
         if std::mem::replace(&mut self.saving.over, true) || self.saving.problem.is_some() {
             return;
         }
-        let mut kept: Option<PathBuf> = None;
+        let mut kept: Option<start::RescueCopy> = None;
         loop {
             self.saving.over = false;
             // There has to be time left for the copy on this PC.
@@ -1960,16 +1960,16 @@ impl App {
                 self.autosave(0., true);
             }
             self.saving.over = true;
-            if let Some(old) = kept.take() {
-                let _ = std::fs::remove_dir_all(old);
-            }
             let error = self.saving.error.clone();
             if error.is_empty() {
+                if let Some(old) = kept {
+                    let _ = std::fs::remove_dir_all(old.dir);
+                }
                 break;
             }
-            kept = self.keep_rescue();
+            kept = self.keep_rescue(kept);
             // Trying again does not help when another PC wrote there.
-            if !ask || self.saving.replaced || !start::ask_to_retry(&error, kept.as_deref()) {
+            if !ask || self.saving.replaced || !start::ask_to_retry(&error, kept.as_ref()) {
                 break;
             }
         }
