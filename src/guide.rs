@@ -15,7 +15,7 @@ struct Page {
 
 /// Raised whenever the guide text changes; guide memos written for an older
 /// version are replaced the next time the program starts.
-pub const GUIDE_VERSION: u32 = 27;
+pub const GUIDE_VERSION: u32 = 28;
 
 const PAGES: &[Page] = &[
     Page {
@@ -116,7 +116,7 @@ const PAGES: &[Page] = &[
         title: "⑧ 프로젝트 수첩",
         image: Some(include_bytes!("../assets/guide/notebook.jpg")),
         intro: "고른 프로젝트만 작은 창에 펼쳐 두고 써요.",
-        body: "· 왼쪽 메뉴의 ‘프로젝트’ 옆 분리 단추로 열어요. 프로젝트를 우클릭해 ‘수첩에 띄우기’를 눌러도 돼요.
+        body: "· 왼쪽 메뉴의 ‘프로젝트’ 옆 분리 단추나 Ctrl+Alt+P로 열어요. 프로젝트를 우클릭해 ‘수첩에 띄우기’를 눌러도 돼요.
 · 처음에는 볼 프로젝트에 체크하고 ‘펼치기’를 눌러요. 나중에는 위쪽 톱니에서 바꿔요.
 · 메모를 누르면 아래에서 바로 고쳐요. 창을 넓히면 옆에 나란히 열려요. 두 번 누르면 스티커로 나와요.
 · +를 누르면 그 프로젝트에 새 메모가 생겨요. 동그라미를 누르면 완료예요. 날짜가 가까운 메모가 위에 있어요.

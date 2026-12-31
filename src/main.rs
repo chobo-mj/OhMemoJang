@@ -196,8 +196,8 @@ struct App {
     edit_error: String,
     hotkeys: Option<GlobalHotKeyManager>,
     /// The global shortcut each action holds now (`shortcut_settings::GLOBAL`).
-    registered: [Option<HotKey>; 4],
-    shortcuts: [String; 4],
+    registered: [Option<HotKey>; shortcut_settings::GLOBAL.len()],
+    shortcuts: [String; shortcut_settings::GLOBAL.len()],
     /// A shortcut being changed in the settings.
     shortcut_edit: shortcut_settings::Editing,
     /// The search box takes the keyboard on the next frame (search shortcut).
@@ -413,12 +413,13 @@ impl App {
             completion_edit: String::new(),
             edit_error: String::new(),
             hotkeys: None,
-            registered: [None; 4],
+            registered: [None; shortcut_settings::GLOBAL.len()],
             shortcuts: [
                 "Ctrl+Alt+N".into(),
                 "Ctrl+Alt+C".into(),
                 "Ctrl+Alt+S".into(),
                 "Alt+V".into(),
+                "Ctrl+Alt+P".into(),
             ],
             shortcut_edit: Default::default(),
             focus_search: false,
@@ -640,9 +641,11 @@ impl eframe::App for App {
                 self.new_sticker();
             } else if slot == Some(shortcut_settings::CLIPBOY) {
                 self.clipboard.toggle_clipboy(ctx.input(|i| i.time));
-            } else if slot == Some(1) {
+            } else if slot == Some(shortcut_settings::CALENDAR) {
                 // Its window takes the keyboard when it is drawn.
-                self.toggle_calendar();
+                self.calendar_key(ctx);
+            } else if slot == Some(shortcut_settings::NOTEBOOK) {
+                self.dock_key(ctx);
             }
         }
         // The host itself paints nothing.

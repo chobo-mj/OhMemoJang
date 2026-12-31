@@ -6,9 +6,20 @@ use crate::keys::{self, Action, Combo, Recorded, Recorder, Recording};
 use crate::App;
 use eframe::egui::{self, RichText};
 
-/// The global shortcuts, in `App::shortcuts` order.
-pub const GLOBAL: [&str; 4] = ["빠른 메모", "캘린더 분리창", "새 스티커 메모", "클립보이"];
+/// The global shortcuts, in `App::shortcuts` order: they are saved in it, so a
+/// new one comes last.
+pub const GLOBAL: [&str; 5] = [
+    "빠른 메모",
+    "캘린더 분리창",
+    "새 스티커 메모",
+    "클립보이",
+    "프로젝트 수첩",
+];
+pub const CALENDAR: usize = 1;
 pub const CLIPBOY: usize = 3;
+pub const NOTEBOOK: usize = 4;
+/// The order in which the settings list them: the two windows together.
+const LISTED: [usize; GLOBAL.len()] = [0, CALENDAR, NOTEBOOK, 2, CLIPBOY];
 /// The 단축키 tab of the settings.
 const TAB: usize = 5;
 
@@ -94,6 +105,20 @@ impl App {
     }
 
     /// What the settings say about the global shortcuts now.
+    /// The notebook's keys are new. Somebody may have given them to an action
+    /// in the program before, which would no longer hear of them: then the
+    /// notebook has none until they are chosen.
+    pub(crate) fn yield_new_shortcut(&mut self, saved: &[String]) {
+        let chosen = saved.get(NOTEBOOK).is_some_and(|v| !v.trim().is_empty());
+        let mine = self.slot_combo(Slot::Global(NOTEBOOK));
+        if !chosen
+            && crate::keys::ACTIONS
+                .iter()
+                .any(|a| mine == Some(crate::keys::combo(*a)))
+        {
+            self.shortcuts[NOTEBOOK].clear();
+        }
+    }
     pub(crate) fn hotkeys_said(&self) -> String {
         let same = |a: usize, b: usize| {
             let keys = self.slot_combo(Slot::Global(a));
@@ -291,7 +316,7 @@ impl App {
         use crate::settings::group;
         use crate::ui::hint;
         group(ui, "어디서나", |ui| {
-            for k in 0..GLOBAL.len() {
+            for k in LISTED {
                 self.shortcut_row(ui, Slot::Global(k));
             }
             ui.add_space(4.);
@@ -359,6 +384,52 @@ mod tests {
     use super::*;
     use chrono::Local;
 
+    /// The notebook has keys of its own, also for somebody whose saved ones
+    /// are from before; every global one is in the list once.
+    #[test]
+    fn the_notebook_has_its_own_keys() {
+        let mut a = App::sample(Local::now().date_naive());
+        assert_eq!(a.shortcuts[NOTEBOOK], "Ctrl+Alt+P");
+        assert_eq!(GLOBAL[NOTEBOOK], "프로젝트 수첩");
+        let mut listed = LISTED;
+        listed.sort_unstable();
+        assert!(listed.iter().enumerate().all(|(k, l)| k == *l));
+        let mut saved = a.snapshot(&std::env::temp_dir());
+        saved.settings.shortcuts = vec!["Ctrl+Alt+M".into(); 1];
+        a.restore(&saved);
+        assert_eq!(a.shortcuts[0], "Ctrl+Alt+M");
+        assert_eq!(a.shortcuts[NOTEBOOK], "Ctrl+Alt+P", "it was not there yet");
+
+        // Pressed anywhere it opens, and once more while it is used it closes.
+        let ctx = eframe::egui::Context::default();
+        a.dock_key(&ctx);
+        assert!(a.project_dock.prefs.open);
+        a.dock_key(&ctx);
+        assert!(
+            a.project_dock.prefs.open,
+            "another window is used: to the front"
+        );
+    }
+    /// Somebody who gave the new keys to an action in the program keeps them
+    /// there; the notebook then waits for others.
+    #[test]
+    fn new_keys_take_none_away_that_were_chosen_before() {
+        let mut a = App::sample(Local::now().date_naive());
+        a.yield_new_shortcut(&[]);
+        assert_eq!(a.shortcuts[NOTEBOOK], "Ctrl+Alt+P", "nobody else has them");
+        // As if they were those of an action in the program.
+        let taken = keys::combo(Action::Topmost).to_string();
+        for saved in [vec![], vec![String::new(); GLOBAL.len()]] {
+            a.shortcuts[NOTEBOOK] = taken.clone();
+            a.yield_new_shortcut(&saved);
+            assert_eq!(a.shortcuts[NOTEBOOK], "");
+            assert_eq!(a.slot_combo(Slot::Global(NOTEBOOK)), None);
+        }
+        // Chosen for the notebook itself, they are its own.
+        a.shortcuts[NOTEBOOK] = taken.clone();
+        a.yield_new_shortcut(&vec![taken.clone(); GLOBAL.len()]);
+        assert_eq!(a.shortcuts[NOTEBOOK], taken);
+    }
     #[test]
     fn a_pressed_combination_is_checked_then_kept() {
         let mut a = App::sample(Local::now().date_naive());

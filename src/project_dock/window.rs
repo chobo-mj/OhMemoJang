@@ -111,6 +111,21 @@ impl App {
         }
     }
 
+    /// Its keys, pressed in whatever program: as its button, and once more
+    /// while it is the window being used they close it.
+    pub(crate) fn dock_key(&mut self, ctx: &egui::Context) {
+        let prefs = &self.project_dock.prefs;
+        let used = prefs.open
+            && !prefs.pinned
+            && !self.panel_has_edge(Panel::Notebook)
+            && ctx.input_for(viewport(), |i| i.focused);
+        if used {
+            self.close_project_dock();
+        } else {
+            self.toggle_project_dock();
+        }
+    }
+
     pub(super) fn close_project_dock(&mut self) {
         self.open_in_dock(None);
         self.project_dock.choosing = false;

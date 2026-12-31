@@ -1656,6 +1656,7 @@ impl App {
                 .and_then(|t| crate::keys::Combo::parse(t));
             crate::keys::set(a, &saved.unwrap_or_else(|| a.default_combo()));
         }
+        self.yield_new_shortcut(&st.shortcuts);
         self.extra.show_done = st.show_done;
         if st.cal_box_color[3] > 0 {
             self.cal.box_color = to_color(st.cal_box_color);

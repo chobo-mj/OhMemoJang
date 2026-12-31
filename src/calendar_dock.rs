@@ -372,6 +372,25 @@ impl App {
             self.show_calendar();
         }
     }
+    /// Its keys, pressed in whatever program: as its button, and once more
+    /// while it is the window being used they close it.
+    pub(crate) fn calendar_key(&mut self, ctx: &egui::Context) {
+        let window = egui::ViewportId::from_hash_of("calendar");
+        let used = self.cal.state == DockState::Window
+            && self.cal.standing.is_none()
+            && !self.panel_has_edge(Panel::Calendar)
+            && ctx.input_for(window, |i| i.focused);
+        if used {
+            self.close_calendar();
+        } else {
+            self.toggle_calendar();
+        }
+    }
+    /// It opens again where it was, at the size it had.
+    fn close_calendar(&mut self) {
+        self.cal.open_at = self.cal.window_at;
+        self.cal.state = DockState::Hidden;
+    }
     pub fn calendar_dock(&mut self, ctx: &egui::Context) {
         if self.cal.state != DockState::Window {
             self.drop_questions(egui::ViewportId::from_hash_of("calendar"));
@@ -529,9 +548,7 @@ impl App {
         } else if pressed.minimize {
             self.cal.minimize_to_box();
         } else if close || pressed.close {
-            // It opens again where it was, at the size it had.
-            self.cal.open_at = self.cal.window_at;
-            self.cal.state = DockState::Hidden;
+            self.close_calendar();
         }
     }
     /// The grid on the left and the selected day's memos on the right,
