@@ -166,6 +166,49 @@ fn all_four_strips_reserve_sixty_physical_pixels_even_when_crowded() {
     }
 }
 #[test]
+fn sticker_delays_round_trip_and_apply_to_hover_and_switching() {
+    let mut app = sample();
+    let cfg = &mut app.desktop.edge;
+    cfg.show_after = Some(0.6);
+    cfg.preview_hide_after = Some(1.2);
+    cfg.edit_hide_after = Some(5.);
+    let json = serde_json::to_string(cfg).unwrap();
+    let loaded: Settings = serde_json::from_str(&json).unwrap();
+    assert_eq!(loaded.normalized(), *cfg);
+    let mut reveal = Reveal::default();
+    reveal.update(Some(0), false, 1., loaded);
+    reveal.update(Some(0), false, 1.5, loaded);
+    assert_eq!(reveal.current, None);
+    reveal.update(Some(0), false, 1.61, loaded);
+    assert_eq!(reveal.current, Some(0));
+    reveal.update(Some(1), false, 1.7, loaded);
+    assert_eq!(reveal.current, Some(0));
+    reveal.update(Some(1), false, 2.31, loaded);
+    assert_eq!(reveal.current, Some(1));
+    reveal.update(None, false, 3.4, loaded);
+    assert_eq!(reveal.current, Some(1));
+    reveal.update(None, false, 3.6, loaded);
+    assert_eq!(reveal.current, None);
+    cfg.show_after = Some(0.);
+    reveal.update(Some(2), false, 4., *cfg);
+    assert_eq!(reveal.current, Some(2));
+    let invalid: Settings = serde_json::from_str(
+        r#"{"enabled":true,"show_after":-1,"preview_hide_after":99,"edit_hide_after":"bad"}"#,
+    )
+    .unwrap();
+    let fixed = invalid.normalized();
+    assert!(fixed.enabled);
+    assert_eq!(
+        (
+            fixed.show_after,
+            fixed.preview_hide_after,
+            fixed.edit_hide_after
+        ),
+        (Some(0.), Some(3.), None)
+    );
+}
+
+#[test]
 fn folded_memos_reveal_at_sticker_size_and_only_latest_hover_is_visible() {
     let mut a = sample();
     let mut state = runtime();

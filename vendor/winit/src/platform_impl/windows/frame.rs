@@ -147,11 +147,15 @@ impl StickerDrag {
         Some(Self { original, press, edge })
     }
 
+    pub(crate) fn from_left(self) -> bool {
+        matches!(self.edge, HTLEFT | HTTOPLEFT | HTBOTTOMLEFT)
+    }
+
     pub(crate) fn at(self, p: (i32, i32), min: (i32, i32), max: (i32, i32)) -> RECT {
         let mut r = self.original;
         let (dx, dy) = (p.0 - self.press.0, p.1 - self.press.1);
         let (w, h) = (r.right - r.left, r.bottom - r.top);
-        if matches!(self.edge, HTLEFT | HTTOPLEFT | HTBOTTOMLEFT) {
+        if self.from_left() {
             r.left = r.right - (w - dx).clamp(min.0, max.0.max(min.0));
         } else if matches!(self.edge, HTRIGHT | HTTOPRIGHT | HTBOTTOMRIGHT) {
             r.right = r.left + (w + dx).clamp(min.0, max.0.max(min.0));

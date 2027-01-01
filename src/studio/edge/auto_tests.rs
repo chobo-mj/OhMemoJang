@@ -295,6 +295,29 @@ fn nothing_hides_while_something_of_it_is_open_or_a_button_is_held() {
 }
 
 #[test]
+fn preview_and_edit_delays_are_independent_and_pause_during_input() {
+    let mut desk = Desk::new(&[Mode::Sticker, Mode::Sticker], true);
+    desk.app.desktop.edge.preview_hide_after = Some(0.3);
+    desk.app.desktop.edge.edit_hide_after = Some(2.);
+    desk.hover(0, 2);
+    desk.frame(0.05, (150., 100.), hwnd(0), hwnd(0), false);
+    for _ in 0..55 {
+        desk.frame(0.05, (600., 400.), None, hwnd(0), false);
+    }
+    assert!(desk.shown(0));
+    desk.hover(1, 2);
+    desk.away(0.15);
+    assert!(desk.shown(0) && desk.shown(1));
+    desk.away(0.35);
+    assert!(desk.shown(0) && !desk.shown(1));
+    desk.rest(0.2, (150., 100.), hwnd(0));
+    desk.away(1.8);
+    assert!(desk.shown(0));
+    desk.away(0.4);
+    assert!(!desk.shown(0));
+}
+
+#[test]
 fn a_clicked_preview_stays_with_the_keyboard_and_other_tabs_work_meanwhile() {
     let mut desk = Desk::new(&[Mode::Sticker, Mode::Sticker], true);
     desk.hover(0, 2);
@@ -584,6 +607,7 @@ impl Desk {
 fn folded_memos_stay_where_no_side_is_on_or_locked_or_just_laid_out() {
     let mut desk = Desk::new(&[Mode::Title, Mode::Swatch, Mode::Title], false);
     desk.app.desktop.edge.hide_folded = true;
+    desk.app.desktop.edge.edit_hide_after = Some(10.);
     desk.app.data.notes[1].locked = true;
     let now = desk.now;
     desk.w(2).stay.linger(now);

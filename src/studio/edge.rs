@@ -529,7 +529,7 @@ impl Reveal {
         }
         nearer
     }
-    fn update(&mut self, hover: Option<usize>, hold: bool, now: f64) {
+    fn update(&mut self, hover: Option<usize>, hold: bool, now: f64, cfg: Settings) {
         if hold {
             self.touched = now;
             self.pending = None;
@@ -540,8 +540,9 @@ impl Reveal {
         }
         if let Some((id, since)) = self.pending {
             // Other tabs may lie on the way to one that is shown elsewhere.
-            let at_once = self.current.is_some() && self.apart.is_none();
-            if at_once || now - since >= REVEAL {
+            let at_once = self.current == Some(id)
+                || (cfg.show_after.is_none() && self.current.is_some() && self.apart.is_none());
+            if at_once || now - since >= cfg.show_after.unwrap_or(REVEAL) {
                 self.current = Some(id);
                 self.touched = now;
             }
@@ -551,7 +552,7 @@ impl Reveal {
         } else {
             LEAVE
         };
-        if now - self.touched >= leave {
+        if now - self.touched >= cfg.preview_hide_after.unwrap_or(leave) {
             self.current = None;
             self.apart = None;
         }
@@ -1172,7 +1173,7 @@ impl App {
             // No wheel, drag or tab switch while an editor owns the input.
             // Also retire the old strip HWND during a sticker/calendar drag.
             state.suspend();
-            state.reveal.update(None, true, now);
+            state.reveal.update(None, true, now, cfg);
             state.touched = now;
             return;
         }
@@ -1182,7 +1183,7 @@ impl App {
             && state.drag.is_none()
         {
             state.suspend();
-            state.reveal.update(None, over_body, now);
+            state.reveal.update(None, over_body, now, cfg);
             if state.reveal.current.is_some() {
                 root.request_repaint_after(Duration::from_millis(65));
             }
@@ -1290,7 +1291,7 @@ impl App {
             && !blocked
             && state.blocked_at.is_none()
             && dragging.is_none()
-            && now - state.since >= 0.1
+            && (cfg.show_after.is_some() || now - state.since >= 0.1)
         {
             shown
                 .iter()
@@ -1309,7 +1310,7 @@ impl App {
             || (down && state.reveal.current.is_some() && state.drag.is_none())
             || state.reveal.approached(p, own_tab);
         let old = state.reveal.current;
-        state.reveal.update(hover, hold, now);
+        state.reveal.update(hover, hold, now, cfg);
         if state.reveal.current != old {
             if let Some(id) = state.reveal.current {
                 if let (Some(k), Some(w)) = (

@@ -18,6 +18,22 @@ pub struct Settings {
     pub auto_hide: bool,
     /// Folded memos go into tabs by themselves.
     pub hide_folded: bool,
+    /// None preserves the original dwell, switching and travel delays.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::storage::lenient"
+    )]
+    pub(super) show_after: Option<f64>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::storage::lenient"
+    )]
+    pub(super) preview_hide_after: Option<f64>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::storage::lenient"
+    )]
+    pub(super) edit_hide_after: Option<f64>,
 }
 
 const WAKE_MAX: u8 = 100;
@@ -36,12 +52,27 @@ impl Default for Settings {
             drop_px: 100,
             auto_hide: true,
             hide_folded: false,
+            show_after: None,
+            preview_hide_after: None,
+            edit_hide_after: None,
         }
     }
 }
 
 impl Settings {
+    const SHOW: std::ops::RangeInclusive<f64> = 0.0..=1.;
+    const HIDE: std::ops::RangeInclusive<f64> = 0.2..=3.;
+    const EDIT_HIDE: std::ops::RangeInclusive<f64> = 0.2..=10.;
     pub fn normalized(mut self) -> Self {
+        for (delay, range) in [
+            (&mut self.show_after, Self::SHOW),
+            (&mut self.preview_hide_after, Self::HIDE),
+            (&mut self.edit_hide_after, Self::EDIT_HIDE),
+        ] {
+            *delay = delay
+                .filter(|d| d.is_finite())
+                .map(|d| d.clamp(*range.start(), *range.end()));
+        }
         self.wake_px = self.wake_px.clamp(1, WAKE_MAX);
         self.drop_px = self.drop_px.clamp(1, DROP_MAX);
         self.preset = self.preset.min(2);
@@ -187,6 +218,9 @@ impl Settings {
                 enabled: self.enabled,
                 auto_hide: self.auto_hide,
                 hide_folded: self.hide_folded,
+                show_after: self.show_after,
+                preview_hide_after: self.preview_hide_after,
+                edit_hide_after: self.edit_hide_after,
                 ..Self::default()
             };
         }
@@ -289,6 +323,64 @@ impl Settings {
                 "접은 메모도 숨기기",
                 "제목 한 줄이나 색상 상자로 접은 메모가 가까운 화면 끝에 숨어요.\n탭에 마우스를 올리면 펼쳐진 크기로 보여요.",
             );
+        }
+        let seconds = |ui: &mut egui::Ui,
+                       label: &str,
+                       tip: &str,
+                       delay: &mut Option<f64>,
+                       default: f64,
+                       range: std::ops::RangeInclusive<f64>| {
+            crate::ui::setting(ui, label, tip, |ui| {
+                let width = (ui.available_width() - 78.).max(75.);
+                ui.spacing_mut().slider_width = ui.spacing().slider_width.min(width);
+                let mut value = delay.unwrap_or(default);
+                if ui
+                    .add(
+                        egui::Slider::new(&mut value, range)
+                            .step_by(0.1)
+                            .fixed_decimals(1)
+                            .suffix("초"),
+                    )
+                    .changed()
+                {
+                    *delay = Some(value);
+                }
+            });
+        };
+        seconds(
+            ui,
+            "나오는 시간",
+            "탭에 마우스를 올리면 이 시간이 지난 뒤 펼쳐요. 0초면 바로 펼쳐요.",
+            &mut self.show_after,
+            0.1,
+            Self::SHOW,
+        );
+        seconds(
+            ui,
+            "미리보기 숨김",
+            "스티커를 클릭하지 않고 마우스를 떼면 이 시간이 지난 뒤 숨겨요.",
+            &mut self.preview_hide_after,
+            0.5,
+            Self::HIDE,
+        );
+        ui.add_enabled_ui(self.auto_hide, |ui| {
+            seconds(
+                ui,
+                "편집 후 숨김",
+                "편집하거나 옮긴 스티커에서 마우스와 키보드 포커스가 모두 떠난 뒤부터 세요.",
+                &mut self.edit_hide_after,
+                super::auto::AWAY,
+                Self::EDIT_HIDE,
+            );
+        });
+        if (self.show_after.is_some()
+            || self.preview_hide_after.is_some()
+            || self.edit_hide_after.is_some())
+            && ui.button("스티커 시간 초기화").clicked()
+        {
+            self.show_after = None;
+            self.preview_hide_after = None;
+            self.edit_hide_after = None;
         }
     }
 }

@@ -65,6 +65,28 @@ public class Probe {
             }
             Console.WriteLine("edge "+edge+" 41/41 OK "+Read());
         }
+        // Alternate direction on every message without sleeping, including
+        // odd widths and both corners. Sample the anchored edge after each
+        // presentation, and check it again after the last repaint.
+        foreach(int edge in new[]{10,13,16}){
+            Rect start=Read();
+            int x=start.x+3, y=edge==13?start.y+3:edge==16?start.b-4:(start.y+start.b)/2;
+            if(Msg(0x84,0,x,y)!=edge)throw new Exception("hit "+edge);
+            Msg(0xa1,edge,x,y);
+            for(int j=0;j<=100;j++){
+                int dx=j==100?0:(j%2==0?-111+j%17:-1-j%13);
+                int dy=j==100||edge==10?0:(edge==13?-1:1)*(j%11);
+                Rect a=Read();
+                Msg(j==100?0x202u:0x200u,j==100?0:1,x+dx-a.x,y+dy-a.y);
+                Rect r=Read(), c;
+                if(!GetClientRect(h,out c)||r.r!=start.r||r.x!=start.x+dx||c.r!=r.r-r.x
+                  ||r.y!=start.y+(edge==13?dy:0)||r.b!=start.b+(edge==16?dy:0)||!IsWindowVisible(h))
+                    throw new Exception("rapid edge="+edge+" step="+j+" start="+start+" got="+r+" client="+c);
+            }
+            Thread.Sleep(120);
+            if(!Read().Equals(start))throw new Exception("late resize "+edge);
+            Console.WriteLine("rapid edge "+edge+" 101/101 OK "+Read());
+        }
         var s=Read(); Msg(0xa1,10,s.x+2,s.y+100);Msg(0x200,1,-50,100);Msg(0x100,27,0,0);
         if(!Read().Equals(s))throw new Exception("Escape");
         Msg(0xa1,10,s.x+2,s.y+100);Msg(0x1f,0,0,0);Msg(0x200,0,50,100);

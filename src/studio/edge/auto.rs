@@ -298,7 +298,12 @@ impl App {
                 continue;
             }
             let since = *stay.idle.get_or_insert(now);
-            let left = (since + AWAY).max(stay.until) - now;
+            let delay = if stay.out {
+                cfg.edit_hide_after.unwrap_or(AWAY)
+            } else {
+                AWAY
+            };
+            let left = (since + delay).max(stay.until) - now;
             if left > 0. {
                 wait = wait.min(left);
             } else {

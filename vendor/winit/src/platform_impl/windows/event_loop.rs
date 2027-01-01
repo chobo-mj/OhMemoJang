@@ -147,9 +147,10 @@ impl WindowData {
         });
     }
 
-    // A layered sticker's new picture normally moves and sizes the window
-    // atomically. Fall back to Windows for a monitor change or a deferred draw.
-    unsafe fn resize_sticker(&self, window: HWND, rect: RECT) {
+    // A left drag changes both the origin and the width. Never move the
+    // previous bitmap to a new origin while its replacement is deferred.
+    // The final release, cancellation and DPI transitions still commit.
+    unsafe fn resize_sticker(&self, window: HWND, rect: RECT, live_left: bool) {
         let differs = || {
             let mut r: RECT = unsafe { mem::zeroed() };
             (unsafe { GetWindowRect(window, &mut r) != 0 })
@@ -161,6 +162,15 @@ impl WindowData {
         if unsafe { super::frame::takes_all_at_once(window, &rect) } {
             self.announce_size(window, rect);
             if !differs() {
+                if live_left {
+                    // Let the compositor consume this position/bitmap pair
+                    // before another reversal. Windows coalesces mouse moves
+                    // during the wait. No delay on other edges or on release.
+                    let _ = unsafe { windows_sys::Win32::Graphics::Dwm::DwmFlush() };
+                }
+                return;
+            }
+            if live_left {
                 return;
             }
         }
@@ -1269,7 +1279,8 @@ unsafe fn public_window_callback_inner(
                             state.max_size.map(pixels).unwrap_or((i32::MAX, i32::MAX)),
                         )
                     };
-                    unsafe { userdata.resize_sticker(window, drag.at((p.x, p.y), min, max)) };
+                    let live_left = msg == WM_MOUSEMOVE && drag.from_left();
+                    unsafe { userdata.resize_sticker(window, drag.at((p.x, p.y), min, max), live_left) };
                 }
                 if msg == WM_LBUTTONUP {
                     unsafe { userdata.finish_sticker_drag(window) };
@@ -1278,7 +1289,7 @@ unsafe fn public_window_callback_inner(
             },
             WM_KEYDOWN if wparam == 0x1b => {
                 unsafe { userdata.finish_sticker_drag(window) };
-                unsafe { userdata.resize_sticker(window, drag.original) };
+                unsafe { userdata.resize_sticker(window, drag.original, false) };
                 true
             },
             WM_CAPTURECHANGED if lparam != window => {
