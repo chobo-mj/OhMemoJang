@@ -648,6 +648,54 @@ fn drag_tab(h: &mut Hand, panel: Panel, grab: f32, to: Pos2, hold: f64) {
     h.point(to, None, 0.1);
 }
 
+#[cfg(windows)]
+#[test]
+fn dragged_tab_tracks_the_grip_over_the_rail_and_swaps_only_on_release() {
+    for side in [Side::Left, Side::Right] {
+        let mut h = Hand::new();
+        h.put(CAL, main(), side);
+        h.put(BOOK, main(), side);
+        h.p.app.desktop.panels.show_after = 1.;
+        h.hover(CAL, 0.02);
+        let (a, b) = (h.tab(CAL), h.tab(BOOK));
+        let grip = vec2(
+            if side == Side::Left {
+                2.
+            } else {
+                a.width() - 2.
+            },
+            19.,
+        );
+        let from = a.min + grip;
+        h.point(from, Some(tab_id(CAL)), 0.03);
+        h.button(true);
+        let [press, _] = crate::picture::Camera::click(grip.to_pos2());
+        h.p.send(tab_id(CAL), press);
+        h.point(from, Some(tab_id(CAL)), 0.05);
+        let inward = side.inward();
+        for distance in [50., 9., 0., -1., 0.] {
+            let to = b.min + grip + inward * distance;
+            h.point(to, Some(tab_id(CAL)), 0.1);
+            let expected = b.min + inward * distance.max(0.);
+            let asked = h.p.asked();
+            let last = asked
+                .iter()
+                .rev()
+                .find(|s| s.contains("\"탭 이동\": put "))
+                .unwrap();
+            assert!(
+                last.contains(&format!("put {expected:?} ")),
+                "{last} vs {expected:?}"
+            );
+            assert_eq!((h.tab(CAL), h.tab(BOOK)), (a, b));
+        }
+        h.button(false);
+        h.point(b.min + grip, None, 0.1);
+        assert_eq!((h.tab(CAL), h.tab(BOOK)), (b, a));
+        assert!(!h.shown(ViewportId::from_hash_of("edge-panel-carry")));
+    }
+}
+
 #[test]
 fn centred_shared_tabs_swap_without_walking_down_the_edge() {
     for side in [Side::Left, Side::Right] {

@@ -4,8 +4,8 @@
 //! brings it out beside itself; it goes back once nobody uses it.
 use super::settings::{ink_on, paint_tab};
 use super::{
-    contains_pixel, native, overlay, scale_near, small_window, usable_screens, Lane, Layout,
-    Pointer, Relaxed, Runtime, Screen, Settings, Side, CORNER, LEAVE,
+    contains_pixel, native, overlay, small_window, usable_screens, Lane, Layout, Pointer, Relaxed,
+    Runtime, Screen, Settings, Side, CORNER, LEAVE,
 };
 use crate::calendar_dock::DockState;
 use crate::icons::{self, Icon};
@@ -442,8 +442,8 @@ struct Carry {
     /// By its bar: that is pressed for other reasons, too, and has to be
     /// dragged a little way.
     bar: bool,
-    /// Fraction of the tab height grabbed, also valid at another DPI.
-    grab: f32,
+    /// Grab point relative to the tab, preserved across DPI changes.
+    grab: Vec2,
     started: bool,
     owner: Option<isize>,
 }
@@ -981,7 +981,7 @@ impl App {
                     panel,
                     origin,
                     bar: true,
-                    grab: 0.5,
+                    grab: Vec2::splat(0.5),
                     started: false,
                     owner,
                 });
@@ -1187,6 +1187,9 @@ impl App {
             }
         }
         state.panels = run;
+        if let Some(carry) = state.panels.carry.filter(|c| c.started) {
+            self.paint_carried_tab(root, state, carry, s.pos);
+        }
         if wait.is_finite() {
             root.request_repaint_after(Duration::from_secs_f64(wait.max(0.016)));
         }
@@ -1400,7 +1403,7 @@ impl App {
                     panel,
                     origin: look.s.pos,
                     bar: false,
-                    grab: ((look.s.pos.y - r.top()) / r.height().max(1.)).clamp(0., 1.),
+                    grab: ((look.s.pos - r.min) / r.size()).clamp(Vec2::ZERO, Vec2::splat(1.)),
                     started: false,
                     owner: hwnd,
                 });
@@ -1485,39 +1488,9 @@ impl App {
             root.request_repaint();
             return;
         }
-        let (cfg, zoom) = (self.desktop.edge, root.zoom_factor());
+        let zoom = root.zoom_factor();
         if s.down {
             run.carry = Some(carry);
-            let spot = state.edge_of(panel).and_then(|(s, side)| {
-                let along = self.desktop.panels.place(panel)?.along;
-                let tab = s.panel_tab(side, panel, along, &self.desktop.panels, cfg, zoom)?;
-                let dest = state
-                    .screens
-                    .iter()
-                    .find(|screen| contains_pixel(screen.work, p))
-                    .unwrap_or(s);
-                let size = (tab.size() * (dest.scale / s.scale)).round();
-                let mut origin = (p - Vec2::new(size.x * 0.5, carry.grab * size.y)).round();
-                // Leave the actual target visible next to the floating copy.
-                let inset = size.x + (4. * dest.scale).round();
-                if dest.work.width() >= 2. * inset + size.x {
-                    origin.x = origin
-                        .x
-                        .clamp(dest.work.left() + inset, dest.work.right() - inset - size.x);
-                }
-                Some(Rect::from_min_size(origin, size))
-            });
-            if let Some(rect) = spot {
-                let scale = scale_near(&state.screens, rect);
-                let id = ViewportId::from_hash_of("edge-panel-carry");
-                let builder =
-                    overlay(root, id, rect, scale, "탭 이동").with_mouse_passthrough(true);
-                root.show_viewport_immediate(id, builder, |ctx, _| {
-                    native::place(ctx, rect);
-                    let painter = ctx.layer_painter(egui::LayerId::background());
-                    self.paint_panel(&painter, ctx.screen_rect(), panel, true);
-                });
-            }
             root.request_repaint_after(Duration::from_millis(16));
             return;
         }
@@ -1577,6 +1550,57 @@ impl App {
         }
     }
 
+    /// Draw last so newly revealed tabs cannot cover the one being dragged.
+    fn paint_carried_tab(&self, root: &egui::Context, state: &Runtime, carry: Carry, p: Pos2) {
+        let panel = carry.panel;
+        let Some((source, side)) = state.edge_of(panel) else {
+            return;
+        };
+        let panels = &self.desktop.panels;
+        let Some(place) = panels.place(panel) else {
+            return;
+        };
+        let Some(tab) = source.panel_tab(
+            side,
+            panel,
+            place.along,
+            panels,
+            self.desktop.edge,
+            root.zoom_factor(),
+        ) else {
+            return;
+        };
+        let dest = state
+            .screens
+            .iter()
+            .find(|screen| contains_pixel(screen.full, p))
+            .unwrap_or(source);
+        let size = (tab.size() * (dest.scale / source.scale))
+            .round()
+            .max(Vec2::splat(1.));
+        // Only stop at the screen boundary. The whole tab strip is a drop target.
+        let origin =
+            crate::native_window::fit_position((p - carry.grab * size).round(), size, dest.work);
+        let rect = Rect::from_min_size(origin, size);
+        let id = ViewportId::from_hash_of("edge-panel-carry");
+        let builder = overlay(root, id, rect, dest.scale, "탭 이동").with_mouse_passthrough(true);
+        root.show_viewport_immediate(id, builder, |ctx, _| {
+            native::place(ctx, rect);
+            #[cfg(windows)]
+            if let Some(hwnd) = crate::win_style::hwnd(ctx) {
+                for tab in state.panels.tab.iter().flatten() {
+                    if let (Some(other), Some(at)) = (tab.hwnd, tab.put) {
+                        if rect.intersects(at) {
+                            crate::win_style::keep_above_panel(hwnd, other);
+                        }
+                    }
+                }
+            }
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            self.paint_panel(&painter, ctx.screen_rect(), panel, true);
+        });
+    }
+
     /// Resolve the release against the original, stationary slots.
     fn panel_goes_to(&self, state: &Runtime, carry: Carry, p: Pos2, zoom: f32) -> Option<Panels> {
         let cfg = self.desktop.edge;
@@ -1597,7 +1621,7 @@ impl App {
         let original = slots.iter().find(|(id, _)| *id == panel).map(|s| s.1);
         let shape = original.unwrap_or(first);
         let travel = screen.travel(side, shape);
-        let top = (p.y - carry.grab * shape.height() - first.top())
+        let top = (p.y - carry.grab.y * shape.height() - first.top())
             .clamp(0., travel)
             .round();
         let candidate = Rect::from_min_size(first.min + Vec2::new(0., top), shape.size());
