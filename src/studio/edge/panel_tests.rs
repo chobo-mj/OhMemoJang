@@ -622,6 +622,111 @@ fn a_tab_is_dragged_along_its_edge_to_another_one_and_away() {
     assert!(h.open(BOOK) && h.p.keys() == Some(BOOK.viewport()));
 }
 
+/// Press within the tab, hold, then release at a physical desktop point.
+fn drag_tab(h: &mut Hand, panel: Panel, grab: f32, to: Pos2, hold: f64) {
+    h.away(0.04);
+    h.p.app.desktop.panels.show_after = 1.;
+    h.hover(panel, 0.02);
+    let tab = h.tab(panel);
+    let from = pos2(tab.center().x, tab.top() + grab * tab.height());
+    h.point(from, Some(tab_id(panel)), 0.03);
+    h.button(true);
+    let [press, _] = crate::picture::Camera::click(pos2(12., grab * 100.));
+    h.p.send(tab_id(panel), press);
+    h.point(from, Some(tab_id(panel)), 0.05);
+    let before = h.p.app.desktop.panels.clone();
+    h.point(to, Some(tab_id(panel)), hold);
+    assert_eq!(before, h.p.app.desktop.panels, "preview must not commit");
+    assert!(h.p.windows().iter().any(|w| w.1 == "탭 이동"));
+    for peer in Panel::ALL {
+        if h.edge(peer) == h.edge(panel) {
+            assert!(h.shown(tab_id(peer)), "{peer:?} vanished during drag");
+            assert!(!h.open(peer));
+        }
+    }
+    h.button(false);
+    h.point(to, None, 0.1);
+}
+
+#[test]
+fn centred_shared_tabs_swap_without_walking_down_the_edge() {
+    for side in [Side::Left, Side::Right] {
+        let mut h = Hand::new();
+        for panel in Panel::ALL {
+            h.put(panel, main(), side);
+            assert!((h.tab(CAL).top() + h.tab(panel).bottom() - 800.).abs() <= 1.);
+        }
+        let mut expected = Panel::ALL.map(|p| h.tab(p));
+        for (i, (a, b)) in [
+            (CAL, BOOK),
+            (FOLDERS, CAL),
+            (BOOK, FOLDERS),
+            (FOLDERS, BOOK),
+            (CAL, FOLDERS),
+            (BOOK, CAL),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let to = expected[b as usize].center();
+            drag_tab(&mut h, a, 0.5, to, if i == 0 { 0.85 } else { 0.12 });
+            expected.swap(a as usize, b as usize);
+            assert_eq!(Panel::ALL.map(|p| h.tab(p)), expected);
+        }
+        // The top tab dropped exactly in the gap between the other two.
+        let to = pos2(
+            expected[0].center().x,
+            (expected[1].bottom() + expected[2].top()) / 2.,
+        );
+        drag_tab(&mut h, CAL, 0.5, to, 0.15);
+        let mut positions = Panel::ALL.map(|p| h.tab(p));
+        positions.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        assert_eq!(positions, expected);
+        assert_ne!(h.tab(CAL), expected[0]);
+        assert_eq!(h.p.trouble(), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn off_centre_grab_and_stored_slots_survive_a_restart() {
+    let mut h = Hand::new();
+    for p in Panel::ALL {
+        h.put(p, main(), Side::Left);
+    }
+    let neighbours = [h.tab(BOOK), h.tab(FOLDERS)];
+    drag_tab(&mut h, CAL, 0.1, pos2(5., 130.), 0.25);
+    assert_eq!(h.tab(CAL).top(), 120.);
+    assert_eq!([h.tab(BOOK), h.tab(FOLDERS)], neighbours);
+    let to = h.tab(CAL).center();
+    drag_tab(&mut h, BOOK, 0.5, to, 0.25);
+    assert_eq!(h.tab(BOOK).top(), 120.);
+    let positions = Panel::ALL.map(|p| h.tab(p));
+    let mut saved = h.p.app.snapshot(&std::env::temp_dir());
+    let json = serde_json::to_string(&saved.settings.edge_panels).unwrap();
+    saved.settings.edge_panels = serde_json::from_str(&json).unwrap();
+    h.p.app.restore(&saved);
+    h.p.settle(0.3);
+    assert_eq!(Panel::ALL.map(|p| h.tab(p)), positions);
+    h.p.app.set_panel_edge(BOOK, None).unwrap();
+    h.put(BOOK, second(), Side::Right);
+    assert_eq!(h.tab(BOOK).center().y, 400.);
+    h.put(BOOK, main(), Side::Left);
+    assert_eq!(Panel::ALL.map(|p| h.tab(p)), positions);
+}
+
+#[test]
+fn a_direct_drop_on_another_monitor_exchanges_the_two_slots() {
+    let mut h = Hand::new();
+    h.put(CAL, main(), Side::Left);
+    h.put(BOOK, main(), Side::Left);
+    h.put(FOLDERS, second(), Side::Right);
+    let [a, b, c] = Panel::ALL.map(|p| h.tab(p));
+    drag_tab(&mut h, CAL, 0.5, c.center(), 0.7);
+    assert_eq!(Panel::ALL.map(|p| h.tab(p)), [c, b, a]);
+    drag_tab(&mut h, CAL, 0.5, a.center(), 0.7);
+    assert_eq!(Panel::ALL.map(|p| h.tab(p)), [a, b, c]);
+}
+
 #[test]
 fn shared_tabs_stay_separate_and_each_opens_its_own_panel() {
     let mut h = Hand::new();

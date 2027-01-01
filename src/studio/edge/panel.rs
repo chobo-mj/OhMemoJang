@@ -19,7 +19,7 @@ const SEEN: f64 = 0.1;
 /// So many pixels its bar has to be dragged before the window goes along.
 const BAR: f32 = 32.;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Panel {
     Calendar,
     Notebook,
@@ -73,6 +73,15 @@ pub(super) struct Place {
     open: bool,
 }
 
+/// Slots saved when a panel leaves an edge, indexed by its monitor and side.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct SavedSlot {
+    panel: Panel,
+    monitor: String,
+    side: Side,
+    along: f32,
+}
+
 /// The places of the panels and how they come and go. Kept with the settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -81,6 +90,12 @@ pub(crate) struct Panels {
     notebook: Option<Place>,
     #[serde(skip_serializing_if = "Option::is_none")]
     folders: Option<Place>,
+    #[serde(
+        default,
+        deserialize_with = "crate::storage::lenient_list",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    previous: Vec<SavedSlot>,
     /// The user preference. Sharing a side suspends immediate opening without overwriting it.
     pub at_once: bool,
     /// 높이: 화면에 맞춤, else its own.
@@ -97,6 +112,7 @@ impl Default for Panels {
             calendar: None,
             notebook: None,
             folders: None,
+            previous: Vec::new(),
             at_once: false,
             full: false,
             show_after: 0.1,
@@ -113,6 +129,10 @@ impl Panels {
     /// As it can be used, whatever was saved. A place that makes no sense is
     /// none: the window is an ordinary one then.
     pub(crate) fn normalized(mut self) -> Self {
+        self.previous.retain(|s| {
+            !s.monitor.is_empty() && s.side.vertical() && (0.0..=1.).contains(&s.along)
+        });
+        self.previous.truncate(Self::SAVED_SLOTS);
         let usual = Self::default();
         let within = |v: f32, range: std::ops::RangeInclusive<f32>, usual: f32| {
             if v.is_finite() {
@@ -135,6 +155,23 @@ impl Panels {
         }
         self
     }
+    const SAVED_SLOTS: usize = 24;
+    fn remember(&mut self, panel: Panel) {
+        let Some(p) = self.place(panel) else { return };
+        let saved = SavedSlot {
+            panel,
+            monitor: p.monitor.clone(),
+            side: p.side,
+            along: p.along,
+        };
+        self.previous
+            .retain(|s| s.panel != panel || s.monitor != saved.monitor || s.side != saved.side);
+        if saved.along != 0.5 {
+            self.previous.insert(0, saved);
+            self.previous.truncate(Self::SAVED_SLOTS);
+        }
+    }
+
     fn slot(&mut self, panel: Panel) -> &mut Option<Place> {
         match panel {
             Panel::Calendar => &mut self.calendar,
@@ -263,28 +300,69 @@ impl Screen {
             layout.step
         };
         let travel = (span - tab.height()).max(0.);
-        let mut next = 0_f32;
-        for (i, (p, preferred)) in order.into_iter().enumerate() {
-            let last = travel - (n - 1 - i) as f32 * step;
-            let y = (preferred * travel).round().max(next).min(last);
-            if p == panel {
-                return Some(tab.translate(Vec2::new(0., y)));
+        // Subtract the minimum spacing first. Ordered offsets then represent
+        // every valid layout. Pool conflicting neighbours at their mean, so
+        // equal preferences straddle the centre instead of pushing downwards.
+        let mut blocks: Vec<(f32, usize)> = Vec::with_capacity(n);
+        for (i, &(_, preferred)) in order.iter().enumerate() {
+            let mut sum = preferred * travel - i as f32 * step;
+            let mut count = 1;
+            while let Some(&(prev, len)) = blocks.last() {
+                if prev * count as f32 <= sum * len as f32 {
+                    break;
+                }
+                blocks.pop();
+                sum += prev;
+                count += len;
             }
-            next = y + step;
+            blocks.push((sum, count));
+        }
+        let limit = (travel - (n - 1) as f32 * step).max(0.);
+        let index = order.iter().position(|&(p, _)| p == panel)?;
+        let mut end = 0;
+        for (sum, count) in blocks {
+            end += count;
+            if index < end {
+                let offset = (sum / count as f32).clamp(0., limit).round();
+                return Some(tab.translate(Vec2::new(0., offset + index as f32 * step)));
+            }
         }
         None
+    }
+
+    /// Freeze the slots on the screen at drag start. A stored preference of
+    /// 0.5 can refer to three different physical positions on a shared side.
+    fn pin_slots(
+        &self,
+        side: Side,
+        panels: &mut Panels,
+        cfg: Settings,
+        zoom: f32,
+    ) -> Vec<(Panel, Rect)> {
+        let slots: Vec<_> = self.panel[side as usize]
+            .iter()
+            .filter_map(|&(panel, _)| {
+                let along = panels.place(panel)?.along;
+                Some((
+                    panel,
+                    self.panel_tab(side, panel, along, panels, cfg, zoom)?,
+                ))
+            })
+            .collect();
+        for &(panel, tab) in &slots {
+            if let Some(place) = panels.slot(panel) {
+                let travel = self.travel(side, tab);
+                if travel > 0. {
+                    place.along = ((tab.top() - self.work.top() - CORNER) / travel).clamp(0., 1.);
+                }
+            }
+        }
+        slots
     }
     /// How far such a tab can be moved.
     fn travel(&self, side: Side, tab: Rect) -> f32 {
         let span = side.axis(self.work.max) - side.axis(self.work.min) - 2. * CORNER;
         (span - side.axis(tab.size().to_pos2())).max(0.)
-    }
-    /// The reverse of [`Self::tab`], for one that begins at `top`.
-    fn along(&self, side: Side, top: f32, cfg: Settings, zoom: f32) -> f32 {
-        let Some(tab) = self.tab(side, 0., cfg, zoom) else {
-            return 0.5;
-        };
-        ((top - tab.top()) / self.travel(side, tab).max(1.)).clamp(0., 1.)
     }
 }
 
@@ -364,6 +442,9 @@ struct Carry {
     /// By its bar: that is pressed for other reasons, too, and has to be
     /// dragged a little way.
     bar: bool,
+    /// Fraction of the tab height grabbed, also valid at another DPI.
+    grab: f32,
+    swap: Option<Panel>,
     started: bool,
     owner: Option<isize>,
 }
@@ -512,14 +593,21 @@ impl App {
         if !screen.long_enough(side) {
             return Err("여기는 너무 짧아서 숨길 수 없어요".into());
         }
-        self.hide_panel_at(panel, &screen.key(side), None);
+        self.hide_panel_at(panel, &screen.key(side));
         Ok(())
     }
 
-    /// `top`: where its tab is, in pixels.
-    fn hide_panel_at(&mut self, panel: Panel, lane: &Lane, top: Option<f32>) {
+    fn hide_panel_at(&mut self, panel: Panel, lane: &Lane) {
         let state = self.panel_state(panel);
+        self.desktop.panels.remember(panel);
         let old = self.desktop.panels.place(panel).cloned();
+        let along = self
+            .desktop
+            .panels
+            .previous
+            .iter()
+            .find(|s| s.panel == panel && s.side == lane.side && s.monitor == lane.monitor)
+            .map_or(0.5, |s| s.along);
         let size = match panel {
             Panel::Calendar => self.cal.ordinary().map(|p| p.1),
             Panel::Folders => None,
@@ -528,21 +616,12 @@ impl App {
         let place = Place {
             monitor: lane.monitor.clone(),
             side: lane.side,
-            along: old.as_ref().map_or(0.5, |p| p.along),
+            along,
             size: old.as_ref().map_or(size.map(Into::into), |p| p.size),
             above: old.as_ref().map_or(0., |p| p.above),
             open: old.map_or(state != Was::Closed, |p| p.open),
         };
         *self.desktop.panels.slot(panel) = Some(place);
-        if let Some(top) = top {
-            let (cfg, zoom) = (self.desktop.edge, 1.);
-            let screens = self.edge_screens();
-            let screen = screens.iter().find(|s| s.id == lane.monitor);
-            let along = screen.map(|s| s.along(lane.side, top, cfg, zoom));
-            if let Some((p, along)) = self.desktop.panels.slot(panel).as_mut().zip(along) {
-                (p.along, p.above) = (along, 0.);
-            }
-        }
         match panel {
             Panel::Calendar => self.cal.leave_desktop_quietly(),
             Panel::Notebook => self.project_dock.leave_desktop_quietly(),
@@ -559,6 +638,7 @@ impl App {
         if panel == Panel::Folders {
             self.studio.folders_open = false;
         }
+        self.desktop.panels.remember(panel);
         *self.desktop.panels.slot(panel) = None;
         self.panels_moved();
         self.panel_goes_home(panel);
@@ -902,6 +982,8 @@ impl App {
                     panel,
                     origin,
                     bar: true,
+                    grab: 0.5,
+                    swap: None,
                     started: false,
                     owner,
                 });
@@ -964,7 +1046,7 @@ impl App {
             place: self.desktop.panels.place(panel).cloned(),
             state: self.panel_state(panel),
         };
-        self.hide_panel_at(panel, &screen.key(side), rect.map(|r| r.top()));
+        self.hide_panel_at(panel, &screen.key(side));
         let text = format!("{} 화면 {} 끝에 숨겼어요", panel.object(), side.name());
         self.studio.edge.panels.said = Some((text.clone(), screen.work, screen.scale));
         self.say_undoable(text, crate::message::Undo::Panel(Box::new(was)));
@@ -1030,6 +1112,7 @@ impl App {
                 match self.panel_state(panel) {
                     // It has its place on the desktop.
                     Was::Desktop => {
+                        self.desktop.panels.remember(panel);
                         *self.desktop.panels.slot(panel) = None;
                         self.edges_changed(state);
                         now = None;
@@ -1140,6 +1223,16 @@ impl App {
             && drag_opens
             && !look.modal
             && at.screen.panel_zone(s.pos, depth) == Some(at.side);
+        // Siblings and potential targets must stay visible even during
+        // a slow drag. Showing their tabs must not open the panels.
+        let arranging = run.carry.is_some_and(|c| {
+            c.started
+                && (peers.iter().any(|&(id, _)| id == c.panel)
+                    || at
+                        .screen
+                        .panel_zone(s.pos, f32::from(self.desktop.edge.drop_px).max(depth * 1.5))
+                        == Some(at.side))
+        });
         let brings = dragging && (peers.len() == 1 || contains_pixel(at.tab, s.pos));
 
         if run.tab[k].is_none() {
@@ -1153,7 +1246,7 @@ impl App {
                 && !run.out.iter().any(|o| covers(o.hwnd))
                 && !memos.any(|w| w.stay.out && covers(w.hwnd))
                 && !native::screen_taken(s.pos);
-            if !open && !wakes && !dragging {
+            if !open && !wakes && !dragging && !arranging {
                 return f64::INFINITY;
             }
             run.tab[k] = Some(Tab {
@@ -1248,7 +1341,7 @@ impl App {
                 }
             }
         }
-        if open || carried || dragging || (band && !look.blocked) {
+        if open || carried || arranging || dragging || (band && !look.blocked) {
             tab.touched = now;
         }
         let gone = now - tab.touched >= LEAVE || (look.modal && !open);
@@ -1301,7 +1394,13 @@ impl App {
             let painter = ctx.layer_painter(egui::LayerId::background());
             let place = ctx.screen_rect().translate(slide / ctx.pixels_per_point());
             if carried {
-                painter.rect_filled(place, 4., Color32::from_black_alpha(65));
+                if let Some(other) = run.carry.and_then(|c| c.swap) {
+                    self.paint_panel(&painter, place, other, false);
+                } else {
+                    painter.rect_filled(place, 4., Color32::from_black_alpha(65));
+                }
+            } else if let Some(c) = run.carry.filter(|c| c.swap == Some(panel)) {
+                self.paint_panel(&painter, place, c.panel, true);
             } else {
                 self.paint_panel(&painter, place, panel, active);
             }
@@ -1311,6 +1410,8 @@ impl App {
                     panel,
                     origin: look.s.pos,
                     bar: false,
+                    grab: ((look.s.pos.y - r.top()) / r.height().max(1.)).clamp(0., 1.),
+                    swap: None,
                     started: false,
                     owner: hwnd,
                 });
@@ -1396,15 +1497,21 @@ impl App {
             return;
         }
         let (cfg, zoom) = (self.desktop.edge, root.zoom_factor());
-        let to = self.panel_goes_to(&state.screens, panel, p, zoom);
+        let to = self.panel_goes_to(state, carry, p, zoom);
         if s.down {
+            carry.swap = to.as_ref().and_then(|d| d.swap);
             run.carry = Some(carry);
             let spot = match &to {
-                Goes::Edge(at, _) => Some(at.tab),
+                Some(drop) => Some(drop.tab),
                 _ => state
                     .edge_of(panel)
                     .and_then(|(s, side)| s.tab(side, 0., cfg, zoom))
-                    .map(|tab| Rect::from_center_size(p, tab.size())),
+                    .map(|tab| {
+                        Rect::from_center_size(
+                            p + Vec2::new(0., (0.5 - carry.grab) * tab.height()),
+                            tab.size(),
+                        )
+                    }),
             };
             if let Some(rect) = spot {
                 let scale = scale_near(&state.screens, rect);
@@ -1423,15 +1530,9 @@ impl App {
         run.blocked_at = Some(p);
         root.request_repaint();
         match to {
-            Goes::Edge(at, along) => {
-                if let Some(place) = self.desktop.panels.slot(panel) {
-                    // Only slid along the edge it borrows, it still goes home.
-                    if at.screen.side_of(panel) != Some(at.side) {
-                        place.monitor.clone_from(&at.screen.id);
-                        place.side = at.side;
-                    }
-                    (place.along, place.above) = (along, 0.);
-                }
+            Some(drop) => {
+                self.desktop.panels = drop.panels;
+                self.saving.request();
                 let out = &mut run.out[panel as usize];
                 if !out.keep {
                     let out = std::mem::take(out);
@@ -1441,11 +1542,11 @@ impl App {
                     (tab.since, tab.touched, tab.rests) = (now, now, None);
                 }
             }
-            Goes::Away if panel == Panel::Folders => {
+            None if panel == Panel::Folders => {
                 self.toast = "폴더 탭은 왼쪽과 오른쪽으로 옮길 수 있어요".into();
                 return;
             }
-            Goes::Away => {
+            None => {
                 let size = match panel {
                     Panel::Calendar => self.cal.ordinary().map(|p| p.1),
                     Panel::Folders => None,
@@ -1465,6 +1566,7 @@ impl App {
                         self.project_dock.prefs.at = Some([at.x, at.y, size.x, size.y]);
                     }
                 }
+                self.desktop.panels.remember(panel);
                 *self.desktop.panels.slot(panel) = None;
                 run.forget(panel);
                 self.panel_goes_home(panel);
@@ -1481,36 +1583,128 @@ impl App {
         }
     }
 
-    fn panel_goes_to<'a>(
+    /// Compute a proposal from the last committed positions, for both the
+    /// preview and the button release. Never feed a preview into the next one.
+    fn panel_goes_to(
         &self,
-        screens: &'a [Screen],
-        panel: Panel,
+        state: &Runtime,
+        carry: Carry,
         p: Pos2,
         zoom: f32,
-    ) -> Goes<'a> {
+    ) -> Option<PanelDrop> {
         let cfg = self.desktop.edge;
-        let Some(screen) = screens.iter().find(|s| contains_pixel(s.work, p)) else {
-            return Goes::Away;
-        };
-        let near = [Side::Left, Side::Right]
+        let panel = carry.panel;
+        let screen = state.screens.iter().find(|s| contains_pixel(s.work, p))?;
+        let side = [Side::Left, Side::Right]
             .into_iter()
-            .min_by(|&a, &b| screen.gap(a, p).total_cmp(&screen.gap(b, p)));
-        let tab = |side: Side, along: f32| screen.tab(side, along, cfg, zoom);
-        let Some((side, first)) = near.and_then(|side| Some((side, tab(side, 0.)?))) else {
-            return Goes::Away;
-        };
+            .min_by(|&a, &b| screen.gap(a, p).total_cmp(&screen.gap(b, p)))?;
+        let first = screen.tab(side, 0., cfg, zoom)?;
         let reach = f32::from(cfg.drop_px).max(first.width() * 1.5);
-        if screen.gap(side, p) >= reach {
-            return Goes::Away;
+        if screen.gap(side, p) >= reach || !screen.long_enough(side) {
+            return None;
         }
-        if !screen.long_enough(side) {
-            return Goes::Away;
+        let (source, from) = state.edge_of(panel)?;
+        let same = screen.id == source.id && side == from;
+        let mut panels = self.desktop.panels.clone();
+        let slots = screen.pin_slots(side, &mut panels, cfg, zoom);
+        let original = slots.iter().find(|(id, _)| *id == panel).map(|s| s.1);
+        let shape = original.unwrap_or(first);
+        let travel = screen.travel(side, shape);
+        let top = (p.y - carry.grab * shape.height() - first.top())
+            .clamp(0., travel)
+            .round();
+        let candidate = Rect::from_min_size(first.min + Vec2::new(0., top), shape.size());
+        let distance = |r: Rect| (r.center().y - candidate.center().y).abs();
+        let overlap = slots
+            .iter()
+            .copied()
+            .filter(|&(id, r)| id != panel && candidate.intersect(r).height() > 0.)
+            // Across monitors an incoming tab may be larger due to DPI.
+            // Keep a near miss a move to that side, not a monitor exchange.
+            .filter(|&(_, r)| {
+                same || r.y_range().contains(p.y) || r.y_range().contains(candidate.center().y)
+            })
+            .min_by(|a, b| {
+                let hit = |r: Rect| r.y_range().contains(p.y);
+                hit(b.1)
+                    .cmp(&hit(a.1))
+                    .then_with(|| distance(a.1).total_cmp(&distance(b.1)))
+            });
+        if let Some((other, target)) = overlap {
+            // A small movement inside the source tab must not immediately
+            // exchange it with its closest neighbour.
+            if original
+                .is_some_and(|r| !target.y_range().contains(p.y) && distance(r) < distance(target))
+            {
+                return Some(PanelDrop {
+                    // Follow the grab point until crossing into the next slot.
+                    tab: candidate,
+                    panels: self.desktop.panels.clone(),
+                    swap: None,
+                });
+            }
+            if !same {
+                source.pin_slots(from, &mut panels, cfg, zoom);
+                panels.remember(panel);
+                panels.remember(other);
+            }
+            let src = panels.place(panel)?.clone();
+            let dest = panels.place(other)?.clone();
+            for (id, slot) in [(panel, dest), (other, src)] {
+                let place = panels.slot(id).as_mut()?;
+                if !same {
+                    place.monitor = slot.monitor;
+                    place.side = slot.side;
+                }
+                place.along = slot.along;
+                place.above = 0.;
+            }
+            return Some(PanelDrop {
+                tab: target,
+                panels,
+                swap: Some(other),
+            });
         }
-        let along = screen.along(side, p.y - first.height() * 0.5, cfg, zoom);
-        let tab = screen
-            .panel_tab(side, panel, along, &self.desktop.panels, cfg, zoom)
-            .unwrap_or(first);
-        Goes::Edge(Edge { screen, side, tab }, along)
+        if !same {
+            source.pin_slots(from, &mut panels, cfg, zoom);
+            panels.remember(panel);
+        }
+        // Snap to the neighbour's gap instead of nudging it a pixel or two
+        // each time the user drops a tab flush against it.
+        let count = slots.len() + usize::from(!same);
+        let layout = Layout::new(screen, side, cfg, count, zoom)?;
+        let mut low = 0_f32;
+        let mut high = travel;
+        for &(id, r) in &slots {
+            if id == panel {
+                continue;
+            }
+            let y = r.top() - first.top();
+            if y < top {
+                low = low.max(y + layout.step);
+            } else {
+                high = high.min(y - layout.step);
+            }
+        }
+        let top = if low <= high {
+            top.clamp(low, high)
+        } else {
+            top
+        };
+        let place = panels.slot(panel).as_mut()?;
+        if !same {
+            place.monitor.clone_from(&screen.id);
+            place.side = side;
+        }
+        place.along = if travel > 0. { top / travel } else { 0.5 };
+        place.above = 0.;
+        let along = place.along;
+        let tab = screen.panel_tab(side, panel, along, &panels, cfg, zoom)?;
+        Some(PanelDrop {
+            tab,
+            panels,
+            swap: None,
+        })
     }
 }
 
@@ -1521,9 +1715,10 @@ struct Edge<'a> {
     tab: Rect,
 }
 /// Where a panel is let go.
-enum Goes<'a> {
-    Edge(Edge<'a>, f32),
-    Away,
+struct PanelDrop {
+    tab: Rect,
+    panels: Panels,
+    swap: Option<Panel>,
 }
 /// This frame, shared by all panels.
 #[derive(Clone, Copy)]

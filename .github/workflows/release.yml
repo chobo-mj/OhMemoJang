@@ -271,6 +271,9 @@ jobs:
             dist/SHA256SUMS.txt
 
       - name: Publish release
+        # A moved tag builds and smoke-tests a replacement artifact only.
+        # Keep the published files intact until the maintainer verifies it.
+        if: github.event_name != 'push' || github.event.created
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
