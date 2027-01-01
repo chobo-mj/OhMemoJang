@@ -367,7 +367,9 @@ impl App {
             ui.set_min_height(26.);
             let ink = if day.off { tone.faint } else { tone.ink };
             let name = RichText::new(shorten(&day.name, 24)).strong().color(ink);
-            ui.label(name);
+            let room = (ui.available_width() - 225.).clamp(56., 230.);
+            ui.add_sized([room, 24.], egui::Label::new(name).truncate())
+                .on_hover_text(&day.name);
             ui.label(RichText::new(day.when()).color(if day.off { ink } else { tone.muted }));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if day.ready().is_some() {
@@ -415,7 +417,7 @@ impl App {
         });
         if *open == Some(id) && !day.off {
             let was = (day.lead.clone(), day.at);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.;
                 for (lead, name) in LEADS {
                     let on = day.lead.contains(&lead);
@@ -448,7 +450,8 @@ impl App {
     fn my_day_form(&mut self, ui: &mut egui::Ui) -> bool {
         let form = &mut self.extra.day_form;
         let mut add = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            let name_width = (ui.available_width() - 328.).clamp(80., 150.);
             let entered = |ui: &egui::Ui, r: &egui::Response| {
                 r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
             };
@@ -459,7 +462,7 @@ impl App {
             );
             let name = ui.add(
                 egui::TextEdit::singleline(&mut form.name)
-                    .desired_width(150.)
+                    .desired_width(name_width)
                     .hint_text("결혼기념일"),
             );
             add = entered(ui, &date) || entered(ui, &name);

@@ -7,6 +7,20 @@ use eframe::egui::{
 };
 use std::hash::Hash;
 
+/// Text in the middle of `rect`, cut with "…". Returns whether it was cut.
+pub(crate) fn one_line(ui: &egui::Ui, rect: Rect, text: RichText) -> bool {
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        rect.width().max(8.),
+        egui::TextStyle::Body,
+    );
+    let cut = galley.elided;
+    let at = Pos2::new(rect.left(), rect.center().y - galley.size().y / 2.);
+    ui.painter().galley(at, galley, t(ui).ink);
+    cut
+}
+
 pub const ACCENT: Color32 = Color32::from_rgb(91, 89, 204);
 pub const ACCENT_SOFT: Color32 = Color32::from_rgb(228, 229, 253);
 pub const BLUE: Color32 = Color32::from_rgb(71, 100, 201);
@@ -488,7 +502,10 @@ pub fn segmented(ui: &mut Ui, value: &mut usize, labels: &[&str]) -> bool {
                 .layout_no_wrap((*l).into(), font.clone(), c.ink)
         })
         .collect();
-    let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 22.).collect();
+    let text_width: f32 = galleys.iter().map(|g| g.size().x).sum();
+    let padding =
+        ((ui.available_width() - text_width - 5.) / labels.len().max(1) as f32).clamp(8., 22.);
+    let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + padding).collect();
     let height = 28.;
     let base = ui.next_auto_id();
     let (rect, _) = ui.allocate_exact_size(
@@ -694,12 +711,13 @@ const SETTING_NAME: f32 = 150.;
 /// A setting: its name (and a "?" that explains it) on the left, its
 /// control beside it.
 pub fn setting(ui: &mut Ui, label: &str, explain: &str, add: impl FnOnce(&mut Ui)) {
+    let name_width = (ui.available_width() - 240.).clamp(118., SETTING_NAME);
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(
-            Vec2::new(SETTING_NAME, 28.),
+            Vec2::new(name_width, 28.),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                ui.set_min_size(Vec2::new(SETTING_NAME, 28.));
+                ui.set_min_size(Vec2::new(name_width, 28.));
                 ui.label(label);
                 tip(ui, explain);
             },
@@ -1377,7 +1395,7 @@ pub fn dialog<R>(
             }
             if raise {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                crate::float::focus(ctx);
             }
             if class == ViewportClass::Embedded {
                 let mut keep = true;

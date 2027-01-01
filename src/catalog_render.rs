@@ -1112,7 +1112,7 @@ impl App {
             28.
         };
         let eye_w = if folder_view {
-            28. + TOOL_SPACING + if hidden_count > 0 { 20. } else { 0. }
+            2. * (28. + TOOL_SPACING) + if hidden_count > 0 { 20. } else { 0. }
         } else {
             0.
         };
@@ -1175,6 +1175,17 @@ impl App {
                         act = Some(Act::Tool(Tool::Settings));
                     }
                     if folder_view {
+                        let panel = crate::studio::edge::Panel::Folders;
+                        if icons::toggle_icon(
+                            ui,
+                            Icon::EdgeIn,
+                            "폴더를 화면 끝에 숨기기 — 왼쪽 또는 오른쪽 선택",
+                            self.panel_hides(panel),
+                        )
+                        .clicked()
+                        {
+                            self.edge_settings_here(ui.ctx(), panel);
+                        }
                         if hidden_count > 0 {
                             ui.label(
                                 RichText::new(hidden_count.to_string())

@@ -327,7 +327,12 @@ impl App {
             .any(|s| s.viewport == viewport && s.rect.contains(pos))
     }
     /// The day of the calendar cell or list at `pos` in the window.
-    fn day_at(&self, ctx: &egui::Context, viewport: ViewportId, pos: Pos2) -> Option<NaiveDate> {
+    pub(crate) fn day_at(
+        &self,
+        ctx: &egui::Context,
+        viewport: ViewportId,
+        pos: Pos2,
+    ) -> Option<NaiveDate> {
         self.targets.iter().rev().find_map(|t| {
             let at = ctx
                 .layer_transform_from_global(t.layer)

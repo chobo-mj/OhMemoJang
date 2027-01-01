@@ -616,7 +616,8 @@ impl App {
         let mut noted = None;
         let mut rename = None;
         let mut delete = None;
-        for (i, p) in self.data.projects.iter().enumerate() {
+        for i in 0..self.data.projects.len() {
+            let p = &self.data.projects[i];
             if self.extra.hidden_projects.contains(&i) || self.extra.deleted_projects.contains(&i) {
                 continue;
             }
@@ -628,7 +629,12 @@ impl App {
             if r.clicked() {
                 chosen = Some(i);
             }
-            float::context_menu(&r, 180., |ui| {
+            float::context_menu(&r, 200., |ui| {
+                self.list_create_items(
+                    ui,
+                    catalog::Place::Project(catalog::ProjectBranch::Project(i), false),
+                );
+                ui.separator();
                 if let Some(show) = self.project_dock_item(ui, i) {
                     noted = Some((i, show));
                 }

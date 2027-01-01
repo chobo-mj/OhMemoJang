@@ -177,7 +177,7 @@ impl App {
             .collect()
     }
 
-    fn catalog_hidden_target(&self, id: Option<usize>) -> bool {
+    pub(super) fn catalog_hidden_target(&self, id: Option<usize>) -> bool {
         id.is_some_and(|id| self.catalog_hidden_mask().get(id) == Some(&true))
     }
 

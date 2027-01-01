@@ -67,6 +67,8 @@ pub fn font_choices() -> impl Iterator<Item = &'static str> {
 
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Format {
+    /// Absolute point size, or zero to inherit the memo default.
+    pub size_pt: u8,
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
@@ -448,11 +450,56 @@ pub const HOST_STYLE: &str = "composer_host_style";
 /// The host is the project notebook: the memo can be taken out of it, and the
 /// window's opacity is not the memo's.
 pub const HOST_NOTEBOOK: &str = "composer_host_notebook";
+/// Install the same editing tools as a sticker for just this memo.
+#[derive(Clone, Copy, PartialEq)]
+pub enum MemoHost {
+    Sticker,
+    Editor,
+    Notebook,
+    Preview,
+}
+pub fn memo_tools(
+    ui: &mut egui::Ui,
+    starred: bool,
+    mode: MemoHost,
+    draw: impl FnOnce(&mut egui::Ui),
+) -> Option<HostAction> {
+    let host = Id::new(HOST_MENU);
+    let flags = [
+        (host, true),
+        (host.with("starred"), starred),
+        (Id::new(HOST_STYLE), true),
+        (Id::new(HOST_NOTEBOOK), mode == MemoHost::Notebook),
+        (host.with("embedded"), mode != MemoHost::Sticker),
+        (
+            host.with("window"),
+            matches!(mode, MemoHost::Sticker | MemoHost::Editor),
+        ),
+    ];
+    ui.data_mut(|d| {
+        for (key, value) in flags {
+            d.insert_temp(key, value);
+        }
+    });
+    draw(ui);
+    ui.data_mut(|d| {
+        for (key, _) in flags {
+            d.remove::<bool>(key);
+        }
+        let key = Id::new(HOST_ACTION);
+        let action = d.get_temp::<HostAction>(key);
+        d.remove::<HostAction>(key);
+        action
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HostAction {
+    Star,
     Schedule,
     Alarm,
     StickerMenu,
+    OpenSticker,
     Trash,
     Purge,
     Font,
@@ -597,6 +644,12 @@ enum UndoKind {
     },
     /// Body formatting can change without editing the text.
     Style { tab: usize, spans: Vec<Span> },
+    Sizes {
+        tab: usize,
+        default: f32,
+        typing: u8,
+        spans: Vec<(u64, Vec<Span>)>,
+    },
     /// A table as it was before a cell edit, paste, row/column change, merge ...
     Table { tab: usize, bi: usize, table: Table },
     /// A table was pasted into the text: undo removes it again.
@@ -627,6 +680,7 @@ impl UndoKind {
             Self::Body { text, spans, .. } | Self::TableInserted { text, spans, .. } => {
                 of_text(text, spans)
             }
+            Self::Sizes { spans, .. } => spans.iter().map(|(_, s)| size_of_val(&s[..])).sum(),
             Self::Style { spans, .. } => size_of_val(&spans[..]),
             Self::Table { table, .. } => of_table(table),
             Self::TableDeleted {
@@ -637,6 +691,7 @@ impl UndoKind {
     fn tab(&self) -> usize {
         match self {
             Self::Body { tab, .. }
+            | Self::Sizes { tab, .. }
             | Self::Style { tab, .. }
             | Self::Table { tab, .. }
             | Self::TableInserted { tab, .. }
@@ -999,6 +1054,7 @@ impl Document {
                 text: current.body.clone(),
                 spans: current.spans.clone(),
             },
+            UndoKind::Sizes { .. } => self.sizes_now(),
             UndoKind::Style { .. } => UndoKind::Style {
                 tab,
                 spans: current.spans.clone(),
@@ -1073,6 +1129,20 @@ impl Document {
                 t.body = text;
                 t.spans = spans;
                 self.active = tab;
+            }
+            UndoKind::Sizes {
+                default,
+                typing,
+                spans,
+                ..
+            } => {
+                self.font_size = default;
+                self.format.size_pt = typing;
+                for (id, old) in spans {
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        t.spans = old;
+                    }
+                }
             }
             UndoKind::Style { tab, spans } => {
                 self.tabs.get_mut(tab)?.spans = spans;
@@ -1394,6 +1464,65 @@ impl Document {
             self.restyle(what, |f| *flag(f, kind) = on);
         }
     }
+    fn sizes_now(&self) -> UndoKind {
+        UndoKind::Sizes {
+            tab: self.active,
+            default: self.font_size,
+            typing: self.format.size_pt,
+            spans: self.tabs.iter().map(|t| (t.id, t.spans.clone())).collect(),
+        }
+    }
+
+    fn apply_size(&mut self, pt: u8, all: bool) {
+        let pt = pt.clamp(6, 48);
+        let size = f32::from(pt) / 0.75;
+        if all {
+            self.normalize_tab_ids();
+            let before = self.sizes_now();
+            self.font_size = size;
+            self.format.size_pt = 0;
+            for tab in &mut self.tabs {
+                // A default run can mask an older run: do not remove it.
+                for span in &mut tab.spans {
+                    span.format.size_pt = 0;
+                }
+            }
+            self.undo
+                .push("글자 크기 전체 적용", before, f64::NEG_INFINITY);
+        } else if !self.look_at_cells(Look::Size(Some(size)), false, f64::NEG_INFINITY) {
+            let value = if (self.font_size - size).abs() < 0.01 {
+                0
+            } else {
+                pt
+            };
+            if self.selection.is_empty() {
+                self.format.size_pt = value;
+            } else {
+                self.restyle("글자 크기", |f| f.size_pt = value);
+            }
+        }
+    }
+
+    fn point_size_at(&self, at: usize) -> u8 {
+        self.tabs
+            .get(self.active)
+            .and_then(|t| t.spans.iter().rev().find(|s| s.range.contains(&at)))
+            .map_or(0, |s| s.format.size_pt)
+    }
+
+    fn current_size(&self) -> f32 {
+        let pt = if self.selection.is_empty() {
+            self.format.size_pt
+        } else {
+            self.point_size_at(self.selection.start)
+        };
+        if pt == 0 {
+            self.font_size
+        } else {
+            f32::from(pt) / 0.75
+        }
+    }
+
     /// What the font dialog starts from: the memo's font and size, and the
     /// styles of the selection (a style only when every selected character
     /// has it, a color only when they share it), or of what is typed next.
@@ -1434,9 +1563,15 @@ impl Document {
                 }
             }
         }
+        let size = self
+            .cell_looks()
+            .and_then(|l| l.size.flatten())
+            .unwrap_or_else(|| self.current_size());
         FontChoice {
             font_name: self.font_name.clone(),
-            font_size: self.font_size,
+            font_size: size,
+            initial_size: size,
+            all_sizes: false,
             format: start.clone(),
             start,
             tab,
@@ -1444,17 +1579,17 @@ impl Document {
             cells,
         }
     }
-    /// The font dialog's "확인": the font and size for the whole memo, and
+    /// The font dialog's "확인": font family for the whole memo, and
     /// each style or color the dialog changed for the text selected when it
     /// opened (what was not changed keeps each character's own).
     pub fn apply_font_choice(&mut self, c: &FontChoice) {
         if !c.font_name.is_empty() {
             self.font_name.clone_from(&c.font_name);
         }
-        if c.font_size.is_finite() && c.font_size > 0. {
-            self.font_size = c.font_size.clamp(6. / 0.75, 48. / 0.75);
-        }
-        if c.format == c.start {
+        let resize = c.font_size.is_finite()
+            && c.font_size > 0.
+            && (c.all_sizes || c.font_size != c.initial_size);
+        if !resize && c.format == c.start {
             return;
         }
         // The text may have been clicked elsewhere while the dialog was
@@ -1477,6 +1612,9 @@ impl Document {
             (self.tsel, self.selected_cell) = (None, None);
         }
         let steps = self.undo.next;
+        if resize && (c.all_sizes || c.tab == self.active) {
+            self.apply_size((c.font_size * 0.75).round() as u8, c.all_sizes);
+        }
         let (mut now, mut was) = (c.format.clone(), c.start.clone());
         for kind in 0..4 {
             let on = *flag(&mut now, kind);
@@ -1520,6 +1658,8 @@ pub struct FontChoice {
     pub font_name: String,
     /// In the memo's own unit (points are this × 0.75).
     pub font_size: f32,
+    initial_size: f32,
+    all_sizes: bool,
     pub format: Format,
     /// The styles as they were: only what the dialog changed is applied, so
     /// a selection of mixed styles keeps them unless one is picked.
@@ -1674,6 +1814,7 @@ pub fn font_panel(ui: &mut egui::Ui, c: &mut FontChoice, sample: &str) -> bool {
     let font = font_id(ui, size, &c.font_name, false);
     let bold_font = font_id(ui, size, &c.font_name, true);
     let mut shown = c.format.clone();
+    shown.size_pt = 0;
     if shown.color == MIXED {
         shown.color = 0;
     }
@@ -1696,10 +1837,23 @@ pub fn font_panel(ui: &mut egui::Ui, c: &mut FontChoice, sample: &str) -> bool {
                 ui.add(egui::Label::new(job).truncate());
             });
         });
-    crate::ui::caption(
-        ui,
-        "글꼴과 크기는 메모 전체에, 서식과 색은 선택한 글자(없으면 이어서 쓸 글자)에 적용돼요.",
-    );
+    ui.horizontal_wrapped(|ui| {
+        if c.cells.is_none() && ui.selectable_label(c.all_sizes, "크기 전체 적용").clicked() {
+            c.all_sizes = !c.all_sizes;
+        }
+        crate::ui::caption(
+            ui,
+            if c.all_sizes {
+                "모든 본문 탭의 글자 크기를 바꿔요."
+            } else if c.cells.is_some() {
+                "선택한 셀에 적용해요."
+            } else if c.selection.is_empty() {
+                "크기와 서식은 다음 입력부터 적용해요."
+            } else {
+                "크기와 서식은 선택한 글자에만 적용해요."
+            },
+        );
+    });
     *c != before
 }
 
@@ -1724,14 +1878,56 @@ pub fn show_with(
     id: impl Hash,
     trailing_space: f32,
 ) -> egui::Response {
+    show_sized(ui, legacy_body, doc, id, trailing_space, None)
+}
+
+/// The journal scrolls as a whole. Its editors should not grow or shrink
+/// as each one approaches the bottom of the viewport.
+pub fn journal_draft(ui: &mut egui::Ui, body: &mut String, doc: &mut Document, id: impl Hash) {
+    let width = ui.available_width().min(ui.clip_rect().width()).max(32.);
+    let tab = doc.tabs.get(doc.active);
+    let text = tab.map_or(body.as_str(), |t| &t.body);
+    let font = font_id(ui, doc.font_size * doc.zoom, &doc.font_name, false);
+    let row = ui.fonts(|f| f.row_height(&font));
+    let height = if tab.is_some_and(|t| !t.blocks.is_empty()) {
+        10. * row
+    } else {
+        let mut job = layout(
+            text,
+            tab.map_or(&[][..], |t| &t.spans),
+            &Format::default(),
+            font,
+            font_id(ui, doc.font_size * doc.zoom, &doc.font_name, true),
+            ui.visuals().text_color(),
+        );
+        job.wrap.max_width = (width - 20.).max(1.);
+        job.wrap.max_rows = 10;
+        ui.fonts(|f| f.layout_job(job))
+            .size()
+            .y
+            .clamp(3. * row, 10. * row)
+    };
+    let tools = toolbar_height(width, TOOLS.len() - 1);
+    show_sized(ui, body, doc, id, 0., Some(height + tools + 46.));
+}
+
+fn show_sized(
+    ui: &mut egui::Ui,
+    legacy_body: &mut String,
+    doc: &mut Document,
+    id: impl Hash,
+    trailing_space: f32,
+    fixed_height: Option<f32>,
+) -> egui::Response {
     let id = ui.make_persistent_id(id);
     let top = ui.cursor().min;
     let bottom = ui.clip_rect().bottom().min(ui.ctx().screen_rect().bottom());
     let width = ui.available_width().min(ui.clip_rect().width()).max(32.);
-    let height = ui
-        .available_height()
-        .min((bottom - top.y).max(120.))
-        .max(120.);
+    let height = fixed_height.unwrap_or_else(|| {
+        ui.available_height()
+            .min((bottom - top.y).max(120.))
+            .max(120.)
+    });
     let (bounds, _) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::hover());
     let mut footer_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -2275,6 +2471,7 @@ fn content_impl(
         .max(1.)
         / 100.;
     let mut look = flow::Look {
+        zoom: doc.zoom,
         spans: doc.tabs[doc.active].spans.clone(),
         font: font.clone(),
         bold_font: bold_font.clone(),
@@ -2455,6 +2652,16 @@ fn content_impl(
             })
             .unwrap_or(0..0);
         if output.response.has_focus() {
+            // Moving the caret picks up the surrounding size. Typing and
+            // IME composition must keep the explicit size for new text.
+            if doc.selection.is_empty()
+                && doc.selection != previous_selection
+                && !doc.ime
+                && !output.response.changed()
+                && before == doc.tabs[doc.active].body
+            {
+                doc.format.size_pt = doc.point_size_at(doc.selection.start.saturating_sub(1));
+            }
             doc.leave_cells(now);
         }
     }
@@ -2618,6 +2825,9 @@ fn content_impl(
         ui.separator();
         let notebook = ui.data(|d| d.get_temp::<bool>(egui::Id::new(HOST_NOTEBOOK)));
         let notebook = notebook == Some(true);
+        let embedded = ui
+            .data(|d| d.get_temp::<bool>(Id::new(HOST_MENU).with("embedded")))
+            .unwrap_or(false);
         // In a memo window: the font dialog and the window's opacity.
         if ui
             .data(|d| d.get_temp::<bool>(egui::Id::new(HOST_STYLE)))
@@ -2627,7 +2837,11 @@ fn content_impl(
                 ui.data_mut(|d| d.insert_temp(egui::Id::new(HOST_ACTION), HostAction::Font));
                 ui.close_menu();
             }
-            if !notebook && opacity_row(ui, &mut doc.opacity) {
+            if ui
+                .data(|d| d.get_temp::<bool>(Id::new(HOST_MENU).with("window")))
+                .unwrap_or(false)
+                && opacity_row(ui, &mut doc.opacity)
+            {
                 crate::float::keep_open(ui);
             }
             ui.separator();
@@ -2649,11 +2863,28 @@ fn content_impl(
             .unwrap_or(false)
         {
             ui.separator();
+            if let Some(starred) =
+                ui.data(|d| d.get_temp::<bool>(Id::new(HOST_MENU).with("starred")))
+            {
+                let label = if starred {
+                    "중요 메모 해제"
+                } else {
+                    "중요 메모 등록"
+                };
+                if crate::icons::menu_item(ui, crate::icons::Icon::Star, label, Some(starred))
+                    .clicked()
+                {
+                    ui.data_mut(|d| d.insert_temp(Id::new(HOST_ACTION), HostAction::Star));
+                    ui.close_menu();
+                }
+            }
             for (label, action) in [
                 ("일정 설정…", HostAction::Schedule),
                 ("알람 설정…", HostAction::Alarm),
                 if notebook {
                     ("스티커로 꺼내기", HostAction::TakeOut)
+                } else if embedded {
+                    ("스티커로 열기", HostAction::OpenSticker)
                 } else {
                     ("스티커 정렬 · 메뉴…", HostAction::StickerMenu)
                 },
@@ -2665,9 +2896,21 @@ fn content_impl(
             }
             ui.separator();
             for (label, action) in [
-                (RichText::new("스티커 휴지통으로"), HostAction::Trash),
                 (
-                    RichText::new("스티커 영구삭제…").color(crate::ui::accent(ui)),
+                    RichText::new(if embedded {
+                        "메모 휴지통으로"
+                    } else {
+                        "스티커 휴지통으로"
+                    }),
+                    HostAction::Trash,
+                ),
+                (
+                    RichText::new(if embedded {
+                        "메모 영구삭제…"
+                    } else {
+                        "스티커 영구삭제…"
+                    })
+                    .color(crate::ui::accent(ui)),
                     HostAction::Purge,
                 ),
             ] {
@@ -2721,6 +2964,8 @@ fn content_impl(
 
 #[derive(Clone)]
 struct SelectionPopup {
+    // Do not walk long selections again on every hover frame.
+    flags: Option<[bool; 4]>,
     text_id: Id,
     range: CCursorRange,
     rect: Option<egui::Rect>,
@@ -2846,10 +3091,22 @@ fn sticker_selection_popup(
     ) else {
         return;
     };
-    let mut controls = Vec::with_capacity(15);
+    let mut controls = Vec::with_capacity(21);
     let mut clipboard = None;
     let mut color = None;
+    let mut toggle = None;
+    let mut resize = None;
+    let pt = (doc.current_size() * 0.75).round() as u8;
+    let shown = old
+        .as_ref()
+        .filter(|p| p.text_id == text_id && p.range == range)
+        .and_then(|p| p.flags)
+        .unwrap_or_else(|| {
+            let f = doc.font_choice().format;
+            [f.bold, f.italic, f.underline, f.strike]
+        });
     let draw = |ui: &mut egui::Ui| {
+        use crate::icons::{self, Icon};
         let tone = crate::ui::t(ui);
         egui::Frame::NONE
             .fill(tone.bg)
@@ -2859,13 +3116,50 @@ fn sticker_selection_popup(
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(2.);
                 ui.horizontal(|ui| {
-                    for (label, event) in
-                        [("잘라내기", egui::Event::Cut), ("복사", egui::Event::Copy)]
-                    {
-                        let button = ui.add_sized([108., 22.], egui::Button::new(label));
+                    for (icon, label, event) in [
+                        (Icon::Cut, "잘라내기", egui::Event::Cut),
+                        (Icon::Copy, "복사", egui::Event::Copy),
+                    ] {
+                        let button = icons::icon_button_sized(ui, icon, label, 23.);
                         controls.push(button.rect);
                         if button.clicked() {
                             clipboard = Some(event);
+                        }
+                    }
+                    for (label, tip, delta) in [("−", "글자 작게", -1), ("+", "글자 크게", 1)]
+                    {
+                        if delta > 0 {
+                            ui.add_sized(
+                                [21., 23.],
+                                egui::Label::new(RichText::new(pt.to_string()).size(12.)).extend(),
+                            )
+                            .on_hover_text("글자 크기 (pt)");
+                        }
+                        let value = (i16::from(pt) + delta).clamp(6, 48) as u8;
+                        let b = ui
+                            .add_enabled_ui(value != pt, |ui| {
+                                ui.add_sized([21., 23.], egui::Button::new(label))
+                            })
+                            .inner
+                            .on_hover_text(tip);
+                        controls.push(b.rect);
+                        if b.clicked() {
+                            resize = Some(value);
+                        }
+                    }
+                    for (k, (icon, label, on)) in [
+                        (Icon::Bold, "굵게", shown[0]),
+                        (Icon::Italic, "기울임", shown[1]),
+                        (Icon::Underline, "밑줄", shown[2]),
+                        (Icon::Strike, "취소선", shown[3]),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let b = icons::toggle_icon_sized(ui, icon, label, on, 23.);
+                        controls.push(b.rect);
+                        if b.clicked() {
+                            toggle = Some(k);
                         }
                     }
                 });
@@ -2923,7 +3217,8 @@ fn sticker_selection_popup(
         });
         None
     };
-    if !embedded && (popup_escape || clipboard.is_some() || color.is_some()) {
+    let styling = resize.is_some() || toggle.is_some() || color.is_some();
+    if !embedded && (popup_escape || clipboard.is_some() || styling) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         ctx.memory_mut(|m| m.request_focus(text_id));
     }
@@ -2934,14 +3229,23 @@ fn sticker_selection_popup(
         output.state.cursor.set_char_range(Some(range));
         ui.data_mut(|d| d.insert_temp(id.with("edit_menu_events"), vec![event]));
         ctx.request_repaint();
-    } else if let Some((highlight, index)) = color {
+        return;
+    }
+    if styling {
         let [a, b] = range.sorted();
         doc.selection = a.index..b.index;
         output.state.cursor.set_char_range(Some(range));
         ctx.memory_mut(|m| m.request_focus(text_id));
-        doc.paint_selection(highlight, index);
+        if let Some((highlight, index)) = color {
+            doc.paint_selection(highlight, index);
+        } else if let Some(kind) = toggle {
+            doc.toggle_format(kind);
+        } else if let Some(size) = resize {
+            doc.apply_size(size, false);
+        }
         ctx.request_repaint();
-    } else {
+    }
+    {
         let viewport = if embedded {
             ctx.viewport_id()
         } else {
@@ -2964,6 +3268,7 @@ fn sticker_selection_popup(
             d.insert_temp(
                 key,
                 Some(SelectionPopup {
+                    flags: (!styling).then_some(shown),
                     text_id,
                     range,
                     rect: popup_rect,
@@ -3197,6 +3502,9 @@ fn text_format(f: &Format, font: &FontId, bold_font: &FontId, color: Color32) ->
         strikethrough: if f.strike { stroke } else { Stroke::NONE },
         ..Default::default()
     };
+    if f.size_pt != 0 {
+        format.font_id.size = f32::from(f.size_pt) / 0.75;
+    }
     if f.color > 0 {
         if let Some(&(_, c)) = TEXT_COLORS.get(f.color as usize) {
             format.color = c;
@@ -3496,7 +3804,7 @@ fn toolbar_tools(
     // None: the cells differ.
     let size = match looks {
         Some(l) => l.size.map(|s| s.unwrap_or(doc.font_size)),
-        None => Some(doc.font_size),
+        None => Some(doc.current_size()),
     };
     // A tool for the text was used: what is typed next is for the text.
     let mut used = false;
@@ -3611,25 +3919,34 @@ fn toolbar_tools(
                                         }
                                         Tool::Size => {
                                             ui.strong("글자 크기");
+                                            crate::ui::caption(
+                                                ui,
+                                                if doc.selection.is_empty() {
+                                                    "이어서 입력할 글자"
+                                                } else {
+                                                    "선택한 글자"
+                                                },
+                                            );
+                                            let mut pt = (doc.current_size() * 0.75).round();
                                             ui.horizontal_wrapped(|ui| {
                                                 for pt in [
                                                     8., 10., 11., 12., 14., 16., 18., 20., 24., 32.,
                                                 ] {
                                                     if ui
                                                         .selectable_label(
-                                                            (doc.font_size * 0.75 - pt).abs() < 0.1,
+                                                            (doc.current_size() * 0.75 - pt).abs()
+                                                                < 0.1,
                                                             format!("{pt:.0} pt"),
                                                         )
                                                         .clicked()
                                                     {
                                                         used = true;
-                                                        doc.font_size = pt / 0.75;
-                                                        ui.memory_mut(|m| m.close_popup());
+                                                        doc.apply_size(pt as u8, false);
                                                     }
                                                 }
                                             });
                                             ui.separator();
-                                            let mut pt = (doc.font_size * 0.75).round();
+
                                             if ui
                                                 .add(
                                                     egui::DragValue::new(&mut pt)
@@ -3640,7 +3957,19 @@ fn toolbar_tools(
                                                 )
                                                 .changed()
                                             {
-                                                doc.font_size = pt.round() / 0.75;
+                                                used = true;
+                                                doc.apply_size(pt.round() as u8, false);
+                                            }
+                                            if ui
+                                                .button("전체 적용")
+                                                .on_hover_text(
+                                                    "이 메모의 모든 본문 탭에 현재 크기 적용",
+                                                )
+                                                .clicked()
+                                            {
+                                                used = true;
+                                                doc.apply_size(pt.round() as u8, true);
+                                                ui.memory_mut(|m| m.close_popup());
                                             }
                                         }
                                         Tool::Color => {
@@ -7641,7 +7970,7 @@ pub(crate) mod tests {
         d.selection = 5..5;
         d.apply_font_choice(&c);
         assert_eq!(d.font_name, "굴림");
-        assert!((d.font_size * 0.75 - 20.).abs() < 0.01);
+        assert_eq!(d.font_size, Document::default().font_size);
         let w = winning_spans(&d.tabs[0].spans, 6);
         let f = |i: usize| match w[i] {
             u32::MAX => Format::default(),
@@ -7649,6 +7978,7 @@ pub(crate) mod tests {
         };
         for i in 0..4 {
             assert!(f(i).underline, "{i}");
+            assert_eq!(f(i).size_pt, 20);
         }
         // Bold and the two colors were left as they were (mixed).
         assert!(f(0).bold && f(1).bold && !f(2).bold);
@@ -7681,6 +8011,71 @@ pub(crate) mod tests {
         let c = d.font_choice();
         d.apply_font_choice(&c);
         assert_eq!(d.format, before);
+    }
+    #[test]
+    fn local_sizes_follow_korean_typing_and_whole_memo_size_is_undoable() {
+        let mut d = Document::default();
+        d.tabs[0].body = "첫둘끝".into();
+        let original = d.font_size;
+        d.selection = 1..2;
+        d.apply_size(19, false);
+        d.toggle_format(2);
+        d.selection = 2..2;
+        let mut c = d.font_choice();
+        c.font_size = 24.;
+        d.apply_font_choice(&c);
+        let t = &mut d.tabs[0];
+        transform_spans(&t.body, "첫둘새끝", &mut t.spans, &d.format, 2..2);
+        t.body = "첫둘새끝".into();
+        let before = t.spans.clone();
+        let effective = |at| {
+            before
+                .iter()
+                .rev()
+                .find(|s| s.range.contains(&at))
+                .map(|s| s.format.size_pt)
+        };
+        assert_eq!(
+            (effective(0), effective(1), effective(2), effective(3)),
+            (None, Some(19), Some(18), None)
+        );
+        assert_eq!(d.font_size, original);
+        d.add_tab();
+        d.tabs[1].body = "다른 탭".into();
+        d.apply_size(14, true);
+        assert_eq!(d.font_size, 14. / 0.75);
+        assert!(d.tabs[0].spans.iter().all(|s| s.format.size_pt == 0));
+        assert!(d.tabs[0].spans.last().unwrap().format.underline);
+        d.undo().unwrap();
+        assert_eq!(d.font_size, original);
+        assert_eq!(d.tabs[0].spans, before);
+        d.redo().unwrap();
+        assert_eq!(d.font_size, 14. / 0.75);
+    }
+
+    #[test]
+    fn journal_editor_fits_short_drafts_and_caps_long_ones() {
+        let ctx = egui::Context::default();
+        let height = |lines: usize| {
+            let mut h = 0.;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.set_width(500.);
+                    let mut doc = Document::default();
+                    let mut body = "한 줄\n".repeat(lines);
+                    doc.tabs[0].body = body.clone();
+                    doc.toolbar_visible = true;
+                    let start = ui.cursor().top();
+                    journal_draft(ui, &mut body, &mut doc, lines);
+                    h = ui.cursor().top() - start;
+                });
+            });
+            h
+        };
+        assert_eq!(height(0), height(1));
+        assert!(height(0) < 160.);
+        assert!(height(7) > height(1));
+        assert_eq!(height(20), height(100));
     }
     #[test]
     fn the_font_preview_shows_the_selected_line_or_a_sample() {
@@ -9531,10 +9926,12 @@ mod inline_table_tests {
         let _ = frame(vec![]);
         let _ = frame(vec![shift_left()]);
         let _ = frame(vec![]);
-        for events in click(controls()[3].center()) {
-            let _ = frame(events);
+        for index in [3, 4, 9] {
+            for events in click(controls()[index].center()) {
+                let _ = frame(events);
+            }
+            let _ = frame(vec![]);
         }
-
         let _ = frame(vec![shift_left()]);
         let _ = frame(vec![]);
         for events in click(controls()[1].center()) {
@@ -9577,7 +9974,9 @@ mod inline_table_tests {
             ))
             .is_some());
         let _ = frame(vec![button(to, false)]);
-        assert_eq!(controls().len(), 15);
+        assert_eq!(controls().len(), 21);
+        assert!(doc.tabs[0].spans.last().unwrap().format.bold);
+        assert_eq!(doc.tabs[0].spans.last().unwrap().format.size_pt, 11);
         assert_eq!(body, "메모 ABC");
         assert_eq!(doc.tabs[0].spans.last().unwrap().range, end - 1..end);
         assert_eq!(doc.tabs[0].spans.last().unwrap().format.color, 1);

@@ -124,7 +124,13 @@ pub(crate) fn menu_window<R>(
     let mut height = size.y;
     let mut hidden = laid.map_or(Some(0), |l| l.hidden);
     let mut add = Some(add);
+    #[cfg(windows)]
+    let owner = crate::win_style::hwnd(ctx);
     ctx.show_viewport_immediate(id, builder, |ctx, _| {
+        #[cfg(windows)]
+        if let Some((menu, owner)) = crate::win_style::hwnd(ctx).zip(owner) {
+            crate::win_style::keep_above_panel(menu, owner);
+        }
         crate::ui::in_program_look(ctx, || {
             crate::tutorial::mark(ctx, crate::tutorial::Spot::Popup, ctx.screen_rect());
             shown.focused = ctx.input(|v| v.viewport().focused == Some(true));
@@ -411,7 +417,7 @@ impl App {
             w.menu = Some(m);
         } else if shown.focused && w.open && !self.dialog_waits() && !w.help {
             // The keyboard goes back to the memo.
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            crate::float::return_focus(ctx);
         }
     }
 
@@ -502,7 +508,11 @@ impl App {
                     .on_hover_text("위키에 보관")
                     .clicked()
                 {
-                    self.data.notes[i].wiki = !wiki;
+                    if wiki {
+                        self.unwiki_note(i);
+                    } else {
+                        self.data.notes[i].wiki = true;
+                    }
                     crate::float::keep_open(ui);
                 }
                 if tile(ui, Icon::Lock, "잠금", false).clicked() {
@@ -640,6 +650,18 @@ impl App {
                 {
                     self.data.notes[i].close_locked = !close_locked;
                 }
+                if self.data.notes[i].locked {
+                    return;
+                }
+                let starred = self.data.notes[i].starred;
+                let tip = if starred {
+                    "중요 메모 해제"
+                } else {
+                    "중요 메모 등록"
+                };
+                if crate::icons::toggle_icon(ui, Icon::Star, tip, starred).clicked() {
+                    self.toggle_sticker_star(i);
+                }
             });
         });
         done
@@ -704,7 +726,7 @@ impl App {
     /// Returns whether one was opened.
     fn memo_bars(&mut self, ui: &mut egui::Ui, memos: &[usize]) -> bool {
         let mut open = None;
-        egui::ScrollArea::vertical()
+        let close = egui::ScrollArea::vertical()
             .id_salt("memo_bars")
             .max_height(224.)
             .show(ui, |ui| {
@@ -743,15 +765,20 @@ impl App {
                         egui::FontId::proportional(13.),
                         INK,
                     );
+                    if self.popup_memo_menu(&r, j, None, crate::catalog::List::Notes) {
+                        return true;
+                    }
                     if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         open = Some(j);
                     }
                 }
-            });
+                false
+            })
+            .inner;
         if let Some(j) = open {
             self.open_sticker(j, self.data.notes[j].date);
         }
-        open.is_some()
+        close || open.is_some()
     }
 
     /// Memos linked to `i`, for the footer's button.
@@ -943,6 +970,18 @@ mod tests {
         w.mode = Mode::Editor;
         let (_, shown) = panel(&mut a, &mut w, &ctx, &mut None, vec![]);
         assert!(has(&shown, "스티커로") && !has(&shown, "크게"));
+    }
+
+    #[test]
+    fn the_footer_star_toggles_the_memo_without_closing_it() {
+        let mut a = App::sample(Local::now().date_naive());
+        a.data.notes[0].starred = false;
+        let ctx = egui::Context::default();
+        let mut w = Window::new(Mode::Sticker);
+        for (name, value) in [("중요 메모 등록", true), ("중요 메모 해제", false)] {
+            assert!(!click(&mut a, &mut w, &ctx, &mut None, name));
+            assert_eq!(a.data.notes[0].starred, value);
+        }
     }
 
     #[test]

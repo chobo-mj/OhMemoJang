@@ -629,12 +629,12 @@ impl App {
         let mut draft = self.extra.drafts.remove(&key).unwrap_or_default();
         let mut document = self.extra.draft_documents.remove(&key).unwrap_or_default();
         document.toolbar_visible = true;
-        crate::composer::show(
-            ui,
-            &mut draft,
-            &mut document,
-            ("comment_draft", channel, i, scope),
-        );
+        let key_id = ("comment_draft", channel, i, scope);
+        if channel == 1 {
+            crate::composer::journal_draft(ui, &mut draft, &mut document, key_id);
+        } else {
+            crate::composer::show(ui, &mut draft, &mut document, key_id);
+        }
         if ui.button("댓글 추가").clicked()
             && (!draft.trim().is_empty()
                 || document.has_tables()
@@ -741,32 +741,33 @@ impl App {
         }
         path.push(i);
         let children = tree.children.get(&i).cloned().unwrap_or_default();
-        if children.is_empty() {
-            if ui
-                .selectable_label(
-                    self.extra.tree_selected == Some(i),
-                    self.data.notes[i].name(),
-                )
-                .clicked()
-            {
+        let row = if children.is_empty() {
+            let r = ui.selectable_label(
+                self.extra.tree_selected == Some(i),
+                self.data.notes[i].name(),
+            );
+            if r.clicked() {
                 self.extra.tree_selected = Some(i);
             }
+            r
         } else {
             egui::CollapsingHeader::new(self.data.notes[i].name())
                 .id_salt(("node", path.clone()))
                 .default_open(true)
                 .show(ui, |ui| {
-                    if ui
-                        .selectable_label(self.extra.tree_selected == Some(i), "이 메모 보기")
-                        .clicked()
-                    {
+                    let r =
+                        ui.selectable_label(self.extra.tree_selected == Some(i), "이 메모 보기");
+                    if r.clicked() {
                         self.extra.tree_selected = Some(i);
                     }
+                    self.memo_list_menu(&r, i, None, crate::catalog::List::Notes);
                     for c in children {
                         self.tree_branch(ui, c, path, tree);
                     }
-                });
-        }
+                })
+                .header_response
+        };
+        self.memo_list_menu(&row, i, None, crate::catalog::List::Notes);
         let related: Vec<_> = self
             .data
             .links
@@ -785,15 +786,14 @@ impl App {
         if !related.is_empty() {
             ui.indent(("related_refs", path.clone()), |ui| {
                 for j in related {
-                    if ui
-                        .selectable_label(
-                            self.extra.tree_selected == Some(j),
-                            format!("연결: {}", self.data.notes[j].name()),
-                        )
-                        .clicked()
-                    {
+                    let r = ui.selectable_label(
+                        self.extra.tree_selected == Some(j),
+                        format!("연결: {}", self.data.notes[j].name()),
+                    );
+                    if r.clicked() {
                         self.extra.tree_selected = Some(j);
                     }
+                    self.memo_list_menu(&r, j, None, crate::catalog::List::Notes);
                 }
             });
         }

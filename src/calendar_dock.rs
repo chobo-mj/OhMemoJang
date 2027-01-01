@@ -153,6 +153,9 @@ pub enum StandFeature {
 }
 
 pub struct Dock {
+    /// Display only. The internal integration supplies the last successful refresh.
+    pub roster_mode: usize,
+    pub roster_updated: Option<chrono::NaiveDateTime>,
     pub state: DockState,
     /// Where the calendar window opens: in pixels of the whole desktop, and
     /// its size in points.
@@ -249,6 +252,8 @@ impl Default for Dock {
             box_native: Default::default(),
             box_menu: None,
             theme: 0,
+            roster_mode: 0,
+            roster_updated: None,
             painting: false,
             standing: None,
             focus_requested: false,
@@ -446,7 +451,7 @@ impl App {
             }
             if !standing && std::mem::take(&mut self.cal.focus_requested) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                crate::float::focus(ctx);
             }
             crate::win_style::shape(ctx, 1.);
             // While it stands on the desktop it keeps its place and size.
@@ -508,9 +513,9 @@ impl App {
                         let area = egui::ScrollArea::vertical().drag_to_scroll(false);
                         crate::ui::scroll_beside(ui, area, |ui| self.calendar(ui));
                     }
+                    pressed.stand |= self.calendar_view_menu(ui);
                     self.cal.painting = false;
                 });
-            pressed.stand |= !standing && self.calendar_view_menu(ctx);
             // Completing one day of a longer schedule is asked about here,
             // where it was ticked.
             self.scope_dialog(ctx);
@@ -623,26 +628,46 @@ impl App {
             crate::win_style::leave_desktop(s.hwnd);
         }
     }
-    /// Right-click anywhere in the calendar window: month, 1-week or
-    /// 2-week view (the same setting as Settings › Calendar), "바탕화면에
-    /// 고정" to pin the calendar to the desktop (the same action as the
-    /// toolbar's stand icon), and the rest of its settings. Returns whether it
-    /// is to be pinned, which the caller does the same way the toolbar does.
-    fn calendar_view_menu(&mut self, ctx: &egui::Context) -> bool {
-        let id = egui::Id::new("calendar_view_menu");
+    /// A cell or the selected day's list supplies the date. The detached
+    /// calendar also has view options, even outside a day. Return a pin request.
+    pub(crate) fn calendar_view_menu(&mut self, ui: &egui::Ui) -> bool {
+        let ctx = ui.ctx();
+        let viewport = ctx.viewport_id();
+        let id = egui::Id::new(("calendar_view_menu", viewport));
+        let views = self.cal.painting && !self.cal.standing_active();
+        let can_create = self.stand_allows(StandFeature::NewMemo);
+        if !views && !can_create {
+            crate::float::close(ctx, id);
+            return false;
+        }
         let (secondary, pointer) =
             ctx.input(|i| (i.pointer.secondary_clicked(), i.pointer.interact_pos()));
-        // A memo (band or row) has its own menu for that click.
+        // Bands, rows and vacations claim their click before the background.
         if secondary && !crate::float::right_click_claimed(ctx) {
             if let Some(p) = pointer {
-                // Its own window: it may reach past the calendar window.
-                crate::float::open_at(ctx, id, p, 190.);
+                let day = self
+                    .day_at(ctx, viewport, p)
+                    .filter(|_| can_create && ui.rect_contains_pointer(ui.max_rect()));
+                if day.is_some() || views {
+                    // Do not change the selected day or move a two-week grid
+                    // while the user is still deciding what to do.
+                    ctx.data_mut(|d| d.insert_temp(id, day));
+                    crate::float::open_at(ctx, id, p, 204.);
+                }
             }
-            return false;
         }
         let (mut separate, mut settings, mut edge) = (false, false, false);
         let at_edge = self.panel_has_edge(Panel::Calendar);
         crate::float::menu(ctx, id, |ui| {
+            if let Some(day) = ctx.data(|d| d.get_temp::<Option<NaiveDate>>(id)).flatten() {
+                self.list_create_items(ui, crate::catalog::Place::Day(day));
+                if views {
+                    ui.separator();
+                }
+            }
+            if !views {
+                return;
+            }
             ui.label(RichText::new("보기 단위").size(12.).color(ui::t(ui).muted));
             for (k, label) in ["한 달", "1주", "2주"].into_iter().enumerate() {
                 let on = self.prefs.cal_weeks == k;
@@ -1385,6 +1410,155 @@ mod standing_tests {
                 assert!(below || room > 16., "{room} at {width}, {look}, {letters}");
                 assert!(below || letters < 16. || width > 500, "{width}, {look}");
             }
+        }
+    }
+
+    #[test]
+    fn calendar_creation_uses_the_clicked_cell_or_band_in_both_windows() {
+        use crate::{dragging::Destination, program_tests::Program, studio::Mode};
+        let calendar = egui::ViewportId::from_hash_of("calendar");
+        let start = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+        for owner in [main_viewport(), calendar] {
+            let mut app = App::sample(start);
+            app.day = start.with_day(20).unwrap();
+            app.month = start.with_day(1).unwrap();
+            app.studio.windows.clear();
+            let mut n = crate::Note::new("검토 기간", Some(start), 0);
+            n.untimed = true;
+            n.duration = 4;
+            app.data.notes = vec![n].into();
+            if owner == calendar {
+                app.show_calendar();
+            } else {
+                app.open_page(5);
+            }
+            let mut p = Program::new(app);
+            p.settle(0.5);
+            p.resize(owner, Vec2::new(1200., 900.));
+            p.settle(0.3);
+            // Both the third day of a band and the previous month's last day
+            // must survive the pointer travelling over to a separate menu.
+            for band in [true, false] {
+                let day = if band {
+                    start + chrono::Duration::days(2)
+                } else {
+                    start.with_day(1).unwrap().pred_opt().unwrap()
+                };
+                let cell = p
+                    .app
+                    .targets
+                    .iter()
+                    .find(|t| {
+                        t.viewport == owner && matches!(t.kind, Destination::Date(d) if d == day)
+                    })
+                    .unwrap()
+                    .rect;
+                let mut pos = cell.center();
+                if band {
+                    pos.y = p.text(owner, "검토 기간").expect("band").y;
+                }
+                let count = p.app.data.notes.len();
+                p.right_click(owner, pos);
+                let menu = p
+                    .windows()
+                    .into_iter()
+                    .find(|w| w.1 == "메모 메뉴")
+                    .expect("date menu")
+                    .0;
+                assert_eq!(p.text(menu, "스티커로 열기").is_some(), band);
+                if !band {
+                    assert_eq!(p.text(menu, "캘린더 설정").is_some(), owner == calendar);
+                }
+                let at = p.text(menu, "새 스티커").expect("create a sticker");
+                p.click(menu, at);
+                assert_eq!(p.app.data.notes.len(), count + 1);
+                assert_eq!(p.app.data.notes[count].date, Some(day));
+                assert_eq!(p.app.studio.windows[&count].mode, Mode::Sticker);
+                assert_eq!(p.app.data.notes[0].date, Some(start));
+                assert_eq!(p.app.data.notes[0].duration, 4);
+            }
+        }
+    }
+
+    #[test]
+    fn standing_calendar_respects_new_memo_permission_for_the_date_menu() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+        let calendar = egui::ViewportId::from_hash_of("calendar");
+        let mut app = App::sample(day);
+        app.day = day.with_day(20).unwrap();
+        app.month = day.with_day(1).unwrap();
+        app.show_calendar();
+        app.cal.standing = Some(Standing { hwnd: 0 });
+        let mut p = crate::program_tests::Program::new(app);
+        p.settle(0.4);
+        let cell = p
+            .app
+            .targets
+            .iter()
+            .find(|t| {
+                t.viewport == calendar && matches!(t.kind,dragging::Destination::Date(d) if d==day)
+            })
+            .unwrap()
+            .rect;
+        for (input, new_memo) in [(false, true), (true, false), (true, true)] {
+            p.app.prefs.stand_input = input;
+            p.app.prefs.stand_new_memo = new_memo;
+            p.right_click(calendar, cell.center_bottom() - Vec2::new(0., 4.));
+            let menu = p.windows().into_iter().find(|w| w.1 == "메모 메뉴");
+            assert_eq!(menu.is_some(), input && new_memo);
+            if let Some((menu, ..)) = menu {
+                assert!(p.text(menu, "캘린더 설정").is_none());
+                let at = p.text(menu, "새 일정").unwrap();
+                let id = p.app.data.notes.len();
+                p.click(menu, at);
+                assert_eq!(p.app.data.notes[id].date, Some(day));
+                assert_eq!(p.app.studio.windows[&id].mode, crate::studio::Mode::Editor);
+            }
+        }
+    }
+
+    #[test]
+    fn calendar_menu_yields_focus_to_the_requested_memo() {
+        use crate::studio::Mode;
+        use egui::ViewportId;
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 11, 10).unwrap();
+        let mut app = App::sample(day);
+        app.day = day.succ_opt().unwrap();
+        app.month = day.with_day(1).unwrap();
+        app.studio.windows.clear();
+        let mut note = crate::Note::new("약속", Some(day), 0);
+        note.untimed = true;
+        app.data.notes = vec![note].into();
+        app.show_calendar();
+        let mut p = crate::program_tests::Program::new(app);
+        let calendar = ViewportId::from_hash_of("calendar");
+        p.settle(0.5);
+        p.resize(calendar, Vec2::new(920., 720.));
+        p.settle(0.3);
+        for (label, mode) in [
+            ("스티커로 열기", Mode::Sticker),
+            ("크게 열기", Mode::Editor),
+        ] {
+            p.give_keys(Some(calendar));
+            let pos = p.text(calendar, "약속").expect("scheduled band");
+            p.right_click(calendar, pos);
+            let menu = p
+                .windows()
+                .into_iter()
+                .find(|w| w.1 == "메모 메뉴")
+                .unwrap()
+                .0;
+            let at = p.text(menu, label).expect("open command");
+            let before = p.asked().len();
+            p.click(menu, at);
+            let asked = p.asked();
+            let focus = asked[before..]
+                .iter()
+                .filter(|s| s.ends_with(": Focus"))
+                .collect::<Vec<_>>();
+            assert_eq!(focus.len(), 1, "{focus:?}");
+            assert_eq!(p.keys(), Some(crate::studio::viewport(0)));
+            assert_eq!(p.app.studio.windows[&0].mode, mode);
         }
     }
 

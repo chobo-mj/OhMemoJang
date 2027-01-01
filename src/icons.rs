@@ -114,6 +114,7 @@ pub enum Icon {
     Fill,
     /// Copy as nothing but text: a sheet with lines.
     CopyText,
+    Cut,
     /// A letter over a line: how the text looks.
     TextStyle,
     Bold,
@@ -968,6 +969,12 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             line((12., 4.), (12., 15.));
             path(&[(7.5, 8.5), (12., 4.), (16.5, 8.5)]);
             path(&[(4.5, 14.5), (4.5, 19.5), (19.5, 19.5), (19.5, 14.5)]);
+        }
+        Icon::Cut => {
+            ring((6., 6.), 3.);
+            ring((6., 18.), 3.);
+            line((8.2, 8.2), (20., 20.));
+            line((8.2, 15.8), (20., 4.));
         }
         Icon::Copy => {
             // The back sheet shows only where the front one leaves it.

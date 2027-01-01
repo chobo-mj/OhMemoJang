@@ -114,6 +114,8 @@ pub struct Prefs {
     pub sidebar_wide: f32,
     pub main_widths: MainWidths,
     pub drop_schedule_choice: bool,
+    pub completion_effect: bool,
+    pub completion_length: usize,
     pub close_completed_sticker: bool,
     pub rearrange_completed_stickers: bool,
 
@@ -161,6 +163,8 @@ impl Default for Prefs {
             sidebar_wide: SIDEBAR_START,
             main_widths: MainWidths::default(),
             drop_schedule_choice: false,
+            completion_effect: true,
+            completion_length: 1,
             close_completed_sticker: true,
             rearrange_completed_stickers: false,
             start_page: 0,
@@ -193,10 +197,12 @@ impl Prefs {
     pub fn to_text(&self) -> String {
         let hidden: Vec<String> = self.hidden_pages.iter().map(|p| p.to_string()).collect();
         format!(
-            "sidebar_width={}\nsidebar_wide={}\nsidebar_v2=true\ndrop_schedule_choice={}\nclose_completed_sticker={}\nrearrange_completed_stickers={}\nstart_page={}\nhidden_pages={}\ncal_theme={}\ncal_font={}\ncal_hide_done={}\ncal_strike={}\ncal_weeks={}\ndata_path={}\nfirst_run_done={}\ntray_hint_done={}\ncal_side_work={}\ncal_side_page={}\npaste_table_text={}\nmain_place={}\nstand_edit={}\nstand_new_memo={}\nstand_range={}\nstand_drop={}\nstand_band={}\nstand_move={}\nsticker_reopen_position={}\nkeep_stickers_on_desktop={}\nmain_widths={}\n",
+            "sidebar_width={}\nsidebar_wide={}\nsidebar_v2=true\ndrop_schedule_choice={}\ncompletion_effect={}\ncompletion_length={}\nclose_completed_sticker={}\nrearrange_completed_stickers={}\nstart_page={}\nhidden_pages={}\ncal_theme={}\ncal_font={}\ncal_hide_done={}\ncal_strike={}\ncal_weeks={}\ndata_path={}\nfirst_run_done={}\ntray_hint_done={}\ncal_side_work={}\ncal_side_page={}\npaste_table_text={}\nmain_place={}\nstand_edit={}\nstand_new_memo={}\nstand_range={}\nstand_drop={}\nstand_band={}\nstand_move={}\nsticker_reopen_position={}\nkeep_stickers_on_desktop={}\nmain_widths={}\n",
             self.sidebar_width,
             self.sidebar_wide,
             self.drop_schedule_choice,
+            self.completion_effect,
+            self.completion_length,
             self.close_completed_sticker,
             self.rearrange_completed_stickers,
             self.start_page,
@@ -253,6 +259,10 @@ impl Prefs {
                     }
                 }
                 "drop_schedule_choice" => p.drop_schedule_choice = value == "true",
+                "completion_length" => {
+                    p.completion_length = value.parse().ok().filter(|&v| v <= 2).unwrap_or(1)
+                }
+                "completion_effect" => p.completion_effect = value == "true",
                 "close_completed_sticker" => p.close_completed_sticker = value == "true",
                 "rearrange_completed_stickers" => p.rearrange_completed_stickers = value == "true",
                 "start_page" => p.start_page = value.parse().unwrap_or(p.start_page),
@@ -370,7 +380,13 @@ mod tests {
     use super::*;
     #[test]
     fn settings_survive_a_round_trip_and_bad_lines_fall_back() {
+        assert!(Prefs::from_text("close_completed_sticker=true\n").completion_effect);
+        for prefs in ["", "completion_length=-1", "completion_length=3"] {
+            assert_eq!(Prefs::from_text(prefs).completion_length, 1);
+        }
         let p = Prefs {
+            completion_effect: false,
+            completion_length: 2,
             start_page: 5,
             hidden_pages: BTreeSet::from([4, 6]),
             cal_theme: 2,

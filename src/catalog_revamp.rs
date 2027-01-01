@@ -2124,7 +2124,9 @@ impl App {
         if folder_view {
             self.revamp_hidden_dialog(ui.ctx(), &index);
         }
-        self.revamp_style_dialogs(ui.ctx());
+        if !self.catalog.panel_dialog {
+            self.revamp_style_dialogs(ui.ctx());
+        }
         self.revamp_nav_dialogs(ui.ctx(), &index);
         self.revamp_picker_ui(ui);
         // Refresh after input, including mutations made by the preview or a

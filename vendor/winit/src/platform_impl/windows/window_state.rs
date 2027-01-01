@@ -249,6 +249,12 @@ impl MouseProperties {
 }
 
 impl WindowFlags {
+    pub(super) fn custom_caption(self) -> bool {
+        !self.intersects(WindowFlags::MARKER_DECORATIONS | WindowFlags::CHILD
+            | WindowFlags::TRANSPARENT | WindowFlags::LAYERED)
+            && self.contains(WindowFlags::RESIZABLE)
+    }
+
     fn mask(mut self) -> WindowFlags {
         if self.contains(WindowFlags::MARKER_EXCLUSIVE_FULLSCREEN) {
             self |= WindowFlags::EXCLUSIVE_FULLSCREEN_OR_MASK;
@@ -290,6 +296,15 @@ impl WindowFlags {
                 style &= !(WS_CAPTION | WS_BORDER);
                 style_ex &= !WS_EX_WINDOWEDGE;
             }
+        }
+        // OhMemoJang draws its own caption. The default overlapped window can
+        // paint a classic title bar before the first non-client paint callback,
+        // especially when launched maximized. Keep resize and system buttons.
+        if self.custom_caption()
+        {
+            style &= !(WS_CAPTION | WS_BORDER);
+            style |= WS_POPUP;
+            style_ex &= !WS_EX_WINDOWEDGE;
         }
         if self.contains(WindowFlags::POPUP) {
             style |= WS_POPUP;

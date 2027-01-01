@@ -10,6 +10,7 @@ use egui::{pos2, vec2, Event, ViewportId};
 
 const CAL: Panel = Panel::Calendar;
 const BOOK: Panel = Panel::Notebook;
+const FOLDERS: Panel = Panel::Folders;
 const AWAY: Pos2 = pos2(600., 790.);
 
 /// 1200 x 800, and 1200 x 800 at 150 % to the right of it.
@@ -120,7 +121,7 @@ impl Hand {
     fn edge(&self, panel: Panel) -> Option<(String, Side)> {
         let screens = self.p.app.edge_screens();
         screens.iter().find_map(|s| {
-            let at = |side: &Side| self.p.app.panel_at(s, *side) == Some(panel);
+            let at = |side: &Side| s.side_of(panel) == Some(*side);
             Side::ALL
                 .into_iter()
                 .find(at)
@@ -132,9 +133,11 @@ impl Hand {
         let screens = app.edge_screens();
         let (id, side) = self.edge(panel).unwrap();
         let s = screens.iter().find(|s| s.id == id).unwrap();
-        s.tab(
+        s.panel_tab(
             side,
+            panel,
             app.desktop.panels.along_of(panel),
+            &app.desktop.panels,
             app.desktop.edge,
             1.,
         )
@@ -461,6 +464,7 @@ fn the_buttons_of_the_bars() {
         match panel {
             Panel::Calendar => h.p.app.show_calendar(),
             Panel::Notebook => h.p.app.open_project_dock(),
+            Panel::Folders => unreachable!(),
         }
         h.p.settle(0.2);
         h.press(panel, "화면 끝에 숨기기");
@@ -471,11 +475,12 @@ fn the_buttons_of_the_bars() {
         assert!(h.p.app.take_back_said());
         h.p.settle(0.1);
         assert!(h.open(panel) && h.edge(panel).is_none());
-        // The other panel is there: the other side.
-        h.put(panel.other(), main(), Side::Right);
+        // The nearest side can be shared even in immediate mode.
+        h.p.app.desktop.panels.at_once = true;
+        h.put(if panel == CAL { BOOK } else { CAL }, main(), Side::Right);
         h.p.settle(3.);
         h.press(panel, "화면 끝에 숨기기");
-        assert_eq!(h.edge(panel), Some(("A".into(), Side::Left)));
+        assert_eq!(h.edge(panel), Some(("A".into(), Side::Right)));
 
         // 열어 두기.
         h.p.give_keys(None);
@@ -541,6 +546,7 @@ fn the_buttons_of_the_bars() {
         let stands = match panel {
             Panel::Calendar => h.p.app.cal.stands(),
             Panel::Notebook => h.p.app.project_dock.prefs.pinned,
+            Panel::Folders => unreachable!(),
         };
         assert!(stands);
         assert_eq!(window(&h), size);
@@ -579,10 +585,17 @@ fn a_tab_is_dragged_along_its_edge_to_another_one_and_away() {
     assert_eq!(h.edge(CAL), Some(("A".into(), Side::Right)));
     assert!((h.tab(CAL).center().y - 200.).abs() < 2.);
     h.away(1.);
-    // Not onto the other one.
+    // Dropping on a used side suspends immediate opening.
+    h.p.app.desktop.panels.at_once = true;
     drag(&mut h, CAL, pos2(2390., 300.));
-    assert_eq!(h.edge(CAL), Some(("A".into(), Side::Right)));
-    assert_eq!(h.p.app.toast, "수첩이 숨는 자리예요");
+    assert_eq!(h.edge(CAL), Some(("B".into(), Side::Right)));
+    assert_eq!(h.edge(CAL), h.edge(BOOK));
+    assert!(!h
+        .p
+        .app
+        .desktop
+        .panels
+        .opens_immediately(&h.p.app.edge_screens()));
     h.away(1.);
     drag(&mut h, CAL, pos2(1205., 300.));
     assert_eq!(h.edge(CAL), Some(("B".into(), Side::Left)));
@@ -610,14 +623,472 @@ fn a_tab_is_dragged_along_its_edge_to_another_one_and_away() {
 }
 
 #[test]
-fn never_both_at_one_edge() {
+fn shared_tabs_stay_separate_and_each_opens_its_own_panel() {
     let mut h = Hand::new();
+    for side in [Side::Top, Side::Bottom] {
+        assert!(h
+            .p
+            .app
+            .set_panel_edge(FOLDERS, Some((&main(), side)))
+            .is_err());
+    }
+    for panel in Panel::ALL {
+        h.put(panel, main(), Side::Left);
+    }
+    let saved = h.p.app.snapshot(&std::env::temp_dir());
+    let json = serde_json::to_string(&saved.settings.edge_panels).unwrap();
+    let read = serde_json::from_str::<Panels>(&json).unwrap().normalized();
+    assert_eq!(read, saved.settings.edge_panels);
+    h.p.app.restore(&saved);
+    h.p.settle(0.3);
+    for p in Panel::ALL {
+        assert_eq!(h.edge(p), Some(("A".into(), Side::Left)));
+        assert!(!h.open(p));
+        for q in Panel::ALL {
+            assert!(p == q || !h.tab(p).intersects(h.tab(q)));
+        }
+    }
+    h.point(pos2(0., 100.), None, 0.5);
+    for p in Panel::ALL {
+        assert!(h.shown(tab_id(p)) && !h.open(p));
+    }
+    for p in Panel::ALL {
+        h.point(h.tab(p).center(), Some(tab_id(p)), 0.4);
+        for q in Panel::ALL {
+            assert_eq!(h.open(q), p == q, "{p:?} hovered, {q:?} checked");
+        }
+    }
+    h.away(2.);
+    assert!(!h.open(FOLDERS));
+    h.put(FOLDERS, second(), Side::Right);
+    h.hover(FOLDERS, 0.5);
+    assert!(h.open(FOLDERS));
+    h.press(FOLDERS, "화면 끝에서 꺼내기");
+    assert!(!h.open(FOLDERS) && !h.p.app.panel_hides(FOLDERS));
+    assert_eq!(h.p.trouble(), Vec::<String>::new());
+}
+
+#[test]
+fn carrying_a_sticker_to_a_shared_tab_files_it_only_on_release() {
+    use crate::studio::FileIn;
+    let mut h = Hand::new();
+    h.p.app.put_in_project_dock(0, true);
+    h.p.app.assign_project(1, None);
+    let folder = h.p.app.catalog.create_folder();
+    h.p.app.catalog.assign_notes(&[1], None);
+    let date = h.p.app.data.notes[1].date;
+    for p in Panel::ALL {
+        h.put(p, main(), Side::Right);
+    }
+    h.p.app.open_sticker(1, None);
+    h.p.settle(0.3);
+    for (panel, target) in [
+        (BOOK, FileIn::Project(0)),
+        (FOLDERS, FileIn::Folder(Some(folder))),
+    ] {
+        h.button(true);
+        h.p.app.studio.drag = Some(StickerDrag {
+            shift: false,
+            note: 1,
+            origin: pos2(300., 300.),
+            mode: Mode::Sticker,
+            always_restore: false,
+            started: h.p.time(),
+            saw_down: true,
+            carry: None,
+        });
+        h.point(pos2(1199., 120.), None, 0.4);
+        for p in Panel::ALL {
+            assert!(h.shown(tab_id(p)) && !h.open(p));
+        }
+        h.point(h.tab(panel).center(), None, 0.5);
+        assert!(h.p.app.over_filing_panel(1));
+        assert!(!h.p.app.over_filing_panel(2));
+        for p in Panel::ALL {
+            assert_eq!(h.open(p), p == panel);
+        }
+        let row =
+            h.p.app
+                .studio
+                .filing_rows
+                .iter()
+                .find(|r| r.target == target)
+                .expect("visible destination");
+        h.point(row.area.center(), Some(panel.viewport()), 0.15);
+        assert!(!h.p.app.catalog.assignments.contains_key(&1));
+        if panel == BOOK {
+            assert_eq!(h.p.app.data.notes[1].project, None);
+        }
+        h.button(false);
+        h.p.frame();
+        assert_eq!(h.p.app.data.notes[1].project, Some(0));
+        assert_eq!(h.p.app.data.notes[1].date, date);
+        assert!(h.p.app.studio.drag.is_none());
+        assert!(!h.p.app.over_filing_panel(1));
+        assert!(!h.p.app.data.notes[1].topmost);
+        h.away(2.);
+    }
+    assert_eq!(h.p.app.catalog.assignments.get(&1), Some(&folder));
+    h.p.app.catalog_history(false);
+    assert!(!h.p.app.catalog.assignments.contains_key(&1));
+    assert_eq!(h.p.app.data.notes[1].project, Some(0));
+    h.p.app.catalog_history(false);
+    assert_eq!(h.p.app.data.notes[1].project, None);
+    assert_eq!(h.p.trouble(), Vec::<String>::new());
+}
+
+#[test]
+#[cfg(feature = "catalog-revamp")]
+fn folder_panel_respects_hidden_branches_and_opens_a_memo() {
+    use crate::studio::FileIn;
+    let mut h = Hand::new();
+    let app = &mut h.p.app;
+    let parent = app.catalog.create_folder();
+    app.catalog.folder_selected = Some(parent);
+    let child = app.catalog.create_folder();
+    app.catalog.folders[child].title = "숨긴 하위 폴더".into();
+    app.catalog.hidden_folders.insert(parent);
+    app.catalog.folder_selected = None;
+    let visible = app.catalog.create_folder();
+    app.catalog.folders[visible].title = "검토할 메모".into();
+    app.data.notes[1].title = "폴더로 찾은 메모".into();
+    app.catalog.assign_notes(&[1], Some(visible));
+    app.file_sticker(1, FileIn::Folder(Some(child)));
+    assert_eq!(app.catalog.assignments.get(&1), Some(&visible));
+    app.data.notes[1].locked = true;
+    app.file_sticker(1, FileIn::Folder(None));
+    assert_eq!(app.catalog.assignments.get(&1), Some(&visible));
+    app.data.notes[1].locked = false;
+    h.put(FOLDERS, main(), Side::Right);
+    h.hover(FOLDERS, 0.5);
+    let id = FOLDERS.viewport();
+    assert!(h.p.text(id, "숨긴 하위 폴더").is_none());
+    h.press(FOLDERS, "검토할 메모");
+    h.press(FOLDERS, "폴더로 찾은 메모");
+    assert!(h.p.app.studio.windows[&1].open);
+    let memo = crate::studio::viewport(1);
+    assert_eq!(h.p.keys(), Some(memo));
+    assert!(h.p.app.studio.windows[&1].above_source);
+    assert!(!h.p.app.data.notes[1].topmost);
+    h.p.give_keys(Some(id));
+    h.p.send(memo, vec![Event::WindowFocused(false)]);
+    h.p.settle(0.2);
+    assert!(!h.p.app.studio.windows[&1].above_source);
+    assert_eq!(h.p.trouble(), Vec::<String>::new());
+}
+
+#[test]
+fn edge_list_right_click_keeps_the_menu_and_acts_on_the_clicked_memo() {
+    for panel in [BOOK, FOLDERS] {
+        let mut h = Hand::new();
+        let app = &mut h.p.app;
+        let memo = app
+            .data
+            .notes
+            .iter()
+            .position(|n| n.project == Some(0) && !n.done)
+            .unwrap();
+        app.data.notes[memo].title = "우클릭할 메모".into();
+        app.data.notes[memo].starred = false;
+        app.data.notes[memo].wiki = false;
+        app.desktop.edge.enabled = true;
+        if panel == BOOK {
+            app.put_in_project_dock(0, true);
+        } else {
+            let folder = app.catalog.create_folder();
+            app.catalog.folders[folder].title = "검토".into();
+            app.catalog.assign_notes(&[memo], Some(folder));
+        }
+        h.p.settle(0.2);
+        h.put(panel, main(), Side::Left);
+        h.hover(panel, 0.5);
+        let id = panel.viewport();
+        h.point(pos2(200., 300.), Some(id), 0.2);
+        if panel == FOLDERS {
+            h.press(panel, "검토");
+        }
+        h.p.settle(0.2);
+        let pos = h.p.find(id, "우클릭할 메모").expect("memo row");
+        h.p.right_click(id, pos);
+        let menu =
+            h.p.windows()
+                .into_iter()
+                .find(|w| w.1 == "메모 메뉴")
+                .expect("a floating menu")
+                .0;
+        h.p.give_keys(Some(menu));
+        h.point(pos2(530., 330.), Some(menu), 1.);
+        assert!(h.open(panel));
+        for command in [
+            "스티커로 열기",
+            "크게 열기",
+            "새 스티커",
+            "새 폴더",
+            "새 프로젝트",
+            "위키 등록",
+            "알람 등록",
+            "잠그기",
+            "가장자리로 숨기기",
+            "휴지통으로 이동",
+            "메모 영구 삭제…",
+        ] {
+            assert!(h.p.text(menu, command).is_some(), "{panel:?}: {command}");
+        }
+        h.p.press(menu, "중요 메모 등록");
+        assert!(h.p.app.data.notes[memo].starred);
+        assert!(!h.p.app.data.notes[memo].deleted);
+        h.point(pos2(200., 300.), Some(id), 0.2);
+        h.p.right_click(id, pos);
+        h.p.press(menu, "새 폴더");
+        h.p.settle(0.3);
+        let dialog =
+            h.p.windows()
+                .into_iter()
+                .find(|w| w.1 == "새 폴더")
+                .expect("name dialog")
+                .0;
+        h.p.give_keys(Some(dialog));
+        h.p.send(dialog, vec![Event::Text("검토 자료".into())]);
+        h.p.settle(0.2);
+        h.key(dialog, egui::Key::Enter);
+        h.p.settle(0.3);
+        let app = &h.p.app;
+        if panel == BOOK {
+            let f = app.catalog.project_folders.last().expect("notebook folder");
+            assert_eq!((f.title.as_str(), f.project), ("검토 자료", 0));
+        } else {
+            let f = app.catalog.folders.last().unwrap();
+            assert_eq!(
+                (f.title.as_str(), f.parent),
+                ("검토 자료", Some(app.catalog.assignments[&memo]))
+            );
+        }
+        assert_eq!(h.p.trouble(), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn new_sticker_in_the_edge_menu_inherits_the_clicked_group() {
+    for panel in [BOOK, FOLDERS] {
+        let mut h = Hand::new();
+        let app = &mut h.p.app;
+        let mut folder = None;
+        let title = if panel == BOOK {
+            app.put_in_project_dock(0, true);
+            app.data.projects[0].clone()
+        } else {
+            let f = app.catalog.create_folder();
+            app.catalog.folders[f].title = "이번 주".into();
+            app.catalog.folder_selected = None;
+            folder = Some(f);
+            "이번 주".into()
+        };
+        h.p.settle(0.2);
+        h.put(panel, main(), Side::Left);
+        h.hover(panel, 0.5);
+        let id = panel.viewport();
+        h.point(pos2(200., 300.), Some(id), 0.2);
+        let pos = h.p.text(id, &title).expect("group header");
+        h.p.right_click(id, pos);
+        let menu =
+            h.p.windows()
+                .into_iter()
+                .find(|w| w.1 == "메모 메뉴")
+                .expect("group menu")
+                .0;
+        let before = h.p.app.data.notes.len();
+        h.p.press(menu, "새 스티커");
+        let app = &h.p.app;
+        assert_eq!(app.data.notes.len(), before + 1);
+        assert!(app.sticker_seen(before));
+        assert_eq!(app.data.notes[before].project, (panel == BOOK).then_some(0));
+        assert_eq!(app.catalog.assignments.get(&before).copied(), folder);
+    }
+}
+
+#[test]
+fn list_can_hide_a_closed_memo_and_take_it_back_out() {
+    let mut h = Hand::new();
+    let app = &mut h.p.app;
+    app.desktop.edge.enabled = true;
+    assert!(!app.sticker_seen(1));
+    app.toggle_list_edge(&h.p.ctx, 1, None);
+    assert!(app.memo_in_tab(1));
+    assert!(!app.sticker_seen(1));
+    app.toggle_list_edge(&h.p.ctx, 1, None);
+    assert!(!app.memo_in_tab(1));
+    assert!(app.sticker_seen(1));
+}
+
+#[test]
+fn a_sticker_scrolls_a_long_folder_list_before_release() {
+    let mut h = Hand::new();
+    for _ in 0..90 {
+        h.p.app.catalog.create_folder();
+    }
+    h.put(FOLDERS, main(), Side::Right);
+    h.p.app.open_sticker(1, None);
+    h.p.settle(0.3);
+    h.button(true);
+    h.p.app.studio.drag = Some(StickerDrag {
+        shift: false,
+        note: 1,
+        origin: pos2(300., 300.),
+        mode: Mode::Sticker,
+        always_restore: false,
+        started: h.p.time(),
+        saw_down: true,
+        carry: None,
+    });
+    h.point(pos2(1199., 120.), None, 0.5);
+    assert!(h.open(FOLDERS));
+    let rows = &h.p.app.studio.filing_rows;
+    let first = rows.first().unwrap().target;
+    let bottom = rows.last().unwrap().area.center_bottom();
+    h.point(bottom - vec2(0., 2.), None, 1.5);
+    let rows = &h.p.app.studio.filing_rows;
+    assert_ne!(rows.first().unwrap().target, first);
+    let destination = &rows[2];
+    let crate::studio::FileIn::Folder(Some(f)) = destination.target else {
+        panic!()
+    };
+    h.point(destination.area.center(), None, 0.2);
+    h.button(false);
+    h.p.frame();
+    assert_eq!(h.p.app.catalog.assignments.get(&1), Some(&f));
+}
+
+#[test]
+fn sharing_suspends_and_restores_the_saved_opening_preference() {
+    for immediate in [true, false] {
+        let mut h = Hand::new();
+        h.p.app.desktop.panels.at_once = immediate;
+        for p in Panel::ALL {
+            h.put(p, main(), Side::Right);
+        }
+        let saved = h.p.app.snapshot(&std::env::temp_dir());
+        h.p.app.restore(&saved);
+        h.p.settle(0.3);
+        let now = |h: &Hand| {
+            h.p.app
+                .desktop
+                .panels
+                .opens_immediately(&h.p.app.edge_screens())
+        };
+        assert!(!now(&h));
+        h.point(pos2(1199., 120.), None, 0.6);
+        for p in Panel::ALL {
+            assert!(h.shown(tab_id(p)) && !h.open(p));
+        }
+        h.away(1.);
+        h.put(BOOK, main(), Side::Left);
+        assert!(!now(&h), "two panels still share the right side");
+        h.p.app.set_panel_edge(FOLDERS, None).unwrap();
+        assert_eq!(now(&h), immediate);
+        h.point(pos2(1199., 120.), None, 0.6);
+        assert_eq!(h.open(CAL), immediate);
+        assert!(!h.open(BOOK));
+    }
+}
+
+#[test]
+#[ignore = "render the edge settings for visual review"]
+fn shared_monitor_picture() {
+    let mut h = Hand::with(vec![main()]);
+    h.p.app.desktop.panels.at_once = true;
+    for panel in Panel::ALL {
+        h.put(panel, main(), Side::Right);
+    }
+    for (screens, name, width, page) in [
+        (
+            vec![main()],
+            "edge-settings-shared",
+            960.,
+            crate::settings::EDGE,
+        ),
+        (
+            vec![main(), second()],
+            "edge-settings-pair",
+            480.,
+            crate::settings::EDGE,
+        ),
+        #[cfg(feature = "catalog-revamp")]
+        (
+            vec![main()],
+            "list-settings-packed",
+            960.,
+            crate::settings::LISTS,
+        ),
+        (
+            vec![main()],
+            "memo-settings-grid",
+            896.,
+            crate::settings::MEMO,
+        ),
+        (
+            vec![main()],
+            "calendar-settings-grid",
+            896.,
+            crate::settings::CALENDAR,
+        ),
+        (
+            vec![main()],
+            "general-settings-grid",
+            896.,
+            crate::settings::GENERAL,
+        ),
+    ] {
+        h.screens(screens);
+        let height = if width < 500. {
+            1100.
+        } else if page == crate::settings::MEMO {
+            820.
+        } else {
+            650.
+        };
+        let mut camera = crate::picture::Camera::new(vec2(width, height));
+        for _ in 0..3 {
+            camera.frame(Vec::new(), |ctx| {
+                h.p.app.theme(ctx);
+                egui::CentralPanel::default().show(ctx, |ui| h.p.app.settings_page(ui, page));
+            });
+        }
+        camera.save("", name);
+    }
+}
+
+#[test]
+fn the_monitor_moves_all_three_with_one_click() {
+    let mut h = Hand::new();
+    h.p.app.desktop.panels.at_once = true;
+    h.p.app.main_open = true;
+    h.p.app.settings = true;
+    h.p.app.desktop.settings_tab = crate::settings::EDGE;
+    h.p.settle(0.3);
+    let page = crate::ui::main_viewport();
+    h.p.press(page, "모니터 1 왼쪽 모두 배치");
+    for p in Panel::ALL {
+        assert_eq!(h.edge(p), Some(("A".into(), Side::Left)));
+    }
+    h.p.press(page, "모니터 2 오른쪽 모두 배치");
+    for p in Panel::ALL {
+        assert_eq!(h.edge(p), Some(("B".into(), Side::Right)));
+    }
+    h.p.press(page, "모니터 2 오른쪽 모두 해제");
+    assert!(!h.p.app.desktop.panels.any());
+    assert!(h.p.app.desktop.panels.at_once);
+    assert_eq!(h.p.trouble(), Vec::<String>::new());
+}
+
+#[test]
+fn old_monitor_names_also_share_the_same_side() {
+    let mut h = Hand::new();
+    h.p.app.desktop.panels.at_once = true;
     h.put(CAL, main(), Side::Left);
     let why = |h: &mut Hand, panel, side| {
         let put = h.p.app.set_panel_edge(panel, Some((&main(), side)));
         put.unwrap_err()
     };
-    assert_eq!(why(&mut h, BOOK, Side::Left), "캘린더가 숨는 자리예요");
     assert_eq!(
         why(&mut h, BOOK, Side::Top),
         "왼쪽과 오른쪽에만 숨길 수 있어요"
@@ -625,7 +1096,7 @@ fn never_both_at_one_edge() {
     assert!(!h.p.app.panel_hides(BOOK));
     h.put(BOOK, main(), Side::Right);
     // What a file says does not matter.
-    let same = r#"{"calendar":{"monitor":"A","side":"Left"},
+    let same = r#"{"at_once":true,"calendar":{"monitor":"A","side":"Left"},
         "notebook":{"monitor":"A","side":"Left"}}"#;
     let panels: Panels = serde_json::from_str(same).unwrap();
     // One monitor by its old and by its new name.
@@ -636,9 +1107,11 @@ fn never_both_at_one_edge() {
     for panels in [panels.clone(), panels.normalized(), alias] {
         let mut screens = vec![old.clone()];
         panels.mark(&mut screens);
-        assert_eq!(screens[0].panel[Side::Left as usize], Some((CAL, false)));
-        let (other, _) = screens[0].panel[Side::Right as usize].unwrap();
-        assert_eq!(other, BOOK);
+        assert_eq!(
+            screens[0].panel[Side::Left as usize],
+            vec![(CAL, false), (BOOK, false)]
+        );
+        assert!(!panels.opens_immediately(&screens));
     }
 }
 
@@ -656,11 +1129,18 @@ fn a_missing_monitor_and_its_return() {
     h.screens(vec![main(), second()]);
     assert_eq!(h.edge(CAL), Some(("B".into(), Side::Left)));
     assert_eq!(h.edge(BOOK), Some(("B".into(), Side::Right)));
-    // The same side is taken: the other one.
+    // Two panels borrow the same side until the other monitor returns.
+    h.p.app.desktop.panels.at_once = true;
     h.put(BOOK, main(), Side::Left);
     h.screens(vec![main()]);
     assert_eq!(h.edge(BOOK), Some(("A".into(), Side::Left)));
-    assert_eq!(h.edge(CAL), Some(("A".into(), Side::Right)));
+    assert_eq!(h.edge(CAL), Some(("A".into(), Side::Left)));
+    assert!(!h
+        .p
+        .app
+        .desktop
+        .panels
+        .opens_immediately(&h.p.app.edge_screens()));
     // No edge is long enough: windows, until there is one again.
     let mut flat = main();
     flat.work.max.y = 100.;
@@ -892,34 +1372,23 @@ fn the_edges_are_chosen_in_the_picture_of_the_settings() {
     h.p.app.desktop.settings_tab = crate::settings::EDGE;
     h.p.settle(0.3);
     let page = crate::ui::main_viewport();
-    let whose = |h: &mut Hand, name: &str| {
-        // "스티커" is the title of a group, too: the choice is beside this.
-        let beside = if name == "스티커" { 50. } else { 0. };
-        let name = if beside > 0. { "캘린더" } else { name };
-        let at = h.p.text(page, name).unwrap();
-        h.p.click(page, at - vec2(beside, 0.));
-    };
     let at = |id: &str, side| Some((id.to_owned(), side));
 
-    whose(&mut h, "캘린더");
-    h.p.press(page, "모니터 1 위쪽");
-    assert!(!h.p.app.panel_hides(CAL), "left and right only");
-    h.p.press(page, "모니터 1 왼쪽");
+    assert!(h.p.find(page, "모니터 1 위쪽 캘린더").is_none());
+    h.p.press(page, "모니터 1 왼쪽 캘린더");
     assert_eq!(h.edge(CAL), at("A", Side::Left));
     assert!(
         !h.p.app.desktop.edge.enabled,
         "the memos have their own switch"
     );
-    whose(&mut h, "수첩");
-    h.p.press(page, "모니터 1 왼쪽");
-    assert_eq!(h.edge(BOOK), None, "the calendar is there");
-    h.p.press(page, "모니터 2 오른쪽");
+    h.p.press(page, "모니터 1 왼쪽 수첩");
+    assert_eq!(h.edge(BOOK), at("A", Side::Left), "share with the calendar");
+    h.p.press(page, "모니터 2 오른쪽 수첩");
     assert_eq!(h.edge(BOOK), at("B", Side::Right));
-    h.p.press(page, "모니터 1 오른쪽");
+    h.p.press(page, "모니터 1 오른쪽 수첩");
     assert_eq!(h.edge(BOOK), at("A", Side::Right), "it moves there");
 
     // The memos: not where a panel is.
-    whose(&mut h, "스티커");
     h.p.press(page, "모니터 1 왼쪽");
     assert!(!h.p.app.desktop.edge.enabled);
     h.p.press(page, "모니터 1 위쪽");
@@ -941,15 +1410,14 @@ fn the_edges_are_chosen_in_the_picture_of_the_settings() {
     assert!(!h.open(CAL));
 
     // Pressed again it is let go: closed, as it was before.
-    whose(&mut h, "캘린더");
-    h.p.press(page, "모니터 1 왼쪽");
+    h.p.press(page, "모니터 1 왼쪽 캘린더");
     assert!(!h.p.app.panel_hides(CAL) && !h.open(CAL));
     // One that is open hides at once, and is a window again then.
     h.p.app.show_calendar();
     h.p.settle(0.2);
-    h.p.press(page, "모니터 2 왼쪽");
+    h.p.press(page, "모니터 2 왼쪽 캘린더");
     assert!(h.edge(CAL) == at("B", Side::Left) && !h.open(CAL));
-    h.p.press(page, "모니터 2 왼쪽");
+    h.p.press(page, "모니터 2 왼쪽 캘린더");
     assert!(!h.p.app.panel_hides(CAL) && h.open(CAL));
     assert_eq!(h.p.trouble(), Vec::<String>::new());
 }
@@ -972,7 +1440,7 @@ fn the_settings_of_the_edges_open_from_a_panel() {
     h.p.give_keys(Some(page));
     h.away(2.);
     assert!(h.open(BOOK), "it is about this window");
-    h.p.press(page, "모니터 1 오른쪽");
+    h.p.press(page, "모니터 1 오른쪽 수첩");
     assert_eq!(h.edge(BOOK), Some(("A".into(), Side::Right)));
     // What is chosen can be tried while the page is still open: it belongs to
     // the window that was, not to the new one.

@@ -41,6 +41,7 @@ fn step_with_hit(app: &mut App, state: &mut Runtime, time: f64, pos: Pos2, hit: 
                 down: false,
                 front: None,
             },
+            |_| false,
         );
     });
 }
@@ -51,6 +52,29 @@ fn runtime() -> Runtime {
     }
 }
 
+#[test]
+fn a_fullscreen_window_blocks_the_synthetic_pointer_until_it_leaves() {
+    let mut app = sample();
+    let mut state = runtime();
+    let ctx = egui::Context::default();
+    let _ = ctx.run(Default::default(), |ctx| {
+        app.edge_input(
+            ctx,
+            &mut state,
+            1.,
+            Pointer {
+                pos: pos2(110., 0.),
+                hit: None,
+                down: false,
+                front: None,
+            },
+            |_| true,
+        );
+    });
+    assert!(state.lane.is_none());
+    step(&mut app, &mut state, 1.3, 112., 0.);
+    assert!(state.lane.is_some());
+}
 #[test]
 fn physical_thresholds_and_corner_exclusions_are_half_open() {
     let cfg = Settings::default();
@@ -87,7 +111,24 @@ fn config_accepts_old_data_clamps_inputs_and_keeps_independent_shapes() {
     assert_eq!(rec.edge, Settings::default());
     let cfg:Settings=serde_json::from_str(r#"{"manual":true,"sides":[190,18],"ends":[20,230],"wake_px":0,"drop_px":150,"show_title":false}"#).unwrap();
     let cfg = cfg.normalized();
-    assert_eq!((cfg.wake_px, cfg.drop_px), (1, 100));
+    assert_eq!((cfg.wake_px, cfg.drop_px), (1, 150));
+    assert_eq!(Settings::default().drop_px, 100);
+    let mut max = cfg;
+    (max.drop_px, max.wake_px) = (255, 255);
+    let max = max.normalized();
+    assert_eq!((max.wake_px, max.drop_px), (100, 200));
+    let saved = serde_json::to_string(&max).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Settings>(&saved)
+            .unwrap()
+            .normalized(),
+        max
+    );
+    assert_eq!(
+        display().zone(pos2(199., 350.), max.drop_px.into()),
+        Some(Side::Left)
+    );
+    assert_eq!(display().zone(pos2(200., 350.), max.drop_px.into()), None);
     assert!(!cfg.show_title);
     assert_eq!(cfg.size(Side::Left), vec2(190., 18.));
     assert_eq!(cfg.size(Side::Bottom), vec2(20., 230.));
@@ -172,6 +213,7 @@ fn preview_popup_and_click_cannot_wake_a_dormant_edge() {
                 down: true,
                 front: None,
             },
+            |_| false,
         )
     });
     assert!(state.lane.is_none());
@@ -635,21 +677,30 @@ fn the_sides_of_every_monitor_can_be_clicked_in_the_picture() {
         s.full = s.full.translate(vec2(1200. * k as f32, 0.));
     }
     screens[1].off[Side::Bottom as usize] = true;
-    screens[0].panel[Side::Left as usize] = Some((Panel::Calendar, false));
-    screens[2].panel[Side::Right as usize] = Some((Panel::Notebook, false));
-    // Three monitors in a small window have small pictures.
+    screens[0].panel[Side::Left as usize].push((Panel::Calendar, false));
+    screens[2].panel[Side::Right as usize].push((Panel::Notebook, false));
+    // The outer strips and the six inner targets have separate hit areas.
     for width in [330., 700.] {
-        for whose in [None, Some(Panel::Calendar), Some(Panel::Notebook)] {
+        for whose in [
+            None,
+            Some(Panel::Calendar),
+            Some(Panel::Notebook),
+            Some(Panel::Folders),
+        ] {
             for (k, s) in screens.iter().enumerate() {
                 for side in Side::ALL {
-                    let owner = s.panel[side as usize].map(|p| p.0);
-                    let can = match whose {
-                        None => owner.is_none(),
-                        Some(p) => side.vertical() && owner.is_none_or(|o| o == p),
-                    };
-                    let what = format!("{width} {whose:?} {k} {side:?}");
+                    if whose.is_some() && !side.vertical() {
+                        continue;
+                    }
+                    let can = whose.is_some() || s.panel[side as usize].is_empty();
+                    use super::settings::Target;
+                    let target = whose.map_or(Target::Stickers, Target::One);
                     let got = pressed_in_picture(&screens, width, whose, k, side);
-                    assert_eq!(got, can.then_some((k, side)), "{what}");
+                    assert_eq!(
+                        got,
+                        can.then_some((k, side, target)),
+                        "{width} {whose:?} {k} {side:?}"
+                    );
                 }
             }
         }
@@ -662,19 +713,19 @@ fn pressed_in_picture(
     whose: Option<super::panel::Panel>,
     k: usize,
     side: Side,
-) -> Option<(usize, Side)> {
+) -> Option<(usize, Side, super::settings::Target)> {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let look = super::settings::Look {
-        panel: whose,
+        highlight: None,
         stickers: true,
-        colors: [egui::Color32::RED; 2],
+        colors: [egui::Color32::RED; 3],
     };
     let draw = |events: Vec<egui::Event>| {
         let mut clicked = None;
         let out = ctx.run(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 400.))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 600.))),
                 events,
                 ..Default::default()
             },
@@ -689,10 +740,13 @@ fn pressed_in_picture(
         (clicked, out.platform_output.accesskit_update.unwrap().nodes)
     };
     let (_, nodes) = draw(vec![]);
-    let name = format!("모니터 {} {}", k + 1, side.name());
+    let mut name = format!("모니터 {} {}", k + 1, side.name());
+    if let Some(panel) = whose {
+        name.push_str(&format!(" {}", panel.name()));
+    }
     let node = nodes
         .iter()
-        .find(|(_, n)| n.label().is_some_and(|l| l.starts_with(&name)))
+        .find(|(_, n)| n.label() == Some(name.as_str()))
         .unwrap_or_else(|| panic!("{name}"));
     let b = node.1.bounds().unwrap();
     let size = vec2((b.x1 - b.x0) as f32, (b.y1 - b.y0) as f32);

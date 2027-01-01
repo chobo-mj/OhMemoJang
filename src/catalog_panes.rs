@@ -1503,6 +1503,14 @@ impl App {
                 self.revamp_select(node, true);
             }
             r.context_menu(|ui| {
+                self.list_create_items(
+                    ui,
+                    match node {
+                        Location::Folder(f) => Place::General(f),
+                        Location::Project(b) => Place::Project(b, false),
+                    },
+                );
+                ui.separator();
                 let (icon, label) = match section {
                     Section::Favorites => (Icon::Star, "즐겨찾기 해제"),
                     _ => (Icon::Close, "최근 목록에서 지우기"),
@@ -1814,6 +1822,7 @@ impl App {
             self.toast = "프로젝트가 바뀌어 상태를 바꾸지 않았어요".into();
             return;
         }
+        let completed = self.catalog.nav.completed_projects.get(&project).copied();
         let old = self.catalog.nav.set_status(project, status);
         let name = self.data.projects[project].clone();
         self.toast = format!("‘{name}’ 프로젝트 상태 · {}", status.title());
@@ -1823,6 +1832,7 @@ impl App {
                 super::undo::ViewUndo::Status {
                     project,
                     status: old,
+                    completed,
                 },
             )));
         }
@@ -1928,6 +1938,12 @@ impl App {
 
     /// The project-completion warning and the group-note dialog.
     pub(super) fn revamp_nav_dialogs(&mut self, ctx: &egui::Context, index: &Index) {
+        if !self.catalog.panel_dialog {
+            self.project_status_dialog(ctx);
+        }
+        self.group_note_dialog(ctx, index);
+    }
+    pub(super) fn project_status_dialog(&mut self, ctx: &egui::Context) {
         if let Some(dialog) = self.catalog.revamp.status_dialog.take() {
             let name = self
                 .data
@@ -1969,6 +1985,8 @@ impl App {
                 None => {}
             }
         }
+    }
+    fn group_note_dialog(&mut self, ctx: &egui::Context, index: &Index) {
         if let Some(mut dialog) = self.catalog.revamp.note_dialog.take() {
             let mut open = true;
             let mut done = None;
@@ -3365,6 +3383,45 @@ pub(super) mod tests {
         app.catalog.revamp.folder_unfiled_open = false;
         app.revamp_shown(today());
         assert_eq!(app.catalog.selected, Some(3));
+    }
+
+    #[test]
+    fn group_menu_places_the_new_sticker_where_the_pointer_was() {
+        for (tab, name) in [(FOLDER_TAB, "A"), (PROJECT_TAB, "알파")] {
+            let mut app = app();
+            app.catalog.tab = tab;
+            app.catalog.folder_selected = Some(4);
+            app.catalog.project_branch = Some(ProjectBranch::Project(1));
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let out = run(&mut app, &ctx, 1200., vec![]);
+            let pos = text_at(&out, name);
+            for pressed in [true, false] {
+                run(
+                    &mut app,
+                    &ctx,
+                    1200.,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Secondary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
+            let out = run(&mut app, &ctx, 1200., vec![]);
+            let id = app.data.notes.len();
+            click(&mut app, &ctx, 1200., button(&out, "새 스티커").center());
+            assert!(app.sticker_seen(id));
+            if tab == FOLDER_TAB {
+                assert_eq!(app.catalog.assignments.get(&id), Some(&0));
+            } else {
+                assert_eq!(app.data.notes[id].project, Some(0));
+            }
+        }
     }
 
     #[test]

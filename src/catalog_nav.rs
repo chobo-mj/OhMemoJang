@@ -808,6 +808,7 @@ pub(super) fn apply_builtin(k: usize, nav: &mut NavPrefs) {
 
 /// Keys of the sections in the saved view record.
 pub(super) const NAV_KEYS: [&str; 2] = ["project_nav", "folder_nav"];
+const COMPLETED_PROJECTS: &str = "project_completed";
 pub(super) const STATUSES: &str = "project_status";
 pub(super) const GROUP_NOTES: &str = "group_notes";
 pub(super) const PRESETS: &str = "view_presets";
@@ -820,6 +821,7 @@ pub(crate) struct NavStore {
     pub(super) views: [NavPrefs; 2],
     /// Project status codes by project ID (absent: 진행 중).
     pub(super) statuses: BTreeMap<usize, u8>,
+    pub(super) completed_projects: BTreeMap<usize, chrono::NaiveDateTime>,
     pub(super) notes: BTreeMap<NodeKey, GroupNote>,
     pub(super) presets: Vec<Preset>,
     /// Recent move destinations, newest first (folders and projects).
@@ -904,6 +906,12 @@ impl NavStore {
                 .filter(|&(id, code)| id < counts.projects && code != 0)
                 .collect();
         }
+        if let Some(list) = take::<Vec<(usize, chrono::NaiveDateTime)>>(extra, COMPLETED_PROJECTS) {
+            store.completed_projects = list
+                .into_iter()
+                .filter(|(p, _)| store.status(*p) == ProjectStatus::Done)
+                .collect();
+        }
         if let Some((notes, raw)) = take_list::<(NodeKey, GroupNote)>(extra, GROUP_NOTES) {
             store.notes = notes
                 .into_iter()
@@ -961,6 +969,13 @@ impl NavStore {
                 }
             }
         }
+        if !self.completed_projects.is_empty() {
+            if let Ok(value) =
+                serde_json::to_value(self.completed_projects.iter().collect::<Vec<_>>())
+            {
+                map.insert(COMPLETED_PROJECTS.into(), value);
+            }
+        }
         if !self.statuses.is_empty() {
             if let Ok(value) = serde_json::to_value(self.statuses.iter().collect::<Vec<_>>()) {
                 map.insert(STATUSES.into(), value);
@@ -1008,6 +1023,14 @@ impl NavStore {
     /// Set a project's status; returns the previous one.
     pub(super) fn set_status(&mut self, project: usize, status: ProjectStatus) -> ProjectStatus {
         let old = self.status(project);
+        if old != status {
+            if status == ProjectStatus::Done {
+                self.completed_projects
+                    .insert(project, chrono::Local::now().naive_local());
+            } else {
+                self.completed_projects.remove(&project);
+            }
+        }
         if status == ProjectStatus::Active {
             self.statuses.remove(&project);
         } else {
@@ -1130,7 +1153,13 @@ impl NavStore {
             return;
         }
         if let Some(code) = self.statuses.remove(&source) {
-            self.statuses.entry(target).or_insert(code);
+            if let std::collections::btree_map::Entry::Vacant(slot) = self.statuses.entry(target) {
+                slot.insert(code);
+                if let Some(time) = self.completed_projects.get(&source).copied() {
+                    self.completed_projects.insert(target, time);
+                }
+            }
+            self.completed_projects.remove(&source);
         }
         if let Some(note) = self.notes.remove(&NodeKey::Project(source)) {
             self.notes.entry(NodeKey::Project(target)).or_insert(note);
@@ -1305,6 +1334,19 @@ mod tests {
         assert_eq!(order(3, &notes), [2, 0, 1, 3]);
     }
 
+    #[test]
+    fn project_done_time_survives_reopening_and_does_not_duplicate() {
+        let mut store = NavStore::default();
+        store.set_status(0, ProjectStatus::Done);
+        let t = store.completed_projects[&0];
+        let mut map = Map::new();
+        store.write(&mut map);
+        let mut store = NavStore::read(&mut map, counts());
+        store.set_status(0, ProjectStatus::Done);
+        assert_eq!(store.completed_projects[&0], t);
+        store.set_status(0, ProjectStatus::Waiting);
+        assert!(store.completed_projects.is_empty());
+    }
     #[test]
     fn saved_sections_read_leniently_drop_stale_ids_and_keep_the_rest() {
         let mut extra: Map = serde_json::from_value(serde_json::json!({

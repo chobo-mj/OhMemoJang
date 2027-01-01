@@ -231,6 +231,23 @@ impl Program {
         self.button(window, at, false);
         self.settle(0.1);
     }
+    pub fn right_click(&mut self, window: ViewportId, pos: Pos2) {
+        self.give_keys(Some(window));
+        self.point(window, pos);
+        for pressed in [true, false] {
+            self.send(
+                window,
+                vec![Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: Default::default(),
+                }],
+            );
+            self.frame();
+        }
+        self.settle(0.3);
+    }
     /// Clicks what has this name.
     pub fn press(&mut self, window: ViewportId, name: &str) {
         self.settle(0.1);
@@ -418,6 +435,178 @@ impl Drop for Program {
 
 fn program() -> Program {
     Program::new(App::sample(Local::now().date_naive()))
+}
+
+fn scroll_to_bottom(p: &mut Program, window: ViewportId, at: Pos2) {
+    p.send(
+        window,
+        vec![
+            Event::PointerMoved(at),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0., -9000.),
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    p.settle(0.7);
+}
+
+#[test]
+fn sticker_body_menu_stars_the_correct_memo_and_can_reverse_it() {
+    let mut p = program();
+    let i = p.app.new_sticker();
+    let window = crate::studio::viewport(i);
+    p.app.data.notes[i].body = "중요 표시를 확인하는 본문".into();
+    p.settle(0.5);
+    for (action, expected) in [("중요 메모 등록", true), ("중요 메모 해제", false)] {
+        p.right_click(window, egui::pos2(80., 100.));
+        let menu = p
+            .windows()
+            .into_iter()
+            .find(|w| p.find(w.0, action).is_some())
+            .expect("star on body menu")
+            .0;
+        p.press(menu, action);
+        assert_eq!(p.app.data.notes[i].starred, expected);
+    }
+}
+
+#[test]
+fn roster_cycles_without_filtering_and_refresh_text_keeps_the_button_row_still() {
+    let mut p = program();
+    let main = main_viewport();
+    p.app.open_page(5);
+    p.settle(0.4);
+    p.resize(main, Vec2::new(1400., 900.));
+    p.settle(0.4);
+    let basis = p.app.desktop.calendar_basis;
+    let roster = p.text(main, "근무자").unwrap();
+    let date = p.text(main, "작성일").unwrap();
+    assert!(roster.x < date.x && (roster.y - date.y).abs() < 4.);
+    p.app.cal.roster_updated = Some(
+        NaiveDate::from_ymd_opt(2026, 12, 23)
+            .unwrap()
+            .and_hms_opt(11, 30, 0)
+            .unwrap(),
+    );
+    p.settle(0.4);
+    assert_eq!(p.text(main, "작성일"), Some(date));
+    assert_eq!(p.text(main, "근무자"), Some(roster));
+    assert!(p.text(main, "근무표갱신 시간 12/23 11시 30분").unwrap().y > date.y);
+    for i in [1, 2, 0] {
+        p.click(main, roster);
+        assert_eq!(p.app.cal.roster_mode, i);
+        assert_eq!(p.app.desktop.calendar_basis, basis);
+    }
+}
+
+#[test]
+fn crowded_calendar_opens_the_last_hidden_sticker_in_both_windows() {
+    let calendar = ViewportId::from_hash_of("calendar");
+    for owner in [main_viewport(), calendar] {
+        let mut p = program();
+        let day = NaiveDate::from_ymd_opt(2026, 11, 10).unwrap();
+        p.app.day = day.succ_opt().unwrap();
+        p.app.month = day.with_day(1).unwrap();
+        p.app.prefs.cal_hide_done = true;
+        p.app.data.notes = (0..32)
+            .map(|i| {
+                let mut n = Note::new(&format!("약속 {i}"), Some(day), i);
+                n.untimed = true;
+                n.done = i == 31;
+                n
+            })
+            .collect::<Vec<_>>()
+            .into();
+        if owner == calendar {
+            p.app.cal.horizontal = true;
+            p.app.show_calendar();
+        } else {
+            p.app.open_page(5);
+        }
+        p.settle(0.5);
+        p.resize(
+            owner,
+            if owner == calendar {
+                Vec2::new(680., 720.)
+            } else {
+                Vec2::new(1400., 900.)
+            },
+        );
+        p.settle(0.3);
+        let (label, at) = p.windows.borrow().texts[&owner]
+            .iter()
+            .find(|(s, _)| s.starts_with('+') && s.contains('개'))
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            label.ends_with("더보기"),
+            owner == main_viewport(),
+            "{label}"
+        );
+        let hidden = label[1..]
+            .split('개')
+            .next()
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        p.click(owner, at.center());
+        assert_eq!(p.app.day, day);
+        let (menu, _, size) = p
+            .windows()
+            .into_iter()
+            .find(|w| w.1 == "메모 메뉴")
+            .expect("more menu");
+        assert!(p
+            .text(menu, &format!("11월 10일 · 메모 {hidden}개"))
+            .is_some());
+        assert!(p.text(menu, "약속 0").is_none());
+        assert!(p.text(menu, &format!("약속 {}", 31 - hidden)).is_some());
+        scroll_to_bottom(&mut p, menu, (size * 0.5).to_pos2());
+        assert!(p.text(menu, "약속 31").is_none());
+        let last = p.text(menu, "약속 30").expect("last memo");
+        assert!(last.y < size.y, "{last:?} {size:?}");
+        if owner == calendar {
+            p.right_click(menu, last);
+            let open = p.text(menu, "스티커로 열기").expect("actions in overflow");
+            p.click(menu, open);
+        } else {
+            p.click(menu, last);
+        }
+        assert!(p.app.sticker_seen(30));
+        assert!(!p.windows().iter().any(|w| w.0 == menu));
+        assert_eq!(p.app.data.notes.len(), 32);
+        assert!(p.app.range_drag.is_none());
+    }
+}
+
+#[test]
+fn crowded_alarms_can_answer_the_last_without_dismissing_the_first() {
+    let mut p = program();
+    let popup = ViewportId::from_hash_of("alarm_popup");
+    p.app.desktop.popup = true;
+    p.app.desktop.mute = false;
+    let now = Local::now().naive_local();
+    p.app.data.notes = (0..9)
+        .map(|i| {
+            let mut n = Note::new(&format!("알림 {i}"), None, i);
+            n.reminder = Some(now - chrono::Duration::minutes(1));
+            n
+        })
+        .collect::<Vec<_>>()
+        .into();
+    p.settle(0.3);
+    assert_eq!(p.app.alarms.due.len(), 9);
+    scroll_to_bottom(&mut p, popup, Pos2::new(100., 160.));
+    let last = p.text(popup, "알림 8").expect("last alarm");
+    let confirm = p
+        .find_all(popup, "확인")
+        .into_iter()
+        .find(|at| (at.y - last.y).abs() < 22.)
+        .expect("last confirm");
+    p.click(popup, confirm);
+    assert_eq!(p.app.alarms.due, (0..8).collect::<Vec<_>>());
 }
 
 /// The harness itself: a window that asks again and again is seen.

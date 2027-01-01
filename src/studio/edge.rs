@@ -169,9 +169,9 @@ pub(crate) struct Screen {
     pub(crate) primary: bool,
     /// Sides on which nothing is hidden, in the order of [`Side`].
     off: [bool; 4],
-    /// The calendar or the notebook that hides on a side, in the same order;
+    /// Panels on each side, in the same order as Side,
     /// with whether it is there only while its own monitor is missing.
-    panel: [Option<(Panel, bool)>; 4],
+    panel: [Vec<(Panel, bool)>; 4],
 }
 
 /// The scale of the main monitor.
@@ -196,13 +196,12 @@ impl Screen {
             scale,
             primary: true,
             off: [false; 4],
-            panel: [None; 4],
+            panel: Default::default(),
         }
     }
-    /// Memos can be hidden on this side: chosen in the settings, not that of
-    /// the calendar or the notebook, and long enough.
+    /// Stickers need an enabled side with enough room and no panels.
     fn takes(&self, side: Side) -> bool {
-        !self.off[side as usize] && self.panel[side as usize].is_none() && self.long_enough(side)
+        !self.off[side as usize] && self.panel[side as usize].is_empty() && self.long_enough(side)
     }
     /// For a tab between the corners.
     fn long_enough(&self, side: Side) -> bool {
@@ -471,7 +470,7 @@ fn recover_lanes(
             continue;
         };
         // Taken only for now, too: by a panel whose own monitor is missing.
-        let guest = |s: &Screen| s.panel[d.side as usize].is_some_and(|p| p.1);
+        let guest = |s: &Screen| s.panel[d.side as usize].iter().any(|p| p.1);
         if own.is_none_or(guest) && d.home.is_none() {
             d.home = Some((d.monitor.clone(), d.side, d.order));
         }
@@ -737,7 +736,7 @@ impl Runtime {
 /// whatever is switched off on them.
 fn same_screens(now: &[Screen], known: &[Screen]) -> bool {
     let same = |(now, known): (&Screen, &Screen)| {
-        let (off, panel) = (known.off, known.panel);
+        let (off, panel) = (known.off, known.panel.clone());
         Screen {
             off,
             panel,
@@ -819,6 +818,42 @@ impl App {
             false
         }
     }
+    pub(crate) fn memo_in_tab(&self, i: usize) -> bool {
+        self.studio
+            .windows
+            .get(&i)
+            .is_some_and(|w| w.open && w.dock.is_some())
+    }
+
+    pub(crate) fn toggle_list_edge(
+        &mut self,
+        ctx: &egui::Context,
+        i: usize,
+        day: Option<chrono::NaiveDate>,
+    ) {
+        let take = self.memo_in_tab(i);
+        if !take && !self.desktop.edge.enabled {
+            self.settings_here(ctx, crate::settings::EDGE);
+            return;
+        }
+        if !take && (self.data.notes[i].topmost || !self.extra.note_visible(&self.data.notes[i])) {
+            return;
+        }
+        self.open_sticker(i, day);
+        if let Some(mut w) = self.studio.windows.remove(&i) {
+            if take {
+                self.take_out_of_tab(&mut w);
+            } else {
+                self.dock_on_arrange_monitor(&mut w, ctx);
+                if w.dock.is_some() {
+                    w.put_away(false);
+                    w.focus = false;
+                }
+            }
+            self.studio.windows.insert(i, w);
+        }
+    }
+
     /// Hides a memo on the nearest side that takes one: on the monitor
     /// chosen for arranging, or the one it is on.
     pub(super) fn dock_on_arrange_monitor(&mut self, w: &mut Window, ctx: &egui::Context) {
@@ -948,7 +983,7 @@ impl App {
         self.follow_monitors(root, &mut state);
         if let Some(sample) = native::look() {
             if any {
-                self.edge_input(root, &mut state, now, sample);
+                self.edge_input(root, &mut state, now, sample, native::screen_taken);
             } else {
                 state.dismiss();
             }
@@ -1037,6 +1072,8 @@ impl App {
                     .get(i)
                     .is_some_and(|n| n.document.rename.is_some())
             })
+            || self.catalog.list_name.is_some()
+|| self.panel_dialog_open()
             || self.desktop.project_popup
             || self.desktop.schedule.is_some()
             || self.desktop.reminder_target.is_some()
@@ -1080,7 +1117,15 @@ impl App {
         target(&state.screens, p, cfg.drop_px)
     }
 
-    fn edge_input(&mut self, root: &egui::Context, state: &mut Runtime, now: f64, sample: Pointer) {
+    fn edge_input(
+        &mut self,
+        root: &egui::Context,
+        state: &mut Runtime,
+        now: f64,
+        sample: Pointer,
+        // Simulated desktops must not depend on a fullscreen window on the real monitor.
+        screen_taken: impl FnOnce(Pos2) -> bool,
+    ) {
         let cfg = self.desktop.edge;
         self.hide_unused(root, state, now, &sample);
         let Pointer {
@@ -1115,7 +1160,7 @@ impl App {
             || (state.drag.is_none() && (state.main_blocked || state.main_hovered || down));
         // Not over a presentation or a video that fills the screen.
         let wake = target(&state.screens, p, cfg.wake_px)
-            .filter(|_| state.lane.is_some() || !native::screen_taken(p));
+            .filter(|_| state.lane.is_some() || !screen_taken(p));
         if state.blocked_at.is_some_and(|at| at != p) {
             state.blocked_at = None;
         }

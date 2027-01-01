@@ -283,6 +283,9 @@ pub struct TabRec {
     /// (text color, highlighter) of each span, in `spans` order; empty in
     /// saves from before colors.
     pub span_colors: Vec<(u8, u8)>,
+    /// Optional parallel list, indexed like span_colors. Old documents inherit.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub span_sizes: Vec<u8>,
     pub blocks: Vec<BlockRec>,
 }
 
@@ -899,6 +902,11 @@ fn tab_rec(t: &Tab) -> TabRec {
             .iter()
             .map(|s| (s.range.start, s.range.end, format_bits(&s.format)))
             .collect(),
+        span_sizes: if t.spans.iter().any(|s| s.format.size_pt != 0) {
+            t.spans.iter().map(|s| s.format.size_pt).collect()
+        } else {
+            vec![]
+        },
         span_colors: if t
             .spans
             .iter()
@@ -1044,6 +1052,12 @@ fn tab_from(r: &TabRec) -> Tab {
             .enumerate()
             .map(|(k, &(a, b, f))| {
                 let mut format = bits_format(f);
+                format.size_pt = r
+                    .span_sizes
+                    .get(k)
+                    .copied()
+                    .filter(|pt| (6..=48).contains(pt))
+                    .unwrap_or_default();
                 if let Some(&(c, h)) = r.span_colors.get(k) {
                     format.color = c.min(crate::composer::TEXT_COLORS.len() as u8 - 1);
                     format.highlight = h.min(crate::composer::HIGHLIGHTS.len() as u8 - 1);
@@ -3529,6 +3543,7 @@ mod tests {
             range: 1..3,
             format: Format {
                 highlight: 1,
+                size_pt: 19,
                 color: 4,
                 ..Default::default()
             },

@@ -394,13 +394,27 @@ impl App {
         hidden: bool,
     ) -> (String, usize) {
         let done = self.completed_between(from, to, hidden);
+        let finished = self.completed_projects_between(from, to, hidden);
+        let total = done.len() + finished.len();
         let mut out = format!("# 업무일지 {from} ~ {to}\n\n");
         let _ = writeln!(
             out,
             "이 기간에 완료한 일을 완료한 순서로 적었어요. 제목마다 완료한 일 하나예요.\n"
         );
         let now = Local::now().format("%Y-%m-%d %H:%M");
-        let _ = writeln!(out, "- 내보낸 때: {now}\n- 완료한 일: {}건", done.len());
+        let _ = writeln!(out, "- 내보낸 때: {now}\n- 완료한 일: {}건", total);
+        if !finished.is_empty() {
+            out += "\n## 완료한 프로젝트\n\n";
+            for (p, t) in finished {
+                let _ = writeln!(
+                    out,
+                    "- {} · {}",
+                    t.format("%Y-%m-%d %H:%M"),
+                    line(&self.data.projects[p])
+                );
+            }
+            out += "\n## 완료한 메모\n";
+        }
         // Projects by how much was done in them.
         let mut projects: Vec<(String, usize, NaiveDate, NaiveDate)> = vec![];
         for (i, _, t) in &done {
@@ -472,7 +486,7 @@ impl App {
                 self.other_comments(&mut out, *i);
             }
         }
-        (out, done.len())
+        (out, total)
     }
 
     pub(crate) fn journal_export_window(&mut self, ctx: &egui::Context) {
@@ -480,8 +494,10 @@ impl App {
             return;
         };
         let today = Local::now().date_naive();
-        let all = self.completed_between(x.from, x.to, true).len();
-        let shown = self.completed_between(x.from, x.to, false).len();
+        let all = self.completed_between(x.from, x.to, true).len()
+            + self.completed_projects_between(x.from, x.to, true).len();
+        let shown = self.completed_between(x.from, x.to, false).len()
+            + self.completed_projects_between(x.from, x.to, false).len();
         let count = if x.hidden { all } else { shown };
         let (mut open, mut copy) = (true, false);
         let size = [320., if all > shown { 452. } else { 424. }];

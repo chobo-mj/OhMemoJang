@@ -34,6 +34,7 @@ fn look(fonts: &Fonts) -> Look {
     let bold = FontFamily::Name("맑은 고딕 Bold".into());
     let bold = Some(bold).filter(|bold| fonts.families().contains(bold));
     Look {
+        zoom: 1.,
         spans: vec![],
         font: FontId::proportional(14.),
         bold_font: FontId::new(14., bold.unwrap_or_default()),
@@ -184,6 +185,7 @@ fn some_spans(rng: &mut Rng, chars: usize) -> Vec<Span> {
         Span {
             range: a..b,
             format: Format {
+                size_pt: 0,
                 bold: bits & 1 != 0,
                 italic: bits & 2 != 0,
                 underline: bits & 4 != 0,
@@ -240,6 +242,27 @@ fn edit(rng: &mut Rng, text: &mut String) {
 
 /// Texts, formats and widths of every kind, changed step by step the way
 /// they are while a memo is written and its window is resized.
+#[test]
+fn inline_point_sizes_survive_zoom_and_reflow() {
+    let fonts = fonts(1.);
+    let mut look = look(&fonts);
+    look.spans.push(Span {
+        range: 1..3,
+        format: Format {
+            size_pt: 18,
+            ..Default::default()
+        },
+    });
+    let mut flow = Flow::default();
+    for z in [1., 2., 0.75] {
+        look.zoom = z;
+        look.font.size = 14. * z;
+        let g = flow.galley(&fonts, "가나다라", &look, 200.);
+        assert_eq!(g.job.sections[0].format.font_id.size, 14. * z);
+        assert_eq!(g.job.sections[1].format.font_id.size, 24. * z);
+    }
+}
+
 #[test]
 fn rows_and_letters_are_where_egui_puts_them() {
     let rounds = if cfg!(debug_assertions) { 500 } else { 12_000 };
@@ -632,6 +655,7 @@ fn a_long_memo_at_two_widths() {
     let chars = doc.tabs[0].body.chars().count();
     for (n, at) in (0..chars - 20).step_by(31).enumerate() {
         let format = Format {
+            size_pt: 0,
             bold: n % 3 == 0,
             italic: n % 4 == 1,
             underline: n % 3 == 1,

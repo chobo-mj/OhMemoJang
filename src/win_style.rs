@@ -395,8 +395,8 @@ impl Drop for ForegroundWatch {
 
 #[cfg(windows)]
 pub use desk::{
-    desktop_foreground, desktop_is_raised, is_desktop_sticker_visible, keep_desktop_sticker,
-    release_desktop_sticker,
+    desktop_foreground, desktop_is_raised, is_desktop_sticker_visible, keep_above_panel,
+    keep_desktop_sticker, release_desktop_sticker,
 };
 
 #[cfg(windows)]
@@ -513,6 +513,16 @@ mod desk {
     }
 
     const STAY: u32 = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+
+    /// Only reorder inside the topmost group. The viewport controls membership.
+    pub fn keep_above_panel(window: isize, panel: isize) {
+        unsafe {
+            let h = window as HWND;
+            if topmost(h) && topmost(panel as HWND) && above(panel as HWND, h) {
+                SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, STAY);
+            }
+        }
+    }
 
     /// Marks a window that keeps its place in the stacking order whatever
     /// would raise it: a click, or a menu or dialog that belongs to it. The
@@ -1059,6 +1069,26 @@ pub(crate) mod tests {
         for &h in windows {
             unsafe { DestroyWindow(h) };
         }
+    }
+
+    #[test]
+    fn carried_sticker_can_pass_a_new_topmost_notebook_without_a_permanent_pin() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_NOTOPMOST, HWND_TOPMOST};
+        let _guard = alone();
+        let [panel, sticker] = stack(true);
+        unsafe {
+            SetWindowPos(sticker, HWND_TOPMOST, 0, 0, 0, 0, FLAGS);
+            SetWindowPos(panel, HWND_TOPMOST, 0, 0, 0, 0, FLAGS);
+        }
+        super::keep_above_panel(sticker as isize, panel as isize);
+        let above = next(sticker) == panel;
+        unsafe {
+            SetWindowPos(sticker, HWND_NOTOPMOST, 0, 0, 0, 0, FLAGS);
+        }
+        super::keep_above_panel(sticker as isize, panel as isize);
+        let pinned = super::on_top(sticker as isize);
+        close(&[panel, sticker]);
+        assert!(above && !pinned);
     }
 
     #[test]

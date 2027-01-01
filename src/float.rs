@@ -105,6 +105,38 @@ pub fn keep_open(ui: &egui::Ui) {
         .data_mut(|d| d.insert_temp(Id::new("float_keep_open"), true));
 }
 
+/// Give a menu's keyboard back only when no destination asked for it this
+/// frame. Commands for different windows run in viewport order, so sending
+/// both Focus commands can bury the new window behind the menu's owner.
+#[derive(Clone, Copy, Default)]
+enum Focus {
+    Return(egui::ViewportId),
+    #[default]
+    Claimed,
+}
+
+fn focus_key() -> Id {
+    Id::new("menu_focus")
+}
+
+pub(crate) fn return_focus(ctx: &egui::Context) {
+    let owner = ctx.viewport_id();
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_insert_with(focus_key(), || Focus::Return(owner));
+    });
+}
+
+pub(crate) fn focus(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(focus_key(), Focus::Claimed));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+}
+
+pub(crate) fn finish_focus(ctx: &egui::Context) {
+    if let Some(Focus::Return(owner)) = ctx.data_mut(|d| d.remove_temp::<Focus>(focus_key())) {
+        ctx.send_viewport_cmd_to(owner, egui::ViewportCommand::Focus);
+    }
+}
+
 /// Draw the menu `id` when it is open. A `menu` closes after any click on
 /// it (except into a text box or a row that called [`keep_open`]); a popup
 /// closes when its content closes the egui popup `popup` (as
@@ -180,8 +212,7 @@ fn show(
         close(ctx, id);
         let quiet = crate::win_style::hwnd(ctx).is_some_and(crate::win_style::takes_no_keys);
         if shown.focused && !quiet {
-            // The keyboard goes back to the window it belongs to.
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            return_focus(ctx);
         }
     } else {
         ctx.data_mut(|d| d.insert_temp(state(id), o));

@@ -7,9 +7,10 @@
 //! step watches the real data and moves on by itself once the user did it.
 //!
 //! `Extra::tutorial` keeps the state across restarts:
-//! 0 off, `WELCOME`, `STEP0 + n` while on step n, `FINISH` at the last choice.
+//! 0 off, `WELCOME`, `STEP0 + key` during practice, `FINISH` at the last choice.
 //! `Extra::tutorial_notes` lists the example memos, which the user may erase
 //! at the end together with everything filed under the project `튜토리얼`.
+use crate::studio::edge::Screen;
 use crate::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -65,18 +66,15 @@ pub fn mark(ctx: &egui::Context, spot: Spot, rect: egui::Rect) {
     if !ACTIVE.load(Ordering::Relaxed) || !rect.is_positive() {
         return;
     }
-    let Some((origin, ppp)) = ctx.input(|i| {
-        let v = i.viewport();
-        Some((v.inner_rect?.min, v.native_pixels_per_point?))
-    }) else {
+    let ppp = ctx.pixels_per_point();
+    let Some(origin) = crate::win_style::window_rect(ctx).map(|r| r.min) else {
         return;
     };
-    let px = |v: f32| (v * ppp).round() as i32;
-    let r = rect.translate(origin.to_vec2());
+    let r = (rect * ppp).translate(origin.to_vec2());
     MARKS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .push((spot, [px(r.min.x), px(r.min.y), px(r.max.x), px(r.max.y)]));
+        .push((spot, pixels(r)));
 }
 
 /// `mark` for a widget, handing its response back.
@@ -108,15 +106,8 @@ enum Role {
     Deadline,
     Arrange(usize),
     Complete,
-    /// Added in 2.1: dropped on the calendar window.
-    DockDrag,
-    DockDeadline,
 }
 
-/// How many memos the tutorial adds before 2.1 (roles, then two examples).
-const OLD_NOTES: usize = 9;
-const DOCK_TITLE: &str = "분리창 연습 · 자료 정리";
-const DOCK_DEADLINE_TITLE: &str = "분리창 연습 · 계약서 회신";
 const DRAG_TITLE: &str = "드래그 연습 · 회의 준비";
 const DEADLINE_TITLE: &str = "드래그 연습 · 보고서 제출";
 const ARRANGE_TITLES: [&str; 3] = ["정렬 연습 · 하나", "정렬 연습 · 둘", "정렬 연습 · 셋"];
@@ -125,6 +116,7 @@ const CLIPBOY_SAMPLE: &str = "클립보이 연습 · 붙여넣기 성공!";
 
 /// What a step is about (also picks its mini demo).
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[repr(u32)]
 enum K {
     Project,
     Title,
@@ -139,13 +131,12 @@ enum K {
     Complete,
     Journal,
     Clipboard,
-    Clipboy,
-    Detach,
-    DockDrag,
-    DockShift,
-    Range,
+    // Keep the saved step IDs from before the combined lessons.
+    Detach = 14,
+    Range = 17,
     Stand,
-    End,
+    Edge = 20,
+    End = 19,
 }
 
 struct Step {
@@ -160,7 +151,7 @@ impl Step {
     /// Moves on by itself once done (the rest wait for "다음" so the result
     /// can be looked at).
     fn auto(&self) -> bool {
-        !matches!(self.key, K::Journal | K::Clipboard | K::End)
+        !matches!(self.key, K::Journal | K::End)
     }
 }
 
@@ -204,14 +195,14 @@ const STEPS: &[Step] = &[
     Step {
         key: K::Drag,
         title: "끌어다 놓으면 일정",
-        text: "스티커 위쪽의 달력 아이콘(일정)을 잡고 캘린더 날짜 칸에 끌어다 놓으면 그날 일정이 돼요. 제목만 보이는 스티커는 제목 줄을 잡고 끌어도 돼요.",
-        todo: "‘회의 준비’ 스티커의 달력 아이콘을 잡고 날짜 칸에 놓아 보세요.",
+        text: "스티커를 움직이듯 잡고 원하는 날짜 칸에 놓으면 그날 일정이 돼요. 캘린더 분리창에서도 똑같이 할 수 있어요.",
+        todo: "‘회의 준비’ 스티커를 날짜 칸으로 끌어다 놓아 보세요.",
     },
     Step {
         key: K::ShiftDrag,
         title: "Shift + 끌어다 놓기 = 이날까지 할 일",
         text: "Shift를 누른 채 놓으면 그 날짜가 마감인 ‘이날까지 업무’가 돼요. 캘린더에 깃발과 D-day가 표시돼요.",
-        todo: "‘보고서 제출’ 스티커의 달력 아이콘을 끌다가 Shift를 누른 채 날짜 칸에 놓아 보세요.",
+        todo: "‘보고서 제출’ 스티커를 끌다가 Shift를 누른 채 날짜 칸에 놓아 보세요.",
     },
     Step {
         key: K::Arrange,
@@ -239,33 +230,15 @@ const STEPS: &[Step] = &[
     },
     Step {
         key: K::Clipboard,
-        title: "복사한 것 다시 꺼내기",
-        text: "Ctrl+C로 복사한 글·링크·표·그림이 ‘클립보드’에 저절로 모여요. 두 번 누르면 다시 복사되니 Ctrl+V로 붙여 넣으면 돼요. 압정을 누르면 맨 위에 고정돼요. 비밀번호를 복사할 땐 ‘기록 중’을 눌러 잠시 멈춰요.",
-        todo: "왼쪽 메뉴의 ‘클립보드’를 눌러 보세요.",
-    },
-    Step {
-        key: K::Clipboy,
-        title: "클립보이로 바로 붙여 넣기",
-        text: "글을 쓰다가 Alt+V를 누르면 최근에 복사한 것이 커서 옆에 떠요. 고르면 그 자리에 바로 붙어요. 위쪽 압정을 꽂으면 다른 곳을 눌러도 닫히지 않아요.",
-        todo: "연습 스티커 본문 끝을 누르고 Alt+V → ‘클립보이 연습 · 붙여넣기 성공!’을 눌러 보세요.",
+        title: "클립보드와 클립보이",
+        text: "복사한 글과 그림은 클립보드에 자동으로 모여요. 클립보이에서 항목을 누르면 바로 붙여 넣을 수 있고, 옆의 스티커 버튼을 누르면 새 스티커가 돼요.",
+        todo: "연습 스티커 본문을 누르고 Alt+V로 클립보이를 열어 ‘클립보이 연습’을 붙여 넣거나 스티커로 만들어 보세요.",
     },
     Step {
         key: K::Detach,
         title: "캘린더 분리하기",
         text: "캘린더를 따로 띄워 두면 다른 일을 하면서도 일정을 볼 수 있어요. 단축키는 Ctrl+Alt+C예요.",
         todo: "밝게 보이는 ‘캘린더 분리창’ 버튼을 눌러 보세요.",
-    },
-    Step {
-        key: K::DockDrag,
-        title: "분리창에 끌어다 놓기",
-        text: "분리창에도 스티커를 끌어다 놓을 수 있어요. 날짜 칸에 놓으면 그날 일정이 되고, 그 아래 일정 목록에 놓으면 보고 있는 날짜의 일정이 돼요.",
-        todo: "‘자료 정리’ 스티커의 달력 아이콘을 잡고 분리창의 날짜 칸에 놓아 보세요.",
-    },
-    Step {
-        key: K::DockShift,
-        title: "분리창에서 Shift + 끌어다 놓기",
-        text: "분리창에서도 Shift를 누른 채 놓으면 그 날짜가 마감인 ‘이날까지 할 일’이 돼요. 깃발과 D-day가 붙어요.",
-        todo: "‘계약서 회신’ 스티커의 달력 아이콘을 끌다가 Shift를 누른 채 분리창의 날짜 칸에 놓아 보세요.",
     },
     Step {
         key: K::Range,
@@ -278,6 +251,12 @@ const STEPS: &[Step] = &[
         title: "캘린더를 바탕화면에 고정하기",
         text: "고정 단추를 누르면 캘린더가 지금 크기 그대로 바탕화면에 붙어요. 다른 창은 늘 그 앞에 오고, 바탕화면을 보면 캘린더가 있어요. 같은 단추를 다시 누르면 풀려요. 그 자리의 바탕화면 아이콘은 가려지니 빈 곳에 두세요.",
         todo: "캘린더 창 위쪽의 받침대 모양 단추를 눌러 보세요.",
+    },
+    Step {
+        key: K::Edge,
+        title: "화면 끝에 스티커 숨기기",
+        text: "설정 › 화면 끝 숨기기에서 ‘화면 끝에 숨기기’를 켜고 숨길 자리를 고르세요. 스티커를 그쪽 끝에 놓으면 탭으로 접혀요. 탭에 마우스를 올려 펼치거나 ‘탭에서 꺼내기’로 꺼낼 수 있어요. 캘린더·수첩·폴더는 왼쪽이나 오른쪽에 숨길 수 있어요.",
+        todo: "연습 화면에서 스티커를 오른쪽 끝에 놓고, 생긴 탭에 마우스를 올려 보세요.",
     },
     Step {
         key: K::End,
@@ -298,6 +277,8 @@ pub struct Live {
     entered_at: f64,
     /// How many memos there were then (the ones made since are new).
     notes_at: usize,
+    edge: EdgePractice,
+    home: Option<Screen>,
 }
 
 impl App {
@@ -328,8 +309,6 @@ impl App {
             Role::Deadline => 2,
             Role::Arrange(n) => 3 + n,
             Role::Complete => 6,
-            Role::DockDrag => OLD_NOTES,
-            Role::DockDeadline => OLD_NOTES + 1,
         };
         self.extra.tutorial_notes.get(k).copied().filter(|&i| {
             let n = self.data.notes.get(i);
@@ -345,27 +324,6 @@ impl App {
         if self.role(Role::Practice).is_none() {
             self.tutorial_install_first();
         }
-        self.tutorial_install_dock();
-    }
-    /// The practice memos for the calendar window (2.1), also for a tour
-    /// whose memos came from an older version.
-    fn tutorial_install_dock(&mut self) {
-        if self.extra.tutorial_notes.len() != OLD_NOTES {
-            return;
-        }
-        let a = tutorial_add(
-            self,
-            DOCK_TITLE,
-            "위쪽 달력 아이콘을 잡고 캘린더 분리창의 날짜로 끌어다 놓아 보세요.",
-            None,
-        );
-        let b = tutorial_add(
-            self,
-            DOCK_DEADLINE_TITLE,
-            "위쪽 달력 아이콘을 잡고 Shift를 누른 채 분리창의 날짜로 끌어다 놓아 보세요.",
-            None,
-        );
-        self.extra.tutorial_notes.extend([a, b]);
     }
     fn tutorial_install_first(&mut self) {
         if self.tutorial_project().is_none() {
@@ -378,13 +336,13 @@ impl App {
             add(
                 self,
                 DRAG_TITLE,
-                "위쪽 달력 아이콘을 잡고 캘린더 날짜로 끌어다 놓아 보세요.",
+                "이 스티커를 캘린더 날짜 칸에 끌어다 놓아 보세요.",
                 None,
             ),
             add(
                 self,
                 DEADLINE_TITLE,
-                "위쪽 달력 아이콘을 잡고 Shift를 누른 채 날짜로 끌어다 놓아 보세요.",
+                "이 스티커를 끌다가 Shift를 누른 채 날짜 칸에 놓아 보세요.",
                 None,
             ),
         ];
@@ -494,6 +452,7 @@ impl App {
     }
     /// What a step sets up when it starts (also "다시 보여 주기").
     fn enter_step(&mut self, ctx: &egui::Context, n: usize) {
+        self.tutorial_live.edge = EdgePractice::Ready;
         match STEPS[n].key {
             K::Project | K::Title | K::MultiList | K::ListUp | K::Strike | K::Check => {
                 self.open_role(ctx, Role::Practice, true);
@@ -524,8 +483,9 @@ impl App {
                 self.show_main_page(ctx, 0);
             }
             K::Complete => self.show_main_page(ctx, 0),
-            K::Journal | K::Clipboard => {}
-            K::Clipboy => {
+            K::Journal => {}
+            K::Clipboard => {
+                self.show_main_page(ctx, 7);
                 self.clipboard.clipboy_sample(CLIPBOY_SAMPLE);
                 self.open_role(ctx, Role::Practice, true);
             }
@@ -535,9 +495,7 @@ impl App {
                 self.extra.utilities_tab = 0;
                 self.show_main_page(ctx, 5);
             }
-            K::DockDrag | K::DockShift | K::Range => {
-                // A tour from an older version has no memos for these yet.
-                self.tutorial_install_dock();
+            K::Range => {
                 // Dropped on and dragged over the window, not the desktop
                 // (a standing calendar may not take either), also when
                 // it stood at the last quit.
@@ -547,18 +505,6 @@ impl App {
                 }
                 if self.cal.state == crate::calendar_dock::DockState::Hidden {
                     self.show_calendar();
-                }
-                let key = STEPS[n].key;
-                if key != K::DockDrag {
-                    self.close_role(Role::DockDrag);
-                }
-                if key != K::DockShift {
-                    self.close_role(Role::DockDeadline);
-                }
-                match key {
-                    K::DockDrag => self.open_role(ctx, Role::DockDrag, false),
-                    K::DockShift => self.open_role(ctx, Role::DockDeadline, false),
-                    _ => {}
                 }
             }
             K::Stand if self.cal.state == crate::calendar_dock::DockState::Hidden => {
@@ -594,18 +540,25 @@ impl App {
             K::Filter => self.project_filter.is_some_and(|p| p != NO_PROJECT),
             K::Complete => note(Role::Complete).is_some_and(|c| c.done),
             K::Journal => self.page == 6 && self.extra.utilities_tab == 0 && !self.settings,
-            K::Clipboard => self.page == 7 && !self.settings,
-            K::Clipboy => practice.is_some_and(|p| p.body.contains(CLIPBOY_SAMPLE)),
-            K::Detach => self.cal.state != crate::calendar_dock::DockState::Hidden,
-            K::DockDrag => note(Role::DockDrag).is_some_and(|d| d.date.is_some() && !d.deadline),
-            K::DockShift => {
-                note(Role::DockDeadline).is_some_and(|d| d.date.is_some() && d.deadline)
+            K::Clipboard => {
+                practice.is_some_and(|p| p.body.contains(CLIPBOY_SAMPLE))
+                    || self.sample_sticker().is_some()
             }
+            K::Edge => self.tutorial_live.edge == EdgePractice::Shown,
+            K::Detach => self.cal.state != crate::calendar_dock::DockState::Hidden,
             K::Range => !self.range_notes().is_empty(),
             K::Stand => self.cal.standing_active(),
             K::End => false,
         }
     }
+    // Only count the supplied sample. Other clipboard items are the user's.
+    fn sample_sticker(&self) -> Option<usize> {
+        (self.tutorial_live.notes_at..self.data.notes.len()).find(|&i| {
+            let n = &self.data.notes[i];
+            !n.purged && !n.deleted && n.body == CLIPBOY_SAMPLE
+        })
+    }
+
     /// Schedules of several days made since the step started (dragged over
     /// days), the examples aside.
     fn range_notes(&self) -> Vec<usize> {
@@ -620,11 +573,7 @@ impl App {
             .collect()
     }
     pub(crate) fn tutorial_range_active(&self) -> bool {
-        self.extra
-            .tutorial
-            .checked_sub(STEP0)
-            .and_then(|step| STEPS.get(step as usize))
-            .is_some_and(|step| step.key == K::Range)
+        step_index(self.extra.tutorial).is_some_and(|n| STEPS[n].key == K::Range)
     }
 
     /// File the practice range under the tutorial project so it can be
@@ -657,25 +606,24 @@ impl App {
             K::Filter => vec![Spot::Filter, Spot::Projects],
             K::Complete => vec![Spot::List],
             K::Journal => vec![Spot::NavUtilities, Spot::Utilities],
-            K::Clipboard => vec![Spot::NavClipboard, Spot::Clipboard],
-            K::Clipboy => note(Role::Practice)
+            K::Clipboard => note(Role::Practice)
                 .into_iter()
-                .chain([Spot::Clipboy])
+                .chain(self.sample_sticker().map(Spot::Note))
+                .chain([Spot::NavClipboard, Spot::Clipboard, Spot::Clipboy])
                 .collect(),
             K::Detach => vec![Spot::Detach],
-            K::DockDrag => note(Role::DockDrag)
-                .into_iter()
-                .chain([Spot::DockGrid])
-                .collect(),
-            K::DockShift => note(Role::DockDeadline)
-                .into_iter()
-                .chain([Spot::DockGrid])
-                .collect(),
             K::Range => vec![Spot::DockGrid],
             K::Stand => vec![Spot::Stand],
-            K::End => vec![],
+            K::Edge | K::End => vec![],
         }
     }
+    pub(crate) fn tutorial_screen(&self) -> Option<Screen> {
+        if self.extra.tutorial == 0 {
+            return None;
+        }
+        self.tutorial_live.home.clone()
+    }
+
     /// The tour: offer, steps and the closing choice. Drawn last in a frame,
     /// after every window marked its spots.
     pub fn tutorial_window(&mut self, ctx: &egui::Context) {
@@ -685,10 +633,43 @@ impl App {
             return;
         }
         let now = ctx.input(|i| i.time);
-        let step = state
-            .checked_sub(STEP0)
-            .map(|n| n as usize)
-            .filter(|n| *n < STEPS.len());
+        if dim::take_exit() {
+            // Escape immediately on any monitor. Never discard practice data here.
+            if state != WELCOME {
+                self.project_filter = None;
+            }
+            self.extra.tutorial = 0;
+            self.tutorial_live = Live::default();
+            dim::hide();
+            ctx.request_repaint();
+            return;
+        }
+        let step = step_index(state);
+        let marks = marks();
+        let screen = virtual_screen();
+        let monitors = monitors(ctx, screen, now);
+        let anchor = ctx
+            .input_for(main_viewport(), |i| {
+                let v = i.viewport();
+                if v.minimized == Some(true) {
+                    return None;
+                }
+                Some(v.inner_rect?.center() * i.pixels_per_point())
+            })
+            .or_else(|| self.tutorial_live.home.as_ref().map(|s| s.work.center()))
+            .or_else(|| crate::system::cursor_pos().map(|(x, y)| egui::pos2(x as f32, y as f32)))
+            .unwrap_or_default();
+        // Detached calendars keep their own monitor. Range memos and the tip
+        // follow that window together, including on a mixed-DPI desktop.
+        let target = match step.map(|n| STEPS[n].key) {
+            Some(K::Range) => Some(Spot::DockGrid),
+            Some(K::Stand) => Some(Spot::Stand),
+            _ => None,
+        };
+        let anchor = target
+            .and_then(|spot| marks.iter().find(|(s, _)| *s == spot))
+            .map_or(anchor, |(_, r)| center(*r));
+        self.tutorial_live.home = nearest(&monitors, anchor).cloned();
         if let Some(n) = step {
             if self.tutorial_live.entered != Some(state) {
                 self.tutorial_live = Live {
@@ -696,6 +677,8 @@ impl App {
                     done_at: None,
                     entered_at: now,
                     notes_at: self.data.notes.len(),
+                    home: self.tutorial_live.home.take(),
+                    ..Default::default()
                 };
                 self.enter_step(ctx, n);
             }
@@ -714,10 +697,17 @@ impl App {
             if self.tutorial_live.done_at.is_none() && self.step_done(n) {
                 self.tutorial_live.done_at = Some(now);
                 self.file_range_notes(n);
+                if STEPS[n].key == K::Clipboard {
+                    if let Some(i) = self.sample_sticker() {
+                        self.extra.tutorial_notes.push(i);
+                        if let Some(w) = self.studio.windows.get_mut(&i) {
+                            w.center_for_tutorial(Vec2::ZERO);
+                        }
+                    }
+                }
             }
         }
         // Where the lit parts are this frame.
-        let marks = marks();
         let wanted = step.map(|n| self.step_spots(n)).unwrap_or_default();
         let targets: Vec<[i32; 4]> = marks
             .iter()
@@ -733,15 +723,27 @@ impl App {
         // screen; the opening, the last step and the closing choice dim all.
         let dim = wanted.is_empty() || !targets.is_empty();
         let holes: Vec<[i32; 4]> = targets.iter().chain(&popups).copied().collect();
-        let screen = virtual_screen();
+        let home = self.tutorial_screen();
+        let (area, scale) = home.map_or((screen, ctx.pixels_per_point()), |s| {
+            (pixels(s.work), s.scale * ctx.zoom_factor())
+        });
+        let avoid: Vec<_> = holes
+            .iter()
+            .copied()
+            .filter(|r| intersects(*r, area))
+            .collect();
+        let tip = measure_tip(ctx, area, scale, &avoid);
+        let exits: Vec<_> = monitors
+            .iter()
+            .map(|s| exit_rect(s, &holes, tip.rect))
+            .collect();
         if dim {
-            dim::show(screen, &holes, &targets);
+            dim::show(screen, &holes, &targets, &exits);
         } else {
             dim::hide();
         }
         let mut cmd = None;
-        // The tip keeps clear of the lit parts and of open menus.
-        tip_window(ctx, screen, &holes, |ui| {
+        tip_window(ctx, tip, |ui| {
             cmd = self.tip_contents(ui, state, step, now);
         });
         match cmd {
@@ -755,7 +757,9 @@ impl App {
                     FINISH
                 };
             }
-            Some(Cmd::Prev) => self.extra.tutorial = state.saturating_sub(1).max(STEP0),
+            Some(Cmd::Prev) => {
+                self.extra.tutorial = STEP0 + STEPS[step.unwrap_or(0).saturating_sub(1)].key as u32
+            }
             Some(Cmd::Next) => self.extra.tutorial = next_state(state),
             Some(Cmd::Again) => {
                 if let Some(n) = step {
@@ -812,7 +816,7 @@ impl App {
             ui.add_space(6.);
             crate::ui::hint(
                 ui,
-                "연습용 메모 몇 개를 만들어요. 언제든 건너뛸 수 있고, 끝나면 지울지 고를 수 있어요.",
+                "연습 메모는 마지막에 지울지 고를 수 있어요. 언제든 화면 모서리의 ×를 누르면 메모를 남기고 안내를 닫아요.",
             );
             ui.add_space(6.);
             // Why a Start menu shortcut appears: alarms are Windows notifications.
@@ -893,7 +897,11 @@ impl App {
         ui.label(s.text);
         if s.key != K::End {
             ui.add_space(8.);
-            draw_demo(ui, s.key, now);
+            if s.key == K::Edge {
+                edge_practice(ui, &mut self.tutorial_live.edge);
+            } else {
+                draw_demo(ui, s.key, now, &self.shortcuts[shortcut_settings::CLIPBOY]);
+            }
         }
         ui.add_space(8.);
         let done = self.tutorial_live.done_at.is_some();
@@ -908,7 +916,15 @@ impl App {
                 .color(Color32::from_rgb(40, 140, 80)),
             );
         } else if !s.todo.is_empty() {
-            ui.label(RichText::new(format!("👉 {}", s.todo)).strong());
+            let todo = if s.key == K::Clipboard && !self.clipboard.clipboy_enabled() {
+                "클립보드에서 클립보이를 켜거나, 연습 항목의 스티커 버튼을 눌러 보세요.".to_owned()
+            } else if s.key == K::Clipboard {
+                s.todo
+                    .replace("Alt+V", &self.shortcuts[shortcut_settings::CLIPBOY])
+            } else {
+                s.todo.to_owned()
+            };
+            ui.label(RichText::new(format!("👉 {todo}")).strong());
         }
         ui.add_space(10.);
         ui.horizontal(|ui| {
@@ -950,12 +966,19 @@ fn tutorial_add(a: &mut App, title: &str, body: &str, date: Option<NaiveDate>) -
     i
 }
 
+fn step_index(state: u32) -> Option<usize> {
+    let key = match state.checked_sub(STEP0)? {
+        13 => K::Clipboard,  // former Clipboy step
+        15 | 16 => K::Range, // already practised drops on the main calendar
+        id => return STEPS.iter().position(|s| s.key as u32 == id),
+    };
+    STEPS.iter().position(|s| s.key == key)
+}
+
 fn next_state(state: u32) -> u32 {
-    if state + 1 >= STEP0 + STEPS.len() as u32 {
-        FINISH
-    } else {
-        state + 1
-    }
+    step_index(state)
+        .and_then(|i| STEPS.get(i + 1))
+        .map_or(FINISH, |s| STEP0 + s.key as u32)
 }
 
 enum Cmd {
@@ -1056,8 +1079,13 @@ mod dim {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     static WINDOW: AtomicIsize = AtomicIsize::new(0);
-    /// What is shown: screen, holes, rings (rings relative to the window).
-    type Shown = ([i32; 4], Vec<[i32; 4]>, Vec<[i32; 4]>);
+    static EXIT: super::AtomicBool = super::AtomicBool::new(false);
+
+    pub fn take_exit() -> bool {
+        EXIT.swap(false, Ordering::Relaxed)
+    }
+    /// Screen, holes, rings and escape buttons (all relative to this window).
+    type Shown = ([i32; 4], Vec<[i32; 4]>, Vec<[i32; 4]>, Vec<[i32; 4]>);
     static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
 
     fn wide(s: &str) -> Vec<u16> {
@@ -1072,10 +1100,10 @@ mod dim {
                 let mut rc: RECT = std::mem::zeroed();
                 GetClientRect(h, &mut rc);
                 FillRect(dc, &rc, GetStockObject(BLACK_BRUSH) as HBRUSH);
-                let rings = SHOWN
+                let (rings, exits) = SHOWN
                     .lock()
                     .ok()
-                    .and_then(|s| s.as_ref().map(|s| s.2.clone()))
+                    .and_then(|s| s.as_ref().map(|s| (s.2.clone(), s.3.clone())))
                     .unwrap_or_default();
                 let pen = CreatePen(PS_SOLID, 6, 0x003C_C8FF);
                 let old_pen = SelectObject(dc, pen);
@@ -1086,7 +1114,34 @@ mod dim {
                 SelectObject(dc, old_pen);
                 SelectObject(dc, old_brush);
                 DeleteObject(pen);
+                for [x, y, right, bottom] in exits {
+                    let d = right - x;
+                    let pen = CreatePen(PS_SOLID, (d / 14).max(2), 0x00FF_FFFF);
+                    let old = SelectObject(dc, pen);
+                    let old_brush = SelectObject(dc, GetStockObject(BLACK_BRUSH));
+                    RoundRect(dc, x + 2, y + 2, right - 2, bottom - 2, d / 2, d / 2);
+                    let a = d / 3;
+                    MoveToEx(dc, x + a, y + a, std::ptr::null_mut());
+                    LineTo(dc, right - a, bottom - a);
+                    MoveToEx(dc, right - a, y + a, std::ptr::null_mut());
+                    LineTo(dc, x + a, bottom - a);
+                    SelectObject(dc, old);
+                    SelectObject(dc, old_brush);
+                    DeleteObject(pen);
+                }
                 EndPaint(h, &ps);
+                0
+            }
+            WM_LBUTTONDOWN => {
+                let (x, y) = (l as i16 as i32, (l >> 16) as i16 as i32);
+                if SHOWN.lock().ok().is_some_and(|s| {
+                    s.as_ref().is_some_and(|s| {
+                        s.3.iter()
+                            .any(|r| (r[0]..r[2]).contains(&x) && (r[1]..r[3]).contains(&y))
+                    })
+                }) {
+                    EXIT.store(true, Ordering::Relaxed);
+                }
                 0
             }
             WM_ERASEBKGND => 1,
@@ -1132,7 +1187,7 @@ mod dim {
         h
     }
 
-    pub fn show(screen: [i32; 4], holes: &[[i32; 4]], rings: &[[i32; 4]]) {
+    pub fn show(screen: [i32; 4], holes: &[[i32; 4]], rings: &[[i32; 4]], exits: &[[i32; 4]]) {
         if cfg!(test) {
             // The screen belongs to whoever runs the tests.
             return;
@@ -1159,6 +1214,7 @@ mod dim {
                 screen,
                 holes.iter().map(rel).collect::<Vec<_>>(),
                 rings.iter().map(rel).collect::<Vec<_>>(),
+                exits.iter().map(rel).collect::<Vec<_>>(),
             );
             let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
             let before = shown.clone();
@@ -1179,12 +1235,22 @@ mod dim {
                 );
                 RAISE_TIP.store(true, Ordering::Relaxed);
             }
-            if before.as_ref().is_none_or(|b| b.1 != next.1) {
+            if before
+                .as_ref()
+                .is_none_or(|b| b.0 != screen || b.1 != next.1 || b.3 != next.3)
+            {
                 let region = CreateRectRgn(0, 0, screen[2] - screen[0], screen[3] - screen[1]);
                 for r in &next.1 {
                     let hole = CreateRectRgn(r[0], r[1], r[2], r[3]);
                     CombineRgn(region, region, hole, RGN_DIFF);
                     DeleteObject(hole);
+                }
+                // Even if a maximized practice window covers all corners,
+                // its hole must not eat the escape button.
+                for r in &next.3 {
+                    let button = CreateRectRgn(r[0], r[1], r[2], r[3]);
+                    CombineRgn(region, region, button, RGN_OR);
+                    DeleteObject(button);
                 }
                 // The system owns the region from here on.
                 SetWindowRgn(h, region, 1);
@@ -1209,21 +1275,39 @@ mod dim {
 
 #[cfg(not(windows))]
 mod dim {
-    pub fn show(_: [i32; 4], _: &[[i32; 4]], _: &[[i32; 4]]) {}
+    pub fn take_exit() -> bool {
+        false
+    }
+    pub fn show(_: [i32; 4], _: &[[i32; 4]], _: &[[i32; 4]], _: &[[i32; 4]]) {}
     pub fn hide() {}
 }
 
-/// The explanation window, next to the lit parts (centered when none).
-fn tip_window(
-    ctx: &egui::Context,
-    screen: [i32; 4],
-    targets: &[[i32; 4]],
-    add: impl FnOnce(&mut egui::Ui),
-) {
-    // As tall as its contents (measured last frame).
+struct Tip {
+    rect: [i32; 4],
+    size: Vec2,
+    max_height: f32,
+}
+
+fn measure_tip(ctx: &egui::Context, area: [i32; 4], scale: f32, targets: &[[i32; 4]]) -> Tip {
     let key = egui::Id::new("tutorial_tip_height");
     let height = ctx.data(|d| d.get_temp::<f32>(key)).unwrap_or(320.);
-    let size = egui::vec2(400., height);
+    let max_height = ((area[3] - area[1] - 48) as f32 / scale).max(100.);
+    let width = ((area[2] - area[0] - 48) as f32 / scale).clamp(120., 400.);
+    let size = egui::vec2(width, height.min(max_height));
+    let w = (size.x * scale) as i32;
+    let h = (size.y * scale) as i32;
+    let (x, y) = tip_position(area, targets, w, h);
+    Tip {
+        rect: [x, y, x + w, y + h],
+        size,
+        max_height,
+    }
+}
+
+/// The explanation window, next to the lit parts (centered when none).
+fn tip_window(ctx: &egui::Context, tip: Tip, add: impl FnOnce(&mut egui::Ui)) {
+    let key = egui::Id::new("tutorial_tip_height");
+    let size = tip.size;
     let builder = egui::ViewportBuilder::default()
         .with_title("OhMemoJang 튜토리얼")
         .with_inner_size(size)
@@ -1238,30 +1322,18 @@ fn tip_window(
         builder,
         |ctx, _| {
             crate::win_style::shape(ctx, 1.);
-            let ppp = ctx
-                .input(|i| i.viewport().native_pixels_per_point)
-                .unwrap_or(1.);
             let mut s = native_state(ctx);
             if s.hwnd != 0 {
                 if !s.styled {
                     style_window(s.hwnd, None);
                     s.styled = true;
                 }
-                // Within one monitor: the one with the lit parts (or the
-                // pointer), sized for that monitor's scale. Placed against
-                // the whole desktop, the tip could land in the gap between
-                // monitors of different sizes, or straddle two of different
-                // scales and jump back and forth between them.
-                let (area, scale) = monitor_near(targets).unwrap_or((screen, ppp));
-                let w = (size.x * scale) as i32;
-                let h = (size.y * scale) as i32;
-                let at = tip_position(area, targets, w, h);
                 // Follows the windows it points at. It goes above the dark
                 // screen, but not above menus opened later: those must stay
                 // usable.
                 let raise = RAISE_TIP.swap(false, Ordering::Relaxed);
-                place(s.hwnd, [at.0, at.1, at.0 + w, at.1 + h], false, raise);
-                s.placed = [at.0, at.1, at.0 + w, at.1 + h];
+                place(s.hwnd, tip.rect, false, raise);
+                s.placed = tip.rect;
             }
             store_native(ctx, s);
             let fill = ctx.style().visuals.panel_fill;
@@ -1277,9 +1349,11 @@ fn tip_window(
                         crate::ui::second_layout(ui.ctx());
                         return;
                     };
-                    add(ui);
-                    let needed = (ui.min_rect().height() + 38.).ceil();
-                    if (needed - height).abs() > 1. {
+                    let content = egui::ScrollArea::vertical()
+                        .auto_shrink([false, true])
+                        .show(ui, add);
+                    let needed = (content.content_size.y + 38.).ceil().min(tip.max_height);
+                    if (needed - size.y).abs() > 1. {
                         ctx.data_mut(|d| d.insert_temp(key, needed));
                         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
                             size.x, needed,
@@ -1294,7 +1368,7 @@ fn tip_window(
 /// main screen's center when nothing is lit.
 fn tip_position(screen: [i32; 4], targets: &[[i32; 4]], w: i32, h: i32) -> (i32, i32) {
     let margin = 24;
-    let (sl, st, sr, sb) = (screen[0], screen[1], screen[2], screen[3] - 60);
+    let (sl, st, sr, sb) = (screen[0], screen[1], screen[2], screen[3]);
     // Its top stays on the screen even when it is higher than that.
     let within = |v: i32, lo: i32, hi: i32| v.clamp(lo, hi.max(lo));
     let clamp_y = |y: i32| within(y, st + margin, sb - h - margin);
@@ -1341,62 +1415,63 @@ fn tip_position(screen: [i32; 4], targets: &[[i32; 4]], w: i32, h: i32) -> (i32,
         .unwrap_or((clamp_x(sr - w - margin), clamp_y(sb - h - margin)))
 }
 
-/// The monitor with most of the lit parts (the one under the pointer when
-/// nothing is lit): its bounds in physical pixels and its scale.
-fn monitor_near(targets: &[[i32; 4]]) -> Option<([i32; 4], f32)> {
-    #[cfg(windows)]
-    unsafe {
-        use windows_sys::Win32::Foundation::{POINT, RECT};
-        use windows_sys::Win32::Graphics::Gdi::{
-            GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, MONITORINFO,
-            MONITOR_DEFAULTTONEAREST,
-        };
-        use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-        use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
-        let monitor = if let Some(first) = targets.first() {
-            let u = targets.iter().fold(*first, |a, r| {
-                [
-                    a[0].min(r[0]),
-                    a[1].min(r[1]),
-                    a[2].max(r[2]),
-                    a[3].max(r[3]),
-                ]
-            });
-            let r = RECT {
-                left: u[0],
-                top: u[1],
-                right: u[2],
-                bottom: u[3],
-            };
-            MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST)
-        } else {
-            let mut p = POINT { x: 0, y: 0 };
-            GetCursorPos(&mut p);
-            MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST)
-        };
-        if monitor.is_null() {
-            return None;
+fn pixels(r: egui::Rect) -> [i32; 4] {
+    [r.left(), r.top(), r.right(), r.bottom()].map(|x| x.round() as i32)
+}
+
+fn center(r: [i32; 4]) -> egui::Pos2 {
+    egui::pos2((r[0] + r[2]) as f32 / 2., (r[1] + r[3]) as f32 / 2.)
+}
+
+fn intersects(a: [i32; 4], b: [i32; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
+fn nearest(screens: &[Screen], p: egui::Pos2) -> Option<&Screen> {
+    screens.iter().min_by(|a, b| {
+        a.full
+            .distance_sq_to_pos(p)
+            .total_cmp(&b.full.distance_sq_to_pos(p))
+    })
+}
+
+// Monitor enumeration also reads device paths. Avoid repeating it for every
+// animation frame, while responding immediately to a changed desktop size.
+fn monitors(ctx: &egui::Context, bounds: [i32; 4], now: f64) -> std::sync::Arc<Vec<Screen>> {
+    type Cache = (f64, [i32; 4], std::sync::Arc<Vec<Screen>>);
+    let key = egui::Id::new("tutorial_monitors");
+    if let Some((at, old, screens)) = ctx.data(|d| d.get_temp::<Cache>(key)) {
+        if bounds == old && now - at < 1. {
+            return screens;
         }
-        let mut info: MONITORINFO = std::mem::zeroed();
-        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-        if GetMonitorInfoW(monitor, &mut info) == 0 {
-            return None;
-        }
-        let m = info.rcMonitor;
-        let (mut dx, mut dy) = (0u32, 0u32);
-        let scale = if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) == 0 && dx > 0
-        {
-            dx as f32 / 96.
-        } else {
-            return None;
-        };
-        Some(([m.left, m.top, m.right, m.bottom], scale))
     }
-    #[cfg(not(windows))]
-    {
-        let _ = targets;
-        None
-    }
+    let screens = std::sync::Arc::new(crate::studio::edge::screens());
+    ctx.data_mut(|d| d.insert_temp(key, (now, bounds, screens.clone())));
+    screens
+}
+
+fn exit_rect(screen: &Screen, holes: &[[i32; 4]], tip: [i32; 4]) -> [i32; 4] {
+    let area = screen.work.shrink(14. * screen.scale);
+    let side = 38. * screen.scale;
+    let right = area.right() - side;
+    let bottom = area.bottom() - side;
+    let candidates = [
+        (right, area.top()),
+        (area.left(), area.top()),
+        (right, bottom),
+        (area.left(), bottom),
+    ]
+    .map(|(x, y)| {
+        pixels(egui::Rect::from_min_size(
+            egui::pos2(x, y),
+            Vec2::splat(side),
+        ))
+    });
+    candidates
+        .into_iter()
+        .filter(|r| !intersects(*r, tip))
+        .min_by_key(|r| holes.iter().filter(|h| intersects(*r, **h)).count())
+        .unwrap_or(candidates[0])
 }
 
 #[cfg(windows)]
@@ -1479,7 +1554,109 @@ fn font(size: f32) -> egui::FontId {
     egui::FontId::proportional(size)
 }
 
-fn draw_demo(ui: &mut egui::Ui, demo: K, now: f64) {
+/// A sandbox inside the tip: practising never changes the user's actual
+/// screen edges, which can be disabled or already occupied by panels.
+#[derive(Default, Copy, Clone, Debug, PartialEq)]
+enum EdgePractice {
+    #[default]
+    Ready,
+    OnTab,
+    Hidden,
+    Shown,
+}
+
+fn edge_practice(ui: &mut egui::Ui, stage: &mut EdgePractice) {
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 132.), egui::Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 10., Color32::from_rgb(240, 238, 232));
+    let zone = egui::Rect::from_min_max(rect.right_top() - Vec2::new(34., 0.), rect.max);
+    let tab = egui::Rect::from_center_size(zone.center(), Vec2::new(28., 72.));
+    let mut memo = egui::Rect::from_center_size(
+        rect.left_center() + Vec2::new(84., 0.),
+        Vec2::new(112., 74.),
+    );
+    if *stage == EdgePractice::Ready {
+        let drag = ui
+            .interact(memo, ui.id().with("edge_sample"), egui::Sense::drag())
+            .on_hover_cursor(egui::CursorIcon::Grab);
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        let over = pointer.is_some_and(|pt| zone.contains(pt));
+        if drag.dragged() || drag.drag_stopped() {
+            if let Some(pt) = pointer {
+                memo.set_center(pt);
+            }
+        }
+        p.rect_filled(
+            zone,
+            6.,
+            crate::ui::ACCENT.gamma_multiply(if over { 0.8 } else { 0.25 }),
+        );
+        p.text(
+            rect.center() + Vec2::new(34., 0.),
+            egui::Align2::CENTER_CENTER,
+            "오른쪽 끝으로 →",
+            font(13.),
+            INK,
+        );
+        if drag.drag_stopped() && over {
+            *stage = if pointer.is_some_and(|p| tab.contains(p)) {
+                EdgePractice::OnTab
+            } else {
+                EdgePractice::Hidden
+            };
+        }
+    } else {
+        p.rect_filled(tab, 6., crate::ui::ACCENT);
+        p.text(
+            tab.center(),
+            egui::Align2::CENTER_CENTER,
+            "메\n모",
+            font(13.),
+            Color32::WHITE,
+        );
+        if *stage == EdgePractice::OnTab {
+            p.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "마우스를 잠깐 떼어 보세요",
+                font(13.),
+                INK,
+            );
+            if !ui.rect_contains_pointer(tab) {
+                *stage = EdgePractice::Hidden;
+            }
+        } else if *stage == EdgePractice::Hidden {
+            p.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "탭에 마우스를 올려 보세요 →",
+                font(13.),
+                INK,
+            );
+            if ui.rect_contains_pointer(tab) {
+                *stage = EdgePractice::Shown;
+            }
+        }
+        memo.set_center(tab.left_center() - Vec2::new(62., 0.));
+    }
+    if matches!(*stage, EdgePractice::Ready | EdgePractice::Shown) {
+        p.rect_filled(memo, 6., PAPER);
+        p.text(
+            memo.center(),
+            egui::Align2::CENTER_CENTER,
+            if *stage == EdgePractice::Shown {
+                "다시 펼쳤어요!"
+            } else {
+                "연습 스티커"
+            },
+            font(13.),
+            INK,
+        );
+    }
+}
+
+fn draw_demo(ui: &mut egui::Ui, demo: K, now: f64, clipboy_key: &str) {
     let (rect, _) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 132.), egui::Sense::hover());
     let p = ui.painter_at(rect);
@@ -1498,23 +1675,12 @@ fn draw_demo(ui: &mut egui::Ui, demo: K, now: f64) {
         }
         K::Drag => drag_demo(&p, rect, false, t, "회의 준비"),
         K::ShiftDrag => drag_demo(&p, rect, true, t, "보고서 제출"),
-        K::DockDrag | K::DockShift => {
-            let shift = demo == K::DockShift;
-            let label = if shift {
-                "계약서 회신"
-            } else {
-                "자료 정리"
-            };
-            drag_demo(&p, rect, shift, t, label);
-            window_caption(&p, rect, "캘린더 분리창");
-        }
         K::Range => range_demo(&p, rect, t),
-        K::Clipboard => clipboard_demo(&p, rect, t),
-        K::Clipboy => clipboy_demo(&p, rect, t),
+        K::Clipboard => clipboy_demo(&p, rect, t, clipboy_key),
         K::Filter => filter_demo(&p, rect, t),
         K::Complete => complete_demo(&p, rect, t),
         K::Journal => journal_demo(&p, rect, t),
-        K::End => {}
+        K::Edge | K::End => {}
         K::Arrange => arrange_demo(&p, rect, t),
         K::Detach => detach_demo(&p, rect, t),
         K::Stand => stand_demo(&p, rect, t),
@@ -1746,36 +1912,17 @@ fn drag_demo(p: &egui::Painter, rect: egui::Rect, shift: bool, t: f64, label: &s
     if t <= 2.7 {
         let r = egui::Rect::from_min_size(pos, size);
         p.rect_filled(r, 6., PAPER);
-        // The calendar icon in the sticker's top bar is the handle.
-        let icon = egui::Rect::from_min_size(r.right_top() + Vec2::new(-16., 3.), Vec2::splat(11.));
-        p.rect_stroke(
-            icon,
-            2.,
-            egui::Stroke::new(1.2_f32, INK),
-            egui::StrokeKind::Inside,
-        );
-        p.line_segment(
-            [
-                icon.left_top() + Vec2::new(0., 3.),
-                icon.right_top() + Vec2::new(0., 3.),
-            ],
-            egui::Stroke::new(1.2_f32, INK),
-        );
         p.text(
-            r.min + Vec2::new(5., 16.),
-            egui::Align2::LEFT_TOP,
+            r.center(),
+            egui::Align2::CENTER_CENTER,
             label,
-            font(10.),
+            font(10. - k * 1.5),
             INK,
         );
         if t < 0.8 {
-            p.circle_stroke(
-                icon.center(),
-                9.,
-                egui::Stroke::new(2_f32, crate::ui::ACCENT),
-            );
+            p.circle_stroke(r.center(), 10., egui::Stroke::new(2_f32, crate::ui::ACCENT));
         }
-        cursor(p, icon.center());
+        cursor(p, r.center());
     } else {
         let bar = egui::Rect::from_min_size(
             target.min + Vec2::new(1., 11.),
@@ -1838,6 +1985,7 @@ fn window_caption(p: &egui::Painter, rect: egui::Rect, s: &str) {
 
 /// Pressing a day and dragging to another: the days light up, then a band.
 fn range_demo(p: &egui::Painter, rect: egui::Rect, t: f64) {
+    window_caption(p, rect, "캘린더 분리창");
     let cal = egui::Rect::from_min_size(
         rect.min + Vec2::new(16., 18.),
         Vec2::new(rect.width() - 32., 84.),
@@ -1881,85 +2029,8 @@ fn range_demo(p: &egui::Painter, rect: egui::Rect, t: f64) {
     );
 }
 
-/// Ctrl+C on some text, the copy joins the top of the list; one click on
-/// it copies it again.
-fn clipboard_demo(p: &egui::Painter, rect: egui::Rect, t: f64) {
-    let src = egui::Rect::from_min_size(rect.min + Vec2::new(16., 22.), Vec2::new(120., 50.));
-    p.rect_filled(src, 6., Color32::WHITE);
-    let word = text(p, src.min + Vec2::new(8., 8.), "회의실 B동 3층", 11., INK);
-    if t > 0.3 {
-        p.rect_filled(word.expand(1.), 2., crate::ui::ACCENT.gamma_multiply(0.25));
-    }
-    if (0.5..1.6).contains(&t) {
-        let key =
-            egui::Rect::from_min_size(src.left_bottom() + Vec2::new(0., 10.), Vec2::new(54., 22.));
-        p.rect_filled(key, 4., INK);
-        p.text(
-            key.center(),
-            egui::Align2::CENTER_CENTER,
-            "Ctrl+C",
-            font(11.),
-            Color32::WHITE,
-        );
-    }
-    let list = egui::Rect::from_min_max(
-        egui::pos2(src.right() + 16., rect.top() + 18.),
-        egui::pos2(rect.right() - 16., rect.bottom() - 14.),
-    );
-    p.rect_filled(list, 6., Color32::WHITE);
-    let row_h = 22.;
-    let k = ease((t - 1.4) / 0.5);
-    let new = t > 1.4;
-    let shift = if new { row_h * k } else { 0. };
-    for (r, s) in [
-        "https://example.com/plan",
-        "3분기 매출 표",
-        "주간 보고 초안",
-    ]
-    .iter()
-    .enumerate()
-    {
-        let at = list.min + Vec2::new(8., 6. + shift + r as f32 * row_h);
-        // Clear of the line under the list.
-        if at.y + 14. < list.bottom() - 18. {
-            text(p, at, s, 10., SOFT);
-        }
-    }
-    if new {
-        let row = egui::Rect::from_min_size(
-            list.min + Vec2::new(4., 3.),
-            Vec2::new(list.width() - 8., row_h - 2.),
-        );
-        let lit = t > 3.0;
-        p.rect_filled(
-            row,
-            4.,
-            crate::ui::ACCENT.gamma_multiply(if lit { 0.3 } else { 0.15 * k }),
-        );
-        text(
-            p,
-            row.min + Vec2::new(4., 3.),
-            "회의실 B동 3층",
-            10.,
-            INK.gamma_multiply(k),
-        );
-        if t > 2.4 {
-            cursor(p, row.center() + Vec2::new(30., 2.));
-        }
-        if lit {
-            p.text(
-                egui::pos2(list.min.x + 8., list.max.y - 12.),
-                egui::Align2::LEFT_CENTER,
-                "다시 복사됐어요 · Ctrl+V",
-                font(11.),
-                crate::ui::ACCENT,
-            );
-        }
-    }
-}
-
 /// Alt+V by a memo, 클립보이 opens beside it, a click pastes at the cursor.
-fn clipboy_demo(p: &egui::Painter, rect: egui::Rect, t: f64) {
+fn clipboy_demo(p: &egui::Painter, rect: egui::Rect, t: f64, shortcut: &str) {
     let memo = egui::Rect::from_min_size(rect.min + Vec2::new(14., 22.), Vec2::new(130., 74.));
     p.rect_filled(memo, 6., PAPER);
     text(p, memo.min + Vec2::new(8., 8.), "장보기 목록", 11., INK);
@@ -1978,7 +2049,7 @@ fn clipboy_demo(p: &egui::Painter, rect: egui::Rect, t: f64) {
         p.text(
             key.center(),
             egui::Align2::CENTER_CENTER,
-            "Alt+V",
+            shortcut,
             font(11.),
             Color32::WHITE,
         );
@@ -2411,20 +2482,51 @@ fn journal_demo(p: &egui::Painter, rect: egui::Rect, t: f64) {
 mod tests {
     use super::*;
     #[test]
-    fn the_tip_goes_by_one_monitor_at_its_scale() {
-        // Whatever this PC has: a real monitor with a sane scale.
-        if let Some((r, scale)) = monitor_near(&[[10, 10, 50, 50]]) {
-            assert!(r[2] > r[0] && r[3] > r[1]);
-            assert!((0.5..=5.).contains(&scale));
-            let (x, y) = tip_position(r, &[[r[0] + 10, r[1] + 10, r[0] + 60, r[1] + 60]], 400, 300);
-            assert!(x >= r[0] && x + 400 <= r[2] && y >= r[1] && y + 300 <= r[3]);
+    fn every_monitor_gets_an_exit_and_the_tip_stays_with_the_example() {
+        let screen = |x, y, w, h, scale| {
+            Screen::sample(
+                egui::Rect::from_min_size(egui::pos2(x, y), Vec2::new(w, h)),
+                scale,
+            )
+        };
+        let screens = [
+            screen(0., 0., 1920., 1080., 1.),
+            screen(-2560., -300., 2560., 1440., 1.5),
+        ];
+        let memo = [-1500, 120, -900, 480];
+        let chosen = nearest(&screens, center(memo)).unwrap();
+        assert_eq!(chosen, &screens[1]);
+        let (x, y) = tip_position(pixels(chosen.work), &[memo], 600, 600);
+        assert!(chosen.work.contains(egui::pos2(x as f32, y as f32)));
+        assert!(chosen
+            .work
+            .contains(egui::pos2(x as f32 + 600., y as f32 + 600.)));
+        for screen in &screens {
+            let first = exit_rect(screen, &[], [0; 4]);
+            let second = exit_rect(screen, &[first], [0; 4]);
+            assert!(!intersects(
+                first,
+                exit_rect(screen, &[pixels(screen.full)], first)
+            ));
+            assert!(!intersects(first, second));
+            assert!(screen.work.contains(center(first)) && screen.work.contains(center(second)));
+            assert_eq!(first[2] - first[0], (38. * screen.scale) as i32);
         }
-        assert!(monitor_near(&[]).is_none_or(|(r, s)| r[2] > r[0] && s > 0.));
     }
     fn app() -> App {
         let mut a = App::sample(Local::now().date_naive());
         a.start_fresh();
         a
+    }
+    #[test]
+    fn large_tip_keeps_its_controls_on_a_small_display() {
+        let ctx = egui::Context::default();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("tutorial_tip_height"), 750_f32));
+        let tip = measure_tip(&ctx, [-1280, -80, 0, 640], 2., &[]);
+        assert_eq!(tip.size.y, tip.max_height);
+        assert!(
+            tip.rect[0] >= -1280 && tip.rect[1] >= -80 && tip.rect[2] <= 0 && tip.rect[3] <= 640
+        );
     }
     #[test]
     fn every_step_says_what_to_do_and_lights_something() {
@@ -2434,13 +2536,15 @@ mod tests {
             assert!(!s.title.is_empty() && !s.text.is_empty());
             if n + 1 < STEPS.len() {
                 assert!(!s.todo.is_empty());
-                assert!(!a.step_spots(n).is_empty(), "step {n} lights nothing");
+                assert!(
+                    s.key == K::Edge || !a.step_spots(n).is_empty(),
+                    "step {n} lights nothing"
+                );
             }
         }
         assert!(a.role(Role::Practice).is_some());
         assert!(a.role(Role::Arrange(2)).is_some());
-        assert!(a.role(Role::DockDrag).is_some());
-        assert!(a.role(Role::DockDeadline).is_some());
+        assert_eq!(a.extra.tutorial_notes.len(), 9);
     }
     #[test]
     fn an_example_sticker_leaves_its_saved_position_when_the_tour_reopens_it() {
@@ -2466,24 +2570,26 @@ mod tests {
     }
 
     #[test]
-    fn a_tour_from_an_older_version_gets_the_calendar_window_memos_once() {
+    fn older_tours_resume_without_duplicate_calendar_practice() {
         let mut a = app();
         a.tutorial_start();
-        // As 2.0 left it: the first nine memos only.
-        a.extra.tutorial_notes.truncate(OLD_NOTES);
-        assert!(a.role(Role::DockDrag).is_none());
-        let before = a.data.notes.len();
-        a.tutorial_install();
-        assert_eq!(a.data.notes.len(), before + 2);
-        let d = a.role(Role::DockDrag).unwrap();
-        assert_eq!(a.data.notes[d].title, DOCK_TITLE);
-        let d = a.role(Role::DockDeadline).unwrap();
-        assert_eq!(a.data.notes[d].title, DOCK_DEADLINE_TITLE);
-        // Already there: nothing more.
-        a.tutorial_install();
-        a.tutorial_install_dock();
-        assert_eq!(a.data.notes.len(), before + 2);
-        assert_eq!(a.extra.tutorial_notes.len(), OLD_NOTES + 2);
+        for (old, key) in [
+            (13, K::Clipboard),
+            (15, K::Range),
+            (16, K::Range),
+            (17, K::Range),
+            (18, K::Stand),
+            (19, K::End),
+        ] {
+            assert_eq!(STEPS[step_index(STEP0 + old).unwrap()].key, key);
+        }
+        let mut state = STEP0;
+        for (i, s) in STEPS.iter().enumerate() {
+            assert_eq!(step_index(state), Some(i));
+            assert!(!s.text.contains("달력 아이콘") && !s.todo.contains("달력 아이콘"));
+            state = next_state(state);
+        }
+        assert_eq!(state, FINISH);
         // Taken once more, it begins with fresh memos.
         let old = a.role(Role::Practice).unwrap();
         a.data.notes[old].title = "연습함".into();
@@ -2498,28 +2604,13 @@ mod tests {
         a.tutorial_start();
         let at = |k: K| STEPS.iter().position(|s| s.key == k).unwrap();
         // In order: after the window opens, before it stands.
-        assert!(at(K::Detach) < at(K::DockDrag));
-        assert!(at(K::DockDrag) < at(K::DockShift));
-        assert!(at(K::DockShift) < at(K::Range));
+        assert!(at(K::Detach) < at(K::Range));
         assert!(at(K::Range) < at(K::Stand));
         assert!(at(K::Journal) < at(K::Clipboard));
-        assert!(at(K::Clipboard) < at(K::Clipboy));
-        assert!(at(K::Clipboy) < at(K::Detach));
+        assert!(at(K::Clipboard) < at(K::Detach));
         let today = Local::now().date_naive();
         a.tutorial_live.notes_at = a.data.notes.len();
-        assert!(!a.step_done(at(K::DockDrag)));
-        assert!(!a.step_done(at(K::DockShift)));
-        // The example trip of several days does not count.
         assert!(!a.step_done(at(K::Range)));
-        let d = a.role(Role::DockDrag).unwrap();
-        a.assign_dropped_date(d, today, false, true, None);
-        assert!(a.step_done(at(K::DockDrag)));
-        // A plain drop is not a deadline.
-        let d = a.role(Role::DockDeadline).unwrap();
-        a.assign_dropped_date(d, today, false, true, None);
-        assert!(!a.step_done(at(K::DockShift)));
-        a.assign_dropped_date(d, today, true, true, None);
-        assert!(a.step_done(at(K::DockShift)));
         // A new one-day memo is not a stretch either.
         let one = a.new_sticker_on(today);
         assert!(!a.step_done(at(K::Range)));
@@ -2531,20 +2622,76 @@ mod tests {
         a.file_range_notes(at(K::Range));
         assert_eq!(a.data.notes[i].project, a.tutorial_project());
         assert!(a.tutorial_notes().contains(&i));
-        // Opening the clipboard page; it waits for "다음".
         a.page = 7;
-        assert!(a.step_done(at(K::Clipboard)));
-        a.settings = true;
         assert!(!a.step_done(at(K::Clipboard)));
-        assert!(!STEPS[at(K::Clipboard)].auto());
-        // Pasted from 클립보이 into the practice memo: done by itself.
-        assert!(!a.step_done(at(K::Clipboy)));
         let p = a.role(Role::Practice).unwrap();
         a.data.notes[p].body.push_str(CLIPBOY_SAMPLE);
-        assert!(a.step_done(at(K::Clipboy)));
-        assert!(STEPS[at(K::Clipboy)].auto());
+        assert!(a.step_done(at(K::Clipboard)));
+        a.data.notes[p].body.clear();
+        let i = a.new_sticker();
+        assert!(!a.step_done(at(K::Clipboard)));
+        a.data.notes[i].body = CLIPBOY_SAMPLE.into();
+        assert!(a.step_done(at(K::Clipboard)));
+        assert!(STEPS[at(K::Clipboard)].auto());
         assert!(STEPS[at(K::Range)].auto());
     }
+    #[test]
+    #[ignore]
+    fn usability_pictures() {
+        let mut app = App::sample(chrono::Local::now().date_naive());
+        let step = STEPS.iter().position(|s| s.key == K::Edge).unwrap();
+        let mut camera = crate::picture::Camera::new(Vec2::new(410., 414.));
+        for _ in 0..3 {
+            camera.frame(vec![], |ctx| {
+                app.theme(ctx);
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(16))
+                    .show(ctx, |ui| {
+                        app.tip_contents(ui, STEP0 + K::Edge as u32, Some(step), 0.);
+                    });
+            });
+        }
+        camera.save("", "tutorial-edge-practice");
+    }
+
+    #[test]
+    fn edge_practice_requires_a_drop_and_revisiting_the_tab() {
+        let ctx = egui::Context::default();
+        let mut state = EdgePractice::Ready;
+        let mut frame = |x: f32, down: Option<bool>| {
+            let pos = egui::pos2(x, 66.);
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            if let Some(pressed) = down {
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(360., 160.),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| edge_practice(ui, &mut state));
+            });
+            state
+        };
+        frame(84., None);
+        frame(84., Some(true));
+        assert_eq!(frame(342., None), EdgePractice::Ready);
+        assert_eq!(frame(342., Some(false)), EdgePractice::OnTab);
+        assert_eq!(frame(200., None), EdgePractice::Hidden);
+        assert_eq!(frame(342., None), EdgePractice::Shown);
+    }
+
     #[test]
     fn steps_notice_what_the_user_did() {
         let mut a = app();
@@ -2662,7 +2809,7 @@ mod tests {
     #[test]
     fn the_last_step_and_auto_advance_lead_to_the_closing_choice() {
         assert_eq!(next_state(STEP0), STEP0 + 1);
-        assert_eq!(next_state(STEP0 + STEPS.len() as u32 - 1), FINISH);
+        assert_eq!(next_state(STEP0 + K::End as u32), FINISH);
     }
     #[test]
     fn tutorial_state_and_example_memos_survive_saving() {

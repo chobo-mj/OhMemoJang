@@ -1,6 +1,7 @@
 pub(crate) mod edge;
 mod find;
 mod menu;
+mod reward;
 use crate::icons::{icon_button, Icon};
 use crate::*;
 use egui::{Pos2, Rect, Sense};
@@ -32,6 +33,7 @@ pub enum Mode {
     Sticker,
 }
 pub struct Window {
+    reward: Option<reward::Reward>,
     dock: Option<edge::Dock>,
     // A hover expands the view, without changing the saved fold state.
     edge_preview: Option<(Mode, bool)>,
@@ -55,6 +57,8 @@ pub struct Window {
     swatch_size: Vec2,
     applied: Option<(Mode, bool)>,
     focus: bool,
+    /// An explicitly opened memo can cover its topmost source until focus moves.
+    above_source: bool,
     center: bool,
     tutorial_center: Option<Vec2>,
     reopening: bool,
@@ -70,7 +74,7 @@ pub struct Window {
     in_taskbar: bool,
     shown_in_taskbar: Option<bool>,
     swatch_drag: Option<(Vec2, Pos2, Vec2)>,
-    calendar_bar: bool,
+    drag_opacity: bool,
     menu: Option<Menu>,
     /// The bar for finding text in this memo, while it is open.
     find: Option<Find>,
@@ -187,6 +191,7 @@ impl Window {
     pub(crate) fn new(mode: Mode) -> Self {
         Self {
             mode,
+            reward: None,
             dock: None,
             edge_preview: None,
             edge_busy: false,
@@ -205,6 +210,7 @@ impl Window {
             swatch_size: Vec2::splat(48.),
             applied: None,
             focus: true,
+            above_source: false,
             center: true,
             tutorial_center: None,
             reopening: false,
@@ -215,7 +221,7 @@ impl Window {
             in_taskbar: false,
             shown_in_taskbar: None,
             swatch_drag: None,
-            calendar_bar: false,
+            drag_opacity: false,
             menu: None,
             find: None,
             menu_closed: None,
@@ -406,6 +412,19 @@ pub(crate) struct CarriedSticker {
     grab: Vec2,
     pub(crate) pointer: Option<Pos2>,
     pub(crate) preview: Option<crate::dragging::ScheduleHit>,
+    filing: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum FileIn {
+    Project(usize),
+    Folder(Option<usize>),
+}
+
+struct FilingRow {
+    target: FileIn,
+    area: Rect,
+    origin: Pos2,
 }
 
 impl CarriedSticker {
@@ -421,6 +440,11 @@ impl CarriedSticker {
 
 #[derive(Default)]
 pub struct Studio {
+    next_reward: usize,
+    pending_completion_layout: bool,
+    filing_rows: Vec<FilingRow>,
+    pub(crate) folders_open: bool,
+    pub(crate) folders_made: edge::Made,
     pub(crate) edge: edge::Runtime,
     raw_date_drop: Option<(usize, f64)>,
     pub windows: BTreeMap<usize, Window>,
@@ -465,6 +489,7 @@ impl Studio {
             w
         });
         w.leave_edge(true);
+        w.reward = None;
         if !w.open {
             w.reopening = true;
             w.applied = None;
@@ -791,12 +816,13 @@ impl App {
     pub fn finish_completed_stickers(&mut self, ctx: &egui::Context) {
         let completed = std::mem::take(&mut self.completed_stickers);
         if !self.prefs.close_completed_sticker {
+            self.studio.pending_completion_layout = false;
             return;
         }
-        let mut rearrange = false;
+        let mut rearrange = std::mem::take(&mut self.studio.pending_completion_layout);
         for i in completed {
             if let Some(w) = self.studio.windows.get_mut(&i) {
-                if w.open && matches!(w.mode, Mode::Sticker | Mode::Title) {
+                if w.open && w.reward.is_none() && matches!(w.mode, Mode::Sticker | Mode::Title) {
                     w.open = false;
                     ctx.send_viewport_cmd_to(viewport(i), egui::ViewportCommand::Close);
                     rearrange = true;
@@ -804,6 +830,16 @@ impl App {
             }
         }
         if rearrange && self.prefs.rearrange_completed_stickers {
+            // Don't fold a second sticker in the middle of its celebration.
+            if self
+                .studio
+                .windows
+                .values()
+                .any(|w| w.open && w.reward.is_some())
+            {
+                self.studio.pending_completion_layout = true;
+                return;
+            }
             self.arrange = self.arrange_screen(ctx).map(|screen| Arrange {
                 left_out: 0,
                 preserve_sticker_order: true,
@@ -894,6 +930,9 @@ impl App {
     /// Where stickers are arranged: the monitor chosen in the settings, or
     /// the one the user is working on.
     pub(crate) fn arrange_screen(&self, ctx: &egui::Context) -> Option<edge::Screen> {
+        if let Some(screen) = self.tutorial_screen() {
+            return Some(screen);
+        }
         self.desktop
             .arrange_monitor
             .and_then(|m| edge::screens().get(m).cloned())
@@ -1044,6 +1083,8 @@ impl App {
     ) {
         use crate::composer::HostAction;
         match action {
+            HostAction::OpenSticker => self.open_sticker(i, None),
+            HostAction::Star => self.toggle_sticker_star(i),
             HostAction::Schedule => self.open_schedule(i),
             HostAction::Alarm => self.open_reminder(i),
             HostAction::Trash => self.trash_note(i),
@@ -1131,6 +1172,92 @@ pub fn viewport(i: usize) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("memo", i))
 }
 impl App {
+    /// The sticker owns the mouse capture, so egui hover events alone cannot
+    /// scroll a destination list or highlight the row under the pointer.
+    pub(crate) fn filing_scroll(&self, ui: &egui::Ui) {
+        if self.studio.drag.is_none() {
+            return;
+        }
+        let Some((x, y)) = crate::system::cursor_pos() else {
+            return;
+        };
+        let origin = crate::float::to_screen(ui.ctx(), Pos2::ZERO);
+        let p = (Pos2::new(x as f32, y as f32) - origin) / ui.ctx().pixels_per_point();
+        let clip = ui.clip_rect();
+        if !clip.contains(p.to_pos2()) {
+            return;
+        }
+        let distance = (clip.bottom() - p.y).min(p.y - clip.top());
+        if distance < 22. {
+            let dt = ui.input(|i| i.stable_dt.min(0.05));
+            let speed = if p.y < clip.center().y { 20. } else { -20. };
+            ui.scroll_with_delta_animation(
+                Vec2::new(0., (22. - distance) * speed * dt),
+                egui::style::ScrollAnimation::none(),
+            );
+        }
+    }
+
+    pub(crate) fn filing_row(&mut self, ui: &egui::Ui, row: Rect, target: FileIn) {
+        if self.studio.drag.is_none() {
+            return;
+        }
+        let row = row.intersect(ui.clip_rect());
+        if !row.is_positive() {
+            return;
+        }
+        let ctx = ui.ctx();
+        let origin = crate::float::to_screen(ctx, Pos2::ZERO);
+        let area = (row * ctx.pixels_per_point()).translate(origin.to_vec2());
+        self.studio.filing_rows.push(FilingRow {
+            target,
+            area,
+            origin,
+        });
+        if crate::system::cursor_pos()
+            .is_some_and(|(x, y)| area.contains(Pos2::new(x as f32, y as f32)))
+        {
+            ui.painter().rect_stroke(
+                row.shrink(1.),
+                5.,
+                egui::Stroke::new(2_f32, crate::ui::accent(ui)),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+
+    fn filing_at(&self, p: Pos2, now: f64) -> Option<FileIn> {
+        let mut rows = self
+            .studio
+            .filing_rows
+            .iter()
+            .filter(|r| r.area.contains(p));
+        let first = rows.next()?;
+        let row = if cfg!(test) {
+            first
+        } else {
+            let hits: Vec<_> = std::iter::once(first).chain(rows).collect();
+            let origins: Vec<_> = hits
+                .iter()
+                .map(|r| Some((r.origin.x, r.origin.y)))
+                .collect();
+            let solid: Vec<_> = self
+                .solid
+                .values()
+                .filter(|(t, _)| now - t < 1.)
+                .map(|(_, hwnd)| *hwnd)
+                .collect();
+            let index = crate::system::window_seen_at(p, &origins, &solid)?.unwrap_or(0);
+            hits[index]
+        };
+        let panel = match row.target {
+            FileIn::Project(_) if self.project_dock.prefs.open => edge::Panel::Notebook,
+            FileIn::Folder(_) if self.studio.folders_open => edge::Panel::Folders,
+            _ => return None,
+        };
+        self.panel_has_edge(panel).then_some(row.target)
+    }
+
     pub fn begin_sticker_drag(
         &mut self,
         ctx: &egui::Context,
@@ -1155,6 +1282,7 @@ impl App {
                     grab,
                     pointer: None,
                     preview: None,
+                    filing: false,
                 })
         } else {
             None
@@ -1174,10 +1302,13 @@ impl App {
         tracked
     }
 
-    /// Watches a sticker being carried: when the button is let go over a date
-    /// of a calendar window, the memo gets that date and the sticker goes
-    /// back to its place and size.
+    /// Resolve the release against the previous frame before drawing fresh
+    /// rows. Dropping on a day or filing a sticker restores its position.
     pub fn finish_sticker_drag(&mut self, ctx: &egui::Context) {
+        self.finish_sticker_drag_at_pointer(ctx);
+        self.studio.filing_rows.clear();
+    }
+    fn finish_sticker_drag_at_pointer(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.studio.drag.take() else {
             return;
         };
@@ -1188,8 +1319,10 @@ impl App {
         }
         let now = ctx.input(|v| v.time);
         let at = crate::system::cursor_pos().map(|(x, y)| Pos2::new(x as f32, y as f32));
+        let filing = at.and_then(|p| self.filing_at(p, now));
         if crate::system::left_button_down() {
             if let Some(carry) = &mut d.carry {
+                carry.filing = filing.is_some();
                 carry.preview = at.and_then(|p| self.sticker_preview_at(p, now));
                 if let Some(p) = at.filter(|p| Some(*p) != carry.pointer) {
                     carry.follow(p, ctx.zoom_factor());
@@ -1207,6 +1340,15 @@ impl App {
             // the press has not shown up in the key state yet
             self.studio.drag = Some(d);
             ctx.request_repaint_after(std::time::Duration::from_millis(30));
+            return;
+        }
+        if let Some(target) = filing.filter(|_| d.saw_down) {
+            self.file_sticker(d.note, target);
+            if let Some(w) = self.studio.windows.get_mut(&d.note) {
+                w.mode = d.mode;
+                w.place = Some(d.origin);
+            }
+            ctx.request_repaint();
             return;
         }
         let target = at.and_then(|p| self.schedule_target_at(p, now));
@@ -1501,9 +1643,11 @@ impl App {
             // A new window opens on the monitor chosen in the settings, or
             // else where the user is.
             let screen = if tutorial_center.is_some() {
-                crate::chrome::host(root)
-                    .and_then(|h| crate::win_style::rect_of(h.hwnd))
-                    .and_then(|r| screen_at(r.center()))
+                self.tutorial_screen().or_else(|| {
+                    crate::chrome::host(root)
+                        .and_then(|h| crate::win_style::rect_of(h.hwnd))
+                        .and_then(|r| screen_at(r.center()))
+                })
             } else {
                 self.desktop
                     .new_monitor
@@ -1576,6 +1720,9 @@ impl App {
         self.update_edges(root);
         crate::magnet::configure(self.desktop.magnet, self.desktop.magnet_pt);
         let mut rested = false;
+        let panel_open = edge::Panel::ALL
+            .into_iter()
+            .any(|p| self.panel_open(p) && self.panel_has_edge(p));
         let ids: Vec<_> = self
             .studio
             .windows
@@ -1643,7 +1790,17 @@ impl App {
                     _ => Vec2::splat(8192.),
                 }
             };
-            let top = w.dock.is_some() && mode != Mode::Editor
+            // Activation alone cannot cover edge panels, pinned stickers
+            // or an alarm list. Leave the user's pin preference untouched.
+            if w.focus {
+                w.above_source = panel_open
+                    || crate::chrome::host(root).is_some_and(|source| {
+                        source.viewport != viewport(i) && crate::win_style::on_top(source.hwnd)
+                    });
+            }
+            let top = w.above_source
+                || self.over_filing_panel(i)
+                || w.dock.is_some() && mode != Mode::Editor
                 || self.data.notes[i].topmost
                     && !(mode == Mode::Swatch && self.desktop.unpin_minimized);
             let title = if self.data.notes[i].title.is_empty() {
@@ -1686,6 +1843,7 @@ impl App {
                     rested = true;
                     return;
                 }
+                let was_done = self.data.notes[i].done_on(w.occurrence);
                 let hover_key = egui::Id::new("eframe_stable_hover_rects").with(ctx.viewport_id());
                 ctx.data_mut(|d| d.remove::<std::sync::Arc<Vec<Rect>>>(hover_key));
                 w.drawn_at = now;
@@ -1720,9 +1878,16 @@ impl App {
                     }
                 }
                 if w.focus {
+                    // A click on the main window can also have asked to put
+                    // all stickers below it. The chosen memo takes priority.
+                    self.studio.stack_below_main = None;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    crate::float::focus(ctx);
                     w.focus = false;
+                } else if w.above_source && !ctx.input(|v| v.focused) {
+                    // Only this viewport's own input has the new focus state.
+                    w.above_source = false;
+                    ctx.request_repaint();
                 }
                 if ctx.input(|v| v.viewport().close_requested()) {
                     if self.data.notes[i].close_locked {
@@ -1771,16 +1936,19 @@ impl App {
                 );
                 let base = self.data.notes[i].color;
                 let opacity = self.data.notes[i].document.opacity.clamp(0.2, 1.);
-                // While it is carried over a calendar only its bar shows there.
-                let showing_calendar_bar = self.studio.drag.as_ref().is_some_and(|drag| {
-                    drag.note == i
-                        && drag
-                            .carry
-                            .as_ref()
-                            .is_some_and(|carry| carry.preview.is_some())
-                });
-                w.calendar_bar = showing_calendar_bar;
-                crate::win_style::shape(ctx, if showing_calendar_bar { 0. } else { opacity });
+                let carry = self
+                    .studio
+                    .drag
+                    .as_ref()
+                    .filter(|d| d.note == i)
+                    .and_then(|d| d.carry.as_ref());
+                let shown = match carry {
+                    Some(c) if c.filing => opacity.min(0.62),
+                    Some(c) if c.preview.is_some() => 0.,
+                    _ => opacity,
+                };
+                w.drag_opacity = shown != opacity;
+                crate::win_style::shape(ctx, shown);
                 if let Some(h) = crate::win_style::hwnd(ctx) {
                     crate::magnet::track(h, matches!(mode, Mode::Title | Mode::Swatch));
                     w.hwnd = Some(h);
@@ -2101,47 +2269,41 @@ impl App {
                         ))
                         .show(ctx, |ui| {
                             paper_style(ui, paper);
-                            let style = egui::Id::new(crate::composer::HOST_STYLE);
-                            ui.data_mut(|d| d.insert_temp(style, true));
-                            if mode == Mode::Sticker {
-                                let n = &mut self.data.notes[i];
-                                let host = egui::Id::new(crate::composer::HOST_MENU);
-                                ui.data_mut(|d| d.insert_temp(host, true));
-                                crate::composer::content(
-                                    ui,
-                                    &mut n.body,
-                                    &mut n.document,
-                                    ("memo_document", i),
-                                );
-                                ui.data_mut(|d| d.remove::<bool>(host));
+                            use crate::composer::{self, MemoHost};
+                            let host = if mode == Mode::Sticker {
+                                MemoHost::Sticker
                             } else {
-                                egui::Frame::NONE
-                                    .fill(Color32::from_white_alpha(70))
-                                    .stroke(egui::Stroke::new(
-                                        1.0_f32,
-                                        Color32::from_black_alpha(30),
-                                    ))
-                                    .corner_radius(8.)
-                                    .inner_margin(egui::Margin::symmetric(12, 8))
-                                    .show(ui, |ui| {
-                                        ui.set_min_size(ui.available_size());
-                                        let n = &mut self.data.notes[i];
-                                        crate::composer::content(
-                                            ui,
-                                            &mut n.body,
-                                            &mut n.document,
-                                            ("memo_document", i),
-                                        );
-                                    });
-                            }
-                            ui.data_mut(|d| d.remove::<bool>(style));
-                            let action = egui::Id::new(crate::composer::HOST_ACTION);
-                            let picked = ui.data_mut(|d| {
-                                let p = d.get_temp::<crate::composer::HostAction>(action);
-                                d.remove::<crate::composer::HostAction>(action);
-                                p
+                                MemoHost::Editor
+                            };
+                            let n = &mut self.data.notes[i];
+                            let picked = composer::memo_tools(ui, n.starred, host, |ui| {
+                                let mut draw = |ui: &mut egui::Ui| {
+                                    composer::content(
+                                        ui,
+                                        &mut n.body,
+                                        &mut n.document,
+                                        ("memo_document", i),
+                                    );
+                                };
+                                if mode == Mode::Sticker {
+                                    draw(ui);
+                                } else {
+                                    egui::Frame::NONE
+                                        .fill(Color32::from_white_alpha(70))
+                                        .stroke(egui::Stroke::new(
+                                            1.0_f32,
+                                            Color32::from_black_alpha(30),
+                                        ))
+                                        .corner_radius(8.)
+                                        .inner_margin(egui::Margin::symmetric(12, 8))
+                                        .show(ui, |ui| {
+                                            ui.set_min_size(ui.available_size());
+                                            draw(ui);
+                                        });
+                                }
                             });
                             match picked {
+                                Some(crate::composer::HostAction::OpenSticker) => w.sticker(),
                                 Some(crate::composer::HostAction::StickerMenu) => {
                                     open_menu(ctx, &mut w)
                                 }
@@ -2196,6 +2358,35 @@ impl App {
                 }
                 self.picker_window(ctx);
                 self.scope_dialog(ctx);
+                // Only a confirmed completion in this sticker starts an effect.
+                // A pending span choice, opening an old note or a list edit does not.
+                let done = self.data.notes[i].done_on(w.occurrence);
+                if !done || !w.open || !matches!(w.mode, Mode::Sticker | Mode::Title) {
+                    w.reward = None;
+                } else {
+                    if !was_done
+                        && self.prefs.completion_effect
+                        && self.completed_stickers.contains(&i)
+                    {
+                        w.reward = Some(reward::Reward::new(
+                            now,
+                            self.studio.next_reward,
+                            self.prefs.close_completed_sticker,
+                            self.prefs.completion_length,
+                        ));
+                        self.studio.next_reward = self.studio.next_reward.wrapping_add(1);
+                    }
+                    if let Some(effect) = &w.reward {
+                        if effect.finished(now) || !self.prefs.completion_effect {
+                            if effect.close_after {
+                                self.completed_stickers.push(i);
+                            }
+                            w.reward = None;
+                        } else {
+                            effect.draw(ctx, now);
+                        }
+                    }
+                }
                 self.sticker_menu_window(ctx, i, &mut w);
                 let mut help = w.help;
                 crate::ui::dialog(
@@ -2221,7 +2412,8 @@ impl App {
                 );
                 w.help = help;
                 if w.dock.is_some() || w.is_folded() {
-                    w.edge_busy = crate::float::shown_in(ctx)
+                    w.edge_busy = w.reward.is_some()
+                        || crate::float::shown_in(ctx)
                         || ctx.has_child_viewports()
                         || ctx.memory(|m| m.any_popup_open())
                         || (ctx.input(|v| v.focused) && ctx.wants_keyboard_input())
@@ -2355,13 +2547,14 @@ impl App {
         let busy = self.window_busy(ctx)
             || ctx.input(|v| v.viewport().focused == Some(true))
             || w.menu.is_some()
+            || w.reward.is_some()
             || w.help
             || w.focus
             || w.center
             || w.place.is_some()
             || w.edge_busy
             || w.swatch_drag.is_some()
-            || w.calendar_bar
+            || w.drag_opacity
             || w.applied != Some(key)
             || !w.native.idle()
             || doc.requested_selection.is_some()
@@ -3349,6 +3542,27 @@ mod arrangement_tests {
         assert_eq!(app.studio.windows[&1].mode, Mode::Title);
         assert_eq!(app.studio.windows[&2].mode, Mode::Title);
         assert!(app.studio.windows[&2].place.unwrap().y < app.studio.windows[&1].place.unwrap().y);
+    }
+    #[test]
+    fn completion_layout_waits_for_the_last_effect_even_if_undone() {
+        let mut app = App::sample(Local::now().date_naive());
+        for i in 0..3 {
+            app.open_sticker(i, None);
+        }
+        app.prefs.close_completed_sticker = true;
+        app.prefs.rearrange_completed_stickers = true;
+        let ctx = egui::Context::default();
+        app.studio.windows.get_mut(&1).unwrap().reward = Some(reward::Reward::new(0., 1, true, 1));
+        app.completed_stickers.extend([0, 1]);
+        app.finish_completed_stickers(&ctx);
+        assert!(!app.studio.windows[&0].open);
+        assert!(app.studio.windows[&1].open);
+        assert!(app.arrange.is_none());
+        app.studio.windows.get_mut(&1).unwrap().reward = None;
+        app.finish_completed_stickers(&ctx);
+        app.apply_arrangement(&ctx);
+        assert_eq!(app.studio.windows[&1].mode, Mode::Title);
+        assert_eq!(app.studio.windows[&2].mode, Mode::Title);
     }
     #[test]
     fn daily_auto_open_keeps_undated_stickers_open() {

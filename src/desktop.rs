@@ -348,6 +348,7 @@ impl App {
         let completion_enabled = !self.catalog_selecting();
         let mut action = None;
         let mut titled = false;
+        let mut picked = None;
         let fill = self.data.notes[i].color;
         let page = egui::Frame::NONE
             .fill(fill)
@@ -399,7 +400,20 @@ impl App {
                 }
                 n.document.toolbar_visible = true;
                 let tools = 4. * 30.;
-                crate::composer::show_with(ui, &mut n.body, &mut n.document, ("inline", i), tools);
+                picked = crate::composer::memo_tools(
+                    ui,
+                    n.starred,
+                    crate::composer::MemoHost::Preview,
+                    |ui| {
+                        crate::composer::show_with(
+                            ui,
+                            &mut n.body,
+                            &mut n.document,
+                            ("inline", i),
+                            tools,
+                        );
+                    },
+                );
                 // Memo actions sit at the right end of the tool row.
                 let area = ui.min_rect();
                 let rect = egui::Rect::from_min_max(
@@ -453,6 +467,11 @@ impl App {
             self.done_at(i, day, done);
         }
         self.consume_body_project(i);
+        match picked {
+            Some(crate::composer::HostAction::OpenSticker) => self.open_sticker(i, day),
+            Some(a) => self.memo_action(ui.ctx(), i, a),
+            None => {}
+        }
         match action {
             Some(0) => self.open_reminder(i),
             Some(1) => self.open_schedule(i),
@@ -1431,6 +1450,43 @@ mod tests {
     /// The wiki shows two memos side by side, each less than 250 points wide
     /// in a small window: the buttons for the text and those for the memo lay
     /// on one another.
+    #[test]
+    fn preview_selection_opens_sticker_tools_and_clears_host_flags() {
+        let mut a = App::sample(Local::now().date_naive());
+        let i = a.blank_note();
+        a.data.notes[i].body = "abcdef".into();
+        a.data.notes[i].document.requested_selection = Some(6..6);
+        let ctx = egui::Context::default();
+        let key = egui::Event::Key {
+            key: egui::Key::ArrowLeft,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        for events in [vec![], vec![key], vec![]] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(450., 600.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| a.inline_note(ui, i));
+                },
+            );
+        }
+        let key = egui::Id::new("eframe_stable_hover_rects").with(egui::ViewportId::ROOT);
+        assert!(ctx
+            .data(|d| d.get_temp::<std::sync::Arc<Vec<egui::Rect>>>(key))
+            .is_some_and(|r| r.len() >= 7));
+        assert!(ctx
+            .data(|d| d.get_temp::<bool>(egui::Id::new(crate::composer::HOST_MENU)))
+            .is_none());
+    }
     #[test]
     fn no_button_of_a_preview_lies_on_another() {
         let cases = (200..=460)

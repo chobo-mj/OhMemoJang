@@ -661,6 +661,7 @@ impl eframe::App for App {
         }
         self.calendar_dock(ctx);
         self.project_dock_window(ctx);
+        self.edge_folders_window(ctx);
         self.daily_today(ctx);
         self.monitor_picker(ctx);
         self.size_probe_window(ctx);
@@ -688,6 +689,7 @@ impl eframe::App for App {
         });
         // Last: every window has said where its parts are.
         self.tutorial_window(ctx);
+        crate::float::finish_focus(ctx);
         self.keep_prefs();
         // The program stays in the tray for days: old trash is emptied and
         // unused picture textures are released while it runs.
@@ -1299,6 +1301,9 @@ impl App {
     }
     /// Dialogs that belong to the application rather than to one window.
     fn global_dialogs(&mut self, ctx: &egui::Context) {
+        self.list_name_dialog(ctx);
+        #[cfg(feature = "catalog-revamp")]
+        self.panel_dialogs(ctx);
         let mut open = self.studio.help;
         ui::dialog(
             ctx,
@@ -1311,7 +1316,8 @@ impl App {
                 ui.label(RichText::new("OhMemoJang 사용법").size(16.).strong());
                 ui.add_space(8.);
                 for line in [
-                    "메모 제목을 누르면 편집창이 열려요.",
+                    "메모 목록에서 우클릭하면 열기, 일정, 알람, 잠금 등을 선택할 수 있어요.",
+                    "스티커를 화면 끝으로 끌면 탭에 숨길 수 있어요. 설정에서 화면 끝 숨기기를 켜 주세요.",
                     "메모를 달력 날짜로 끌면 일정이 지정돼요.",
                     "스티커를 우클릭하면 바탕화면 정렬 메뉴가 나와요.",
                     "접기: 스티커 → 제목 한 줄 → 색상 상자 · 상자를 누르면 복원",

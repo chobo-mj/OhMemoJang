@@ -113,7 +113,7 @@ impl Desk {
         };
         let now = self.now;
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            self.app.edge_input(ctx, &mut state, now, sample);
+            self.app.edge_input(ctx, &mut state, now, sample, |_| false);
         });
         self.state = state;
         self.draw();
@@ -851,7 +851,8 @@ fn an_idle_program_asks_for_no_frames() {
         let ctx = desk.ctx.clone();
         // egui itself asks for a second pass of a new context only.
         let out = ctx.run(egui::RawInput::default(), |ctx| {
-            desk.app.edge_input(ctx, &mut state, desk.now, sample);
+            desk.app
+                .edge_input(ctx, &mut state, desk.now, sample, |_| false);
         });
         desk.state = state;
         let wait = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;

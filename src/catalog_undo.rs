@@ -51,6 +51,7 @@ pub(super) enum ViewUndo {
     Status {
         project: usize,
         status: ProjectStatus,
+        completed: Option<chrono::NaiveDateTime>,
     },
     /// The smart groups listed, and the one open in each view.
     Smart {
@@ -226,9 +227,17 @@ impl App {
                     self.saving.request();
                 }
             }
-            ViewUndo::Status { project, status } => {
+            ViewUndo::Status {
+                project,
+                status,
+                completed,
+            } => {
                 if self.catalog_valid_project(Some(project)) && !read_only {
                     self.catalog.nav.set_status(project, status);
+                    self.catalog.nav.completed_projects.remove(&project);
+                    if let Some(time) = completed {
+                        self.catalog.nav.completed_projects.insert(project, time);
+                    }
                     self.saving.request();
                 }
             }

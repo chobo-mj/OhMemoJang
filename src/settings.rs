@@ -5,7 +5,7 @@
 //! ([`App::settings_here`]), so nobody has to leave a memo or the calendar
 //! for the main window.
 use crate::icons::Icon;
-use crate::ui::{segmented, setting, toggle_row};
+use crate::ui::{segmented, setting};
 use crate::*;
 
 pub const GENERAL: usize = 0;
@@ -20,6 +20,8 @@ pub const LISTS: usize = 7;
 /// 화면 끝 숨기기.
 pub const EDGE: usize = LISTS + cfg!(feature = "catalog-revamp") as usize;
 const ABOUT: usize = EDGE + 1;
+// Keep the identifiers of existing saved pages stable.
+pub const ROSTER: usize = ABOUT + 1;
 
 /// The pages in the order they are listed: number, name, icon.
 fn pages() -> Vec<(usize, &'static str, Icon)> {
@@ -28,6 +30,7 @@ fn pages() -> Vec<(usize, &'static str, Icon)> {
         (LOOK, "화면", Icon::Palette),
         (MEMO, "메모", Icon::Sticky),
         (CALENDAR, "캘린더", Icon::Calendar),
+        (ROSTER, "근무표", Icon::Grid),
         (ALARM, "알람", Icon::Alarm),
         (SHORTCUTS, "단축키", Icon::Grid),
         (DATA, "백업", Icon::Folder),
@@ -110,7 +113,7 @@ impl App {
                 .id_salt(("settings_page", self.desktop.settings_tab))
                 .auto_shrink(false)
                 .show(ui, |ui| {
-                    ui.set_width((ui.available_width() - 12.).clamp(320., 640.));
+                    ui.set_width((ui.available_width() - 12.).max(1.));
                     self.settings_page(ui, self.desktop.settings_tab);
                     self.settings_result(ui);
                     ui.add_space(20.);
@@ -118,20 +121,31 @@ impl App {
         });
     }
 
-    fn settings_page(&mut self, ui: &mut egui::Ui, page: usize) {
-        match page {
+    pub(crate) fn settings_page(&mut self, ui: &mut egui::Ui, page: usize) {
+        #[cfg(feature = "catalog-revamp")]
+        if page == LISTS {
+            self.catalog_view_settings(ui);
+            return;
+        }
+        if page == ABOUT {
+            ui.set_max_width(ui.available_width().min(560.));
+            self.about(ui);
+            return;
+        }
+        card_grid(ui, |ui| match page {
             GENERAL => self.general_settings(ui),
             LOOK => self.look_settings(ui),
             MEMO => self.memo_settings(ui),
             CALENDAR => self.calendar_settings(ui),
+            ROSTER => group(ui, "근무표", |ui| {
+                crate::ui::hint(ui, "근무표 연동 후 사용할 수 있어요.");
+            }),
             ALARM => self.alarm_settings(ui),
             SHORTCUTS => self.shortcut_settings(ui),
             DATA => self.data_settings(ui),
             EDGE => self.edge_settings(ui),
-            #[cfg(feature = "catalog-revamp")]
-            LISTS => self.catalog_view_settings(ui),
-            _ => self.about(ui),
-        }
+            _ => {}
+        });
     }
 
     fn general_settings(&mut self, ui: &mut egui::Ui) {
@@ -425,6 +439,26 @@ impl App {
             );
             toggle_row(
                 ui,
+                &mut self.prefs.completion_effect,
+                "완료 축하 효과",
+                "스티커에서 완료를 누르면 그림과 응원 문구가 잠시 나타나요.",
+            );
+            if self.prefs.completion_effect {
+                setting(
+                    ui,
+                    "효과 표시 시간",
+                    "‘완료하면 닫기’를 켜면 효과가 끝난 뒤 스티커가 닫혀요.",
+                    |ui| {
+                        segmented(
+                            ui,
+                            &mut self.prefs.completion_length,
+                            &["1.1초", "2.2초", "3.3초"],
+                        );
+                    },
+                );
+            }
+            toggle_row(
+                ui,
                 &mut self.prefs.close_completed_sticker,
                 "완료하면 닫기",
                 "",
@@ -628,7 +662,12 @@ impl App {
                             h.date.format("%Y년 %-m월 %-d일")
                         };
                         ui.label(day.to_string());
-                        ui.label(RichText::new(crate::shorten(&h.name, 24)).strong());
+                        let room = (ui.available_width() - 38.).max(24.);
+                        ui.add_sized(
+                            [room, 24.],
+                            egui::Label::new(RichText::new(&h.name).strong()).truncate(),
+                        )
+                        .on_hover_text(&h.name);
                         if icons::small_icon(ui, Icon::Close, "삭제").clicked() {
                             remove = Some(k);
                         }
@@ -644,10 +683,11 @@ impl App {
                 }
                 let (date, name, yearly) = &mut self.extra.holiday_form;
                 let mut add = false;
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let name_width = (ui.available_width() - 280.).clamp(80., 150.);
                     for (text, width, hint) in [
                         (&mut *date, 100., "12-31"),
-                        (&mut *name, 150., "창립기념일"),
+                        (&mut *name, name_width, "창립기념일"),
                     ] {
                         let field = egui::TextEdit::singleline(text);
                         let field = ui.add(field.desired_width(width).hint_text(hint));
@@ -792,6 +832,55 @@ impl App {
     }
 }
 
+/// Leave room for long labels while keeping switches close to their names.
+pub(crate) fn toggle_row(
+    ui: &mut egui::Ui,
+    on: &mut bool,
+    label: &str,
+    tip: &str,
+) -> egui::Response {
+    let width = ui.available_width().min(272.);
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, 26.),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| crate::ui::toggle_row(ui, on, label, tip),
+    )
+    .inner
+}
+
+const CARD_GAP: f32 = 16.;
+const CARD_MIN: f32 = 430.;
+const CARD_MAX: f32 = 470.;
+
+const CARD_GRID: &str = "settings_card_grid";
+
+struct CardGrid {
+    width: f32,
+    next: egui::mutex::Mutex<Vec<egui::Pos2>>,
+}
+
+/// Keep column positions on this scope only. Each frame packs cards using their
+/// actual heights, including any controls just expanded by the user.
+pub(crate) fn card_grid(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let available = ui.available_width();
+    let columns = ((available + CARD_GAP) / (CARD_MIN + CARD_GAP))
+        .floor()
+        .clamp(1., 4.) as usize;
+    let width = ((available + CARD_GAP) / columns as f32 - CARD_GAP)
+        .floor()
+        .clamp(1., CARD_MAX);
+    let origin = ui.available_rect_before_wrap().min;
+    let next = (0..columns)
+        .map(|i| origin + Vec2::new(i as f32 * (width + CARD_GAP), 0.))
+        .collect();
+    let grid = CardGrid {
+        width,
+        next: egui::mutex::Mutex::new(next),
+    };
+    let info = egui::UiStackInfo::default().with_tag_value(CARD_GRID, grid);
+    ui.scope_builder(egui::UiBuilder::new().ui_stack_info(info), add);
+}
+
 /// A block of settings that belong together, with a name if it needs one.
 pub(crate) fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     group_with_tip(ui, title, "", add);
@@ -804,25 +893,52 @@ pub(crate) fn group_with_tip(
     tip: &str,
     add: impl FnOnce(&mut egui::Ui),
 ) {
-    let tone = crate::ui::t(ui);
-    let width = ui.available_width();
-    egui::Frame::NONE
-        .fill(ui.visuals().faint_bg_color)
-        .stroke(egui::Stroke::new(1.0_f32, tone.line))
-        .corner_radius(10.)
-        .inner_margin(egui::Margin::symmetric(16, 12))
-        .show(ui, |ui| {
-            ui.set_width(width - 34.);
-            ui.spacing_mut().item_spacing.y = 8.;
-            if !title.is_empty() {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(title).size(14.).strong().color(tone.ink));
-                    crate::ui::tip(ui, tip);
-                });
-            }
-            add(ui);
-        });
-    ui.add_space(12.);
+    let card = |ui: &mut egui::Ui| {
+        let tone = crate::ui::t(ui);
+        let width = ui.available_width();
+        egui::Frame::NONE
+            .fill(ui.visuals().faint_bg_color)
+            .stroke(egui::Stroke::new(1.0_f32, tone.line))
+            .corner_radius(10.)
+            .inner_margin(egui::Margin::symmetric(16, 12))
+            .show(ui, |ui| {
+                ui.set_width(width - 34.);
+                ui.spacing_mut().item_spacing.y = 8.;
+                if !title.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(title).size(14.).strong().color(tone.ink));
+                        crate::ui::tip(ui, tip);
+                    });
+                }
+                add(ui);
+            });
+    };
+    let stack = ui.stack().clone();
+    if let Some(grid) = stack.tags().get_downcast::<CardGrid>(CARD_GRID) {
+        let (column, origin) = grid
+            .next
+            .lock()
+            .iter()
+            .copied()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| a.y.total_cmp(&b.y))
+            .unwrap();
+        let rect = egui::Rect::from_min_size(origin, Vec2::new(grid.width, 0.));
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        child.spacing_mut().item_spacing = Vec2::new(6., 8.);
+        card(&mut child);
+        let used = child.min_rect();
+        grid.next.lock()[column].y = used.bottom() + CARD_GAP;
+        // The parent reserves the union, even if the last card ends higher.
+        ui.expand_to_include_rect(used);
+    } else {
+        card(ui);
+        ui.add_space(12.);
+    }
 }
 
 /// A theme as a small picture of the main window in its colors.
@@ -936,6 +1052,131 @@ fn color_turns(ui: &mut egui::Ui, turn: &mut usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cards_repack_when_expanded_and_scroll_to_the_tallest_column() {
+        let ctx = egui::Context::default();
+        for heights in [[80., 350., 60.], [350., 80., 60.]] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(960., 180.),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let output = egui::ScrollArea::vertical().show(ui, |ui| {
+                        let mut cards = Vec::new();
+                        card_grid(ui, |ui| {
+                            for height in heights {
+                                group(ui, "", |ui| {
+                                    cards.push(ui.allocate_space(Vec2::new(80., height)).1);
+                                });
+                            }
+                        });
+                        cards
+                    });
+                    let cards = output.inner;
+                    let short = usize::from(heights[0] > heights[1]);
+                    let tall = 1 - short;
+                    assert_eq!(cards[2].left(), cards[short].left());
+                    // Each frame adds 12 points of padding and a 1 point stroke per side.
+                    assert_eq!(cards[2].top() - cards[short].bottom(), CARD_GAP + 26.);
+                    assert_eq!(output.content_size.y, cards[tall].height() + 26.);
+                });
+            });
+        }
+    }
+
+    #[test]
+    fn settings_cards_fit_and_wrap_in_the_available_pane() {
+        let mut app = App::sample(Local::now().date_naive());
+        app.desktop.edge.enabled = true;
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::program_fonts());
+        let mut errors = Vec::new();
+        for width in [390., 430., 640., 876., 1322., 1800.] {
+            for (page, name, _) in pages() {
+                let out = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            Vec2::new(width, 2500.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        app.theme(ctx);
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE)
+                            .show(ctx, |ui| {
+                                app.settings_page(ui, page);
+                                if ui.min_rect().width() > width + 1. {
+                                    errors.push((name, width, ui.min_rect().width()));
+                                }
+                            });
+                    },
+                );
+                #[cfg(feature = "catalog-revamp")]
+                if page == LISTS && width == 876. {
+                    let texts = crate::date_line::tests::texts(&out);
+                    let at = |s: &str| texts.iter().find(|t| t.0 == s).unwrap().1;
+                    let rows = at("행과 아이콘");
+                    assert!((rows.left() - at("밀도").left()).abs() <= 2.);
+                    assert!(rows.top() < at("보조 글자").top());
+                    assert!(at("미리보기").top() > at("구분선").bottom());
+                }
+                if page == EDGE {
+                    let texts = crate::date_line::tests::texts(&out);
+                    let at = |s: &str| {
+                        texts
+                            .iter()
+                            .find(|t| t.0 == s)
+                            .unwrap_or_else(|| panic!("{s} missing at {width}"))
+                            .1
+                    };
+                    let titles = ["숨길 자리", "스티커", "캘린더 · 수첩 · 폴더", "탭"].map(at);
+                    let columns = titles
+                        .iter()
+                        .filter(|r| (r.top() - titles[0].top()).abs() < 1.)
+                        .count();
+                    assert_eq!(
+                        columns,
+                        if width >= 1768. {
+                            4
+                        } else if width >= 1322. {
+                            3
+                        } else if width >= 876. {
+                            2
+                        } else {
+                            1
+                        }
+                    );
+                    for title in &titles[columns..] {
+                        assert!(titles[..columns]
+                            .iter()
+                            .any(|t| (t.left() - title.left()).abs() <= 2.));
+                    }
+                    if columns == 2 {
+                        assert!((titles[2].left() - titles[1].left()).abs() <= 2.);
+                        assert!(titles[2].top() < titles[3].top());
+                    }
+                    for (label, choice) in [("가장자리에 대면", "탭 보이기"), ("높이", "원래 크기")]
+                    {
+                        if (at(label).center().y - at(choice).center().y).abs() > 2. {
+                            errors.push((
+                                label,
+                                width,
+                                at(label).center().y - at(choice).center().y,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(errors.is_empty(), "{errors:?}");
+    }
 
     /// The names of one's own days can be long: they widened the page, and the
     /// bells and switches at its right end were gone.

@@ -208,7 +208,7 @@ impl App {
             self.theme(ctx);
             if std::mem::take(&mut self.project_dock.focus) {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(ViewportCommand::Focus);
+                crate::float::focus(ctx);
             }
             win_style::shape(ctx, 1.);
             // Standing on the desktop it keeps its place and size.

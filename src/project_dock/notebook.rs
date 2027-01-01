@@ -4,6 +4,7 @@ use super::*;
 use crate::composer;
 use crate::icons::{self, Icon};
 use crate::studio::edge::Panel;
+use crate::ui::one_line;
 use crate::{lists, ui as look, INK};
 use chrono::{Local, NaiveDate};
 use egui::{Align, FontId, Layout, RichText, Stroke, StrokeKind, TextEdit, UiBuilder};
@@ -67,20 +68,6 @@ pub(super) fn title(ui: &egui::Ui, bar: Rect, buttons: usize) {
         "수첩"
     };
     one_line(ui, room, text(name));
-}
-
-/// Text in the middle of `rect`, cut with "…". Returns whether it was cut.
-fn one_line(ui: &egui::Ui, rect: Rect, text: RichText) -> bool {
-    let galley = egui::WidgetText::from(text).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Truncate),
-        rect.width().max(8.),
-        egui::TextStyle::Body,
-    );
-    let cut = galley.elided;
-    let at = Pos2::new(rect.left(), rect.center().y - galley.size().y / 2.);
-    ui.painter().galley(at, galley, look::t(ui).ink);
-    cut
 }
 
 /// A project's color as a bookmark, `left` its left edge.
@@ -177,6 +164,24 @@ impl App {
             self.dock_welcome(ui, any);
             return;
         }
+        #[cfg(feature = "catalog-revamp")]
+        {
+            let count = self
+                .dock_projects()
+                .into_iter()
+                .filter(|&p| self.in_project_dock(p) && self.dock_project_done(p))
+                .count();
+            if count > 0 {
+                let label = format!("완료 프로젝트 보기 ({count})");
+                if ui
+                    .checkbox(&mut self.project_dock.prefs.show_completed_projects, label)
+                    .changed()
+                {
+                    self.reconcile_dock_editor();
+                    self.saving.request();
+                }
+            }
+        }
         let full = ui.available_rect_before_wrap();
         if self.project_dock.selected.is_none() {
             self.dock_list(ui, full);
@@ -224,7 +229,7 @@ impl App {
     /// Nothing chosen yet: the projects to choose from, and a button once
     /// there is `any`.
     fn dock_welcome(&mut self, ui: &mut egui::Ui, any: bool) {
-        egui::ScrollArea::vertical()
+        let output = egui::ScrollArea::vertical()
             .id_salt("dock_welcome")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -252,6 +257,11 @@ impl App {
                     }
                 });
             });
+        self.dock_blank_menu(
+            ui,
+            output.inner_rect,
+            output.content_size.y - output.state.offset.y,
+        );
     }
 
     /// The projects, each to be put into the notebook or taken out, and a
@@ -317,12 +327,21 @@ impl App {
 
     pub(super) fn dock_rows(&mut self, today: NaiveDate) -> Rc<Vec<TreeRow>> {
         let mut cache = std::mem::take(&mut self.lists);
-        let key = lists::key((today, self.data.notes.len(), self.desktop.hide_locked));
+        let prefs = &self.project_dock.prefs;
+        let key = lists::key((
+            today,
+            self.data.notes.len(),
+            self.desktop.hide_locked,
+            prefs.show_completed,
+            prefs.show_completed_projects,
+            #[cfg(feature = "catalog-revamp")]
+            self.dock_status_revision(),
+        ));
         let rows = cache.get("dock_rows", key, || {
             let prefs = &self.project_dock.prefs;
             self.project_rows_for(
                 |branch| prefs.expanded.contains(&branch),
-                |p| p.is_some_and(|p| prefs.projects.contains(&p)),
+                |p| p.is_some_and(|p| self.dock_project_visible(p)),
                 |id, n| (prefs.show_completed || !n.done) && self.dock_note_available(id),
                 // What is due comes first, then the newest.
                 |id| {
@@ -356,20 +375,56 @@ impl App {
                 area = area.vertical_scroll_offset(to);
             }
         }
-        area.show_rows(&mut list, ROW, rows.len(), |ui, range| {
-            for row in &rows[range] {
+        let output = area.show_rows(&mut list, ROW, rows.len() + 1, |ui, range| {
+            self.filing_scroll(ui);
+            for row in rows[range.start..range.end.min(rows.len())].iter() {
                 match *row {
                     TreeRow::Branch(branch, depth, (done, all)) => {
-                        self.dock_group(ui, branch, depth, all - done)
+                        self.dock_group(ui, branch, depth, (done, all))
                     }
                     TreeRow::Memo(id, depth) => self.dock_row(ui, id, depth, today),
                 }
             }
         });
+        self.dock_blank_menu(
+            &mut list,
+            output.inner_rect,
+            output.content_size.y - output.state.offset.y - ROW,
+        );
+    }
+    fn dock_blank_menu(&mut self, ui: &mut egui::Ui, mut blank: Rect, height: f32) {
+        blank.min.y += height;
+        if let Some(expand) = self.panel_blank_menu(ui, blank, true) {
+            self.expand_dock_all(expand);
+        }
+    }
+    fn expand_dock_all(&mut self, expand: bool) {
+        let prefs = &mut self.project_dock.prefs;
+        prefs.expanded.clear();
+        if expand {
+            prefs
+                .expanded
+                .extend(prefs.projects.iter().copied().map(ProjectBranch::Project));
+            prefs.expanded.extend(
+                self.catalog
+                    .project_folders
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| !f.deleted && prefs.projects.contains(&f.project))
+                    .map(|(f, _)| ProjectBranch::Folder(f)),
+            );
+        }
+        self.saving.request();
     }
 
     /// A project or a folder of one: a click folds and unfolds it.
-    fn dock_group(&mut self, ui: &mut egui::Ui, branch: ProjectBranch, depth: usize, open: usize) {
+    fn dock_group(
+        &mut self,
+        ui: &mut egui::Ui,
+        branch: ProjectBranch,
+        depth: usize,
+        (done, all): (usize, usize),
+    ) {
         let (name, color) = match branch {
             ProjectBranch::Project(p) => (
                 self.data.projects[p].clone(),
@@ -381,6 +436,11 @@ impl App {
         let unfolded = self.project_dock.prefs.expanded.contains(&branch);
         let tone = look::t(ui);
         let (rect, r) = row(ui, ("dock_group", branch), false);
+        if let ProjectBranch::Project(p) = branch {
+            if self.panel_has_edge(Panel::Notebook) {
+                self.filing_row(ui, rect, crate::studio::FileIn::Project(p));
+            }
+        }
         r.widget_info(|| {
             let role = egui::WidgetType::CollapsingHeader;
             egui::WidgetInfo::selected(role, true, unfolded, &name)
@@ -404,13 +464,13 @@ impl App {
             x += 20.;
         }
         let plus = Pos2::new(rect.right() - 15., middle);
-        let mut add = put(ui, plus, 22., ("dock_add", branch), |ui| {
+        let add = put(ui, plus, 22., ("dock_add", branch), |ui| {
             icons::small_icon(ui, Icon::Plus, "새 메모").clicked()
         });
         let mut right = rect.right() - 30.;
-        if color.is_some() && open > 0 {
+        if color.is_some() {
             let count = ui.painter().layout_no_wrap(
-                open.to_string(),
+                format!("[{done}/{all}]"),
                 FontId::proportional(12.),
                 tone.muted,
             );
@@ -419,18 +479,54 @@ impl App {
             ui.painter().galley(at, count, tone.muted);
         }
         let mut text = RichText::new(&name).size(13.5).color(tone.ink);
-        if color.is_some() {
-            text = text.strong();
+        if let ProjectBranch::Project(p) = branch {
+            #[cfg(feature = "catalog-revamp")]
+            {
+                text = self.panel_title(true, p, text);
+                let status = format!("[{}]", self.dock_status_title(p));
+                let label = ui.painter().layout_no_wrap(
+                    status,
+                    FontId::proportional(12.),
+                    if self.dock_project_done(p) {
+                        tone.muted
+                    } else {
+                        look::accent(ui)
+                    },
+                );
+                let width = label.size().x;
+                if right - x > width + 28. {
+                    ui.painter().galley(
+                        Pos2::new(x, middle - label.size().y / 2.),
+                        label,
+                        tone.ink,
+                    );
+                    x += width + 5.;
+                }
+            }
+            #[cfg(not(feature = "catalog-revamp"))]
+            {
+                let _ = p;
+                text = text.strong();
+            }
         }
         let room = Rect::from_x_y_ranges(x..=right - 6., rect.y_range());
         let cut = one_line(ui, room, text);
         let r = if cut { r.on_hover_text(&name) } else { r };
         let (mut out, mut rename, mut delete) = (false, false, false);
         crate::float::context_menu(&r, 180., |ui| {
-            add |= icons::menu_item(ui, Icon::Plus, "새 메모", None).clicked();
-            if color.is_some() {
+            self.list_create_items(ui, crate::catalog::Place::Project(branch, true));
+            if let ProjectBranch::Project(p) = branch {
+                #[cfg(feature = "catalog-revamp")]
+                {
+                    self.dock_status_items(ui, p);
+                    self.panel_style_item(ui, true, p);
+                }
+                #[cfg(not(feature = "catalog-revamp"))]
+                let _ = p;
                 out = icons::menu_item(ui, Icon::EyeOff, "수첩에서 빼기", None).clicked();
                 rename = icons::menu_item(ui, Icon::Edit, "이름 바꾸기", None).clicked();
+            } else if let ProjectBranch::Folder(f) = branch {
+                self.panel_folder_rename(ui, f, true);
             }
             ui.separator();
             delete = icons::menu_item(ui, Icon::Trash, "삭제", None).clicked();
@@ -525,34 +621,12 @@ impl App {
             |ui| look::round_check(ui, &mut done, None).changed(),
         );
         self.drag_source_on(ui, &r, id, day);
-        let mut act = None;
-        crate::float::context_menu(&r, 180., |ui| {
-            for (k, icon, name) in [
-                (0, Icon::Sticky, "스티커로 꺼내기"),
-                (1, Icon::Maximize, "크게 열기"),
-            ] {
-                if icons::menu_item(ui, icon, name, None).clicked() {
-                    act = Some(k);
-                }
-            }
-            ui.separator();
-            if icons::menu_item(ui, Icon::Trash, "휴지통으로 이동", None).clicked() {
-                act = Some(2);
-            }
-        });
-        match act {
-            Some(0) => self.take_out_dock_note(id),
-            Some(1) => {
-                self.take_out_dock_note(id);
-                self.open_editor_on(id, day);
-            }
-            Some(_) => self.trash_note(id),
-            None if ticked => self.tick_dock_note(ui.ctx(), id, day, done),
-            None if r.clicked() => {
-                self.project_dock.clicked = Some((id, ui.input(|i| i.time)));
-                self.select_dock_note(id);
-            }
-            None => {}
+        self.memo_list_menu(&r, id, day, crate::catalog::List::Notebook);
+        if ticked {
+            self.tick_dock_note(ui.ctx(), id, day, done);
+        } else if r.clicked() {
+            self.project_dock.clicked = Some((id, ui.input(|i| i.time)));
+            self.select_dock_note(id);
         }
     }
 
@@ -758,23 +832,10 @@ impl App {
         }
         self.memo_find(&ctx, Some(ui), id, &mut find, paper);
         self.project_dock.find = find;
-        let flags = [
-            composer::HOST_STYLE,
-            composer::HOST_MENU,
-            composer::HOST_NOTEBOOK,
-        ]
-        .map(egui::Id::new);
-        ui.data_mut(|d| flags.into_iter().for_each(|f| d.insert_temp(f, true)));
         let n = &mut self.data.notes[id];
         n.document.toolbar_visible = false;
-        let salt = ("project-dock", id);
-        composer::show_with(ui, &mut n.body, &mut n.document, salt, 0.);
-        let action = egui::Id::new(composer::HOST_ACTION);
-        ui.data_mut(|d| {
-            flags.into_iter().for_each(|f| d.remove::<bool>(f));
-            let picked = d.get_temp::<composer::HostAction>(action);
-            d.remove::<composer::HostAction>(action);
-            picked
+        composer::memo_tools(ui, n.starred, composer::MemoHost::Notebook, |ui| {
+            composer::show_with(ui, &mut n.body, &mut n.document, ("project-dock", id), 0.);
         })
     }
 }

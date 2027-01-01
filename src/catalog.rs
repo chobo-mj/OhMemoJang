@@ -8,8 +8,13 @@ use std::ops::Range;
 
 #[path = "catalog_batch.rs"]
 mod batch;
+#[path = "studio/edge/folders.rs"]
+mod edge_folders;
+#[path = "list_menu.rs"]
+mod list_menu;
 pub(crate) use batch::OrderScope;
 use batch::{Action as BatchAction, DropTarget, Edit};
+pub(crate) use list_menu::{List, Place};
 #[path = "catalog_projects.rs"]
 mod projects;
 pub(crate) use projects::{project_check_progress, ProjectBranch, ProjectFolder, TreeRow};
@@ -156,6 +161,9 @@ pub struct Folder {
 
 #[derive(Default)]
 pub struct Catalog {
+    pub(crate) list_name: Option<list_menu::NameDialog>,
+    #[cfg(feature = "catalog-revamp")]
+    pub(crate) panel_dialog: bool,
     #[cfg(feature = "catalog-revamp")]
     revamp: revamp::ViewState,
     pub tab: usize,
@@ -1554,13 +1562,12 @@ impl App {
         ui.push_id(("table_row", i, day, trash_item), |ui| {
             let (rect, response) = ui.allocate_exact_size(
                 Vec2::new(self.catalog.table_width.max(TABLE_WIDTH), height),
-                if trash {
-                    Sense::click()
-                } else {
-                    Sense::hover()
-                },
+                Sense::click(),
             );
             let mut trash_clicked = trash && response.clicked();
+            if !trash && !memo_selecting && tab.is_none() {
+                self.memo_list_menu(&response, i, day, List::Notes);
+            }
             if ui::variant(ui) == 0 {
                 let fill = if selected {
                     ui.visuals().selection.bg_fill
@@ -1691,6 +1698,9 @@ impl App {
                     .on_hover_text(&title);
                 if tab.is_none() && !trash {
                     self.catalog_note_response(&mut c, &r, i, day, open_editor);
+                    if !memo_selecting {
+                        self.memo_list_menu(&r, i, day, List::Notes);
+                    }
                 } else if r.clicked() {
                     trash_clicked = true;
                 }
@@ -1727,6 +1737,9 @@ impl App {
                 };
                 if tab.is_none() && !trash {
                     self.catalog_note_response(&mut c, &r, i, day, open_editor);
+                    if !memo_selecting {
+                        self.memo_list_menu(&r, i, day, List::Notes);
+                    }
                 } else if r.clicked() {
                     trash_clicked = true;
                 }
@@ -2418,7 +2431,7 @@ impl App {
                 ui.button("크게 열기")
             };
             if detach.clicked() {
-                self.open_note(i);
+                self.open_editor_on(i, self.catalog.selected_day);
             }
         } else {
             self.inline_note(ui, i);
@@ -2717,6 +2730,8 @@ impl App {
                 .drag_sources
                 .push((r.rect.intersect(ui.clip_rect()), FolderDrag::Folder(f)));
             r.context_menu(|ui| {
+                self.list_create_items(ui, Place::General(Some(f)));
+                ui.separator();
                 if menu_cmd(ui, icons::Icon::Edit, "이름 바꾸기").clicked() {
                     self.catalog.rename = Some(f);
                     self.catalog.rename_focus = true;
@@ -3036,9 +3051,10 @@ impl App {
             let mut pin = None;
             r.context_menu(|ui| {
                 if menu_cmd(ui, icons::Icon::Detach, "크게 열기").clicked() {
-                    self.open_note(i);
+                    self.open_editor_on(i, self.data.notes[i].date);
                     ui.close_menu();
                 }
+                self.memo_submenus(ui, i, self.data.notes[i].date, List::Folders);
                 #[cfg(feature = "catalog-revamp")]
                 self.revamp_origin_menu(ui, i);
                 // Any folder or project, found by typing (M5.6).

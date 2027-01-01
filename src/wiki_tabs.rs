@@ -218,6 +218,8 @@ impl App {
                 }
                 let mut rename = r.double_clicked();
                 float::context_menu(&r, 200., |ui| {
+                    self.list_create_items(ui, crate::catalog::Place::Wiki(Some(t), None));
+                    ui.separator();
                     rename |= icons::menu_item(ui, Icon::Edit, "이름 바꾸기", None).clicked();
                     self.wiki_tab_colors_menu(ui, t);
                     ui.separator();

@@ -1157,6 +1157,8 @@ impl App {
             true,
             "",
             |ui| {
+                self.list_create_items(ui, Place::Project(ProjectBranch::Project(p), false));
+                ui.separator();
                 let group = Location::Project(ProjectBranch::Project(p));
                 let act = self.revamp_group_menu(ui, group);
                 if icons::menu_item(ui, Icon::Edit, "이름 바꾸기", None).clicked() {
@@ -1220,6 +1222,9 @@ impl App {
                     ""
                 }
             ));
+        title.context_menu(|ui| {
+            self.list_create_items(ui, Place::Project(ProjectBranch::Project(p), false))
+        });
         if board {
             title.dnd_set_drag_payload(ProjectDrag(p));
         }

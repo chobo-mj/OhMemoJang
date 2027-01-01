@@ -2554,6 +2554,36 @@ unsafe fn public_window_callback_inner(
             let window_state = userdata.window_state_lock();
             let window_flags = window_state.window_flags;
 
+            // WS_POPUP maximizes over the taskbar. Constrain the outer window too:
+            // WM_NCCALCSIZE alone leaves a black non-client strip over the shell.
+            if window_flags.custom_caption()
+                && !window_flags.intersects(
+                    WindowFlags::MARKER_EXCLUSIVE_FULLSCREEN
+                        | WindowFlags::MARKER_BORDERLESS_FULLSCREEN,
+                )
+            {
+                let monitor = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONULL) };
+                if let Ok(info) = monitor::get_monitor_info(monitor) {
+                    let mut work = info.monitorInfo.rcWork;
+                    let all = info.monitorInfo.rcMonitor;
+                    if (work.left, work.top, work.right, work.bottom)
+                        == (all.left, all.top, all.right, all.bottom)
+                    {
+                        unsafe { leave_hidden_taskbars(monitor, &mut work) };
+                    }
+                    unsafe {
+                        (*mmi).ptMaxPosition = POINT {
+                            x: work.left - all.left,
+                            y: work.top - all.top,
+                        };
+                        (*mmi).ptMaxSize = POINT {
+                            x: work.right - work.left,
+                            y: work.bottom - work.top,
+                        };
+                    }
+                }
+            }
+
             if window_state.min_size.is_some() || window_state.max_size.is_some() {
                 if let Some(min_size) = window_state.min_size {
                     let min_size = min_size.to_physical(window_state.scale_factor);

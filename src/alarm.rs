@@ -401,7 +401,8 @@ impl App {
             }
         }
         let t = ctx.input(|i| i.time);
-        if t - self.alarms.checked >= 1. {
+        // Already overdue alarms have no future wake-up of their own.
+        if self.alarms.looked.is_none() || t - self.alarms.checked >= 1. {
             self.alarms.checked = t;
             // A repeating alarm that nobody answered rings again when it is
             // due again.
@@ -545,62 +546,86 @@ impl App {
                         });
                     });
                     ui.add_space(6.);
-                    ui.spacing_mut().item_spacing.y = 0.;
-                    for &row in shown.iter().take(5) {
-                        let (title, color, text, late) = self.alarm_row(ui, row, now);
-                        let (rect, _) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), 60.),
-                            Sense::hover(),
-                        );
-                        ui.painter().rect_filled(rect, 8., tone.sidebar);
-                        ui.painter().rect_filled(
-                            Rect::from_min_size(rect.min + Vec2::new(6., 10.), Vec2::new(4., 40.)),
-                            2.,
-                            color,
-                        );
-                        ui.painter().text(
-                            rect.min + Vec2::new(18., 10.),
-                            egui::Align2::LEFT_TOP,
-                            crate::shorten(
-                                if title.trim().is_empty() {
-                                    "제목 없음"
+                    // Keep the popup at most five rows tall, but allow each
+                    // alarm to be answered without dismissing earlier ones.
+                    ui.spacing_mut().item_spacing.y = 6.;
+                    egui::ScrollArea::vertical()
+                        .id_salt("pending_alarms")
+                        .min_scrolled_height(0.)
+                        .show_rows(ui, 60., shown.len(), |ui, range| {
+                            for &row in &shown[range] {
+                                let (title, color, text, late) = self.alarm_row(ui, row, now);
+                                let (rect, response) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), 60.),
+                                    Sense::click(),
+                                );
+                                ui.painter().rect_filled(rect, 8., tone.sidebar);
+                                ui.painter().rect_filled(
+                                    Rect::from_min_size(
+                                        rect.min + Vec2::new(6., 10.),
+                                        Vec2::new(4., 40.),
+                                    ),
+                                    2.,
+                                    color,
+                                );
+                                let buttons = Rect::from_min_max(
+                                    rect.right_top() + Vec2::new(-162., 16.),
+                                    rect.right_bottom() - Vec2::new(6., 16.),
+                                );
+                                let title = if title.trim().is_empty() {
+                                    "제목 없음".into()
                                 } else {
-                                    &title
-                                },
-                                18,
-                            ),
-                            egui::FontId::proportional(14.),
-                            tone.ink,
-                        );
-                        ui.painter().text(
-                            rect.min + Vec2::new(18., 32.),
-                            egui::Align2::LEFT_TOP,
-                            format!("{text}{}", if late { " · 놓친 알람" } else { "" }),
-                            egui::FontId::proportional(11.5),
-                            if late { ui::accent(ui) } else { tone.muted },
-                        );
-                        let buttons = Rect::from_min_max(
-                            rect.right_top() + Vec2::new(-162., 16.),
-                            rect.right_bottom() - Vec2::new(6., 16.),
-                        );
-                        // A child of its own: the next row begins below this one.
-                        let mut side = ui.new_child(egui::UiBuilder::new().max_rect(buttons));
-                        side.scope(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.;
-                                if ui.small_button("열기").clicked() {
-                                    action = Some((row, 0));
+                                    title
+                                };
+                                let info =
+                                    format!("{text}{}", if late { " · 놓친 알람" } else { "" });
+                                let ink = if late { ui::accent(ui) } else { tone.muted };
+                                if let Row::Memo(i) = row {
+                                    self.memo_list_menu(
+                                        &response,
+                                        i,
+                                        None,
+                                        crate::catalog::List::Notes,
+                                    );
                                 }
-                                if ui.small_button("5분 뒤").clicked() {
-                                    action = Some((row, 1));
+                                response.on_hover_text(format!("{title}\n{info}"));
+                                let width = (buttons.left() - rect.left() - 22.).max(1.);
+                                for (line, y, size, color) in
+                                    [(&title, 10., 14., tone.ink), (&info, 32., 11.5, ink)]
+                                {
+                                    let mut job = egui::text::LayoutJob::simple_singleline(
+                                        line.clone(),
+                                        egui::FontId::proportional(size),
+                                        color,
+                                    );
+                                    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+                                    let galley = ui.fonts(|f| f.layout_job(job));
+                                    ui.painter().galley(
+                                        rect.min + Vec2::new(18., y),
+                                        galley,
+                                        color,
+                                    );
                                 }
-                                if ui.small_button("확인").clicked() {
-                                    action = Some((row, 2));
-                                }
-                            });
+                                // A child of its own: the next row begins below this one.
+                                let mut side =
+                                    ui.new_child(egui::UiBuilder::new().max_rect(buttons));
+                                side.scope(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.;
+                                        if ui.small_button("열기").clicked() {
+                                            crate::chrome::note_host(ctx);
+                                            action = Some((row, 0));
+                                        }
+                                        if ui.small_button("5분 뒤").clicked() {
+                                            action = Some((row, 1));
+                                        }
+                                        if ui.small_button("확인").clicked() {
+                                            action = Some((row, 2));
+                                        }
+                                    });
+                                });
+                            }
                         });
-                        ui.add_space(6.);
-                    }
                 });
         });
         if all {

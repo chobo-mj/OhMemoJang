@@ -638,6 +638,7 @@ impl App {
         let mut new_note = None;
         let mut new_folder = None;
         bg.context_menu(|ui| {
+            self.list_create_items(ui, crate::catalog::Place::Wiki(Some(tab), None));
             if ui.button("새 위키 노트").clicked() {
                 new_note = Some(None);
                 ui.close_menu();
@@ -817,6 +818,7 @@ impl App {
         }
         let (tab, folder) = (self.data.notes[i].wiki_tab, self.data.notes[i].folder);
         r.context_menu(|ui| {
+            self.memo_submenus(ui, i, None, crate::catalog::List::Wiki);
             if ui.button("새 폴더").clicked() {
                 self.name_wiki_folder(folder);
                 ui.close_menu();
@@ -909,7 +911,7 @@ impl App {
                     if crate::icons::small_icon(ui, crate::icons::Icon::Sticky, "스티커로 열기")
                         .clicked()
                     {
-                        self.open_note(i);
+                        self.open_sticker(i, None);
                     }
                 });
             }
@@ -1088,6 +1090,10 @@ impl App {
             }
             let mut delete = false;
             r.context_menu(|ui| {
+                self.list_create_items(
+                    ui,
+                    crate::catalog::Place::Wiki(Some(self.extra.folders[f].tab), Some(f)),
+                );
                 if ui.button("새 위키 노트").clicked() {
                     *new_note = Some(Some(f));
                     ui.close_menu();
@@ -1255,8 +1261,33 @@ impl App {
         });
         self.lists = cache;
         let rows = (*rows).clone();
+        let (from, to) = if self.journal_month {
+            let first = date.with_day(1).unwrap_or(date);
+            (
+                first,
+                journal_step(first, true, 1).pred_opt().unwrap_or(date),
+            )
+        } else {
+            (date, date)
+        };
+        let projects = self.completed_projects_between(from, to, false);
+        if !projects.is_empty() {
+            crate::ui::section_header(
+                ui,
+                crate::icons::Icon::Grid,
+                "완료한 프로젝트",
+                Some(projects.len()),
+            );
+            for (p, time) in &projects {
+                ui.horizontal(|ui| {
+                    ui.weak(time.format("%m/%d %H:%M").to_string());
+                    ui.strong(&self.data.projects[*p]);
+                });
+            }
+            ui.add_space(8.);
+        }
         crate::ui::section_header(ui, crate::icons::Icon::Today, "완료한 일", Some(rows.len()));
-        if rows.is_empty() {
+        if rows.is_empty() && projects.is_empty() {
             crate::ui::card(ui, |ui| {
                 ui.set_width(ui.available_width());
                 crate::ui::empty_state(

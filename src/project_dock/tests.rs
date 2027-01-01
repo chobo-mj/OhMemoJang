@@ -397,6 +397,36 @@ fn the_text_is_that_of_a_sticker_without_the_row_of_tools() {
 }
 
 #[test]
+fn blank_and_project_right_clicks_open_their_menus() {
+    for blank in [true, false] {
+        let mut a = app();
+        let ctx = egui::Context::default();
+        let size = Vec2::new(390., 560.);
+        draw(&mut a, &ctx, size, vec![]);
+        let text = draw(&mut a, &ctx, size, vec![]);
+        assert!(find(&text, "[0/1]").is_some());
+        #[cfg(feature = "catalog-revamp")]
+        assert!(find(&text, "[진행중]").is_some());
+        let at = if blank {
+            Pos2::new(120., 420.)
+        } else {
+            find(&text, &a.data.projects[1]).unwrap().rect.center()
+        };
+        for mut events in click(at) {
+            for e in &mut events {
+                if let egui::Event::PointerButton { button, .. } = e {
+                    *button = egui::PointerButton::Secondary;
+                }
+            }
+            draw(&mut a, &ctx, size, events);
+        }
+        assert!(
+            crate::float::right_click_claimed(&ctx) || crate::float::was_open_in(&ctx),
+            "blank={blank}"
+        );
+    }
+}
+#[test]
 fn a_row_opens_its_memo_and_its_check_completes_it() {
     let mut a = app();
     a.data.notes[0].clear_schedule();
@@ -733,4 +763,24 @@ fn days_are_written_short() {
     assert_eq!(in_days(400), "2028/2/3");
     assert_eq!(day_text(day(29), today), "어제");
     assert_eq!(day_text(day(4), today), "12/4");
+}
+
+#[cfg(feature = "catalog-revamp")]
+#[test]
+fn finished_projects_are_hidden_until_requested_without_removing_them() {
+    let mut a = app();
+    let ctx = egui::Context::default();
+    let size = Vec2::new(380., 540.);
+    a.mark_project_done_for_test(1);
+    let texts = draw(&mut a, &ctx, size, vec![]);
+    assert!(find(&texts, &a.data.projects[1]).is_none());
+    assert!(a.in_project_dock(1));
+    let at = find(&texts, "완료 프로젝트 보기").unwrap().rect.center();
+    for events in click(at) {
+        draw(&mut a, &ctx, size, events);
+    }
+    let texts = draw(&mut a, &ctx, size, vec![]);
+    assert!(find(&texts, "[완료]").is_some());
+    assert!(find(&texts, &a.data.projects[1]).is_some());
+    assert!(!a.data.notes[0].done);
 }

@@ -33,6 +33,7 @@ pub(crate) struct Preferences {
     #[serde(deserialize_with = "crate::storage::lenient_list")]
     pub expanded: BTreeSet<ProjectBranch>,
     pub show_completed: bool,
+    pub show_completed_projects: bool,
     /// Its place in 2.x: position and size in points of the main monitor.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub place: Option<[f32; 4]>,
@@ -51,6 +52,7 @@ impl Default for Preferences {
             projects: Default::default(),
             expanded: Default::default(),
             show_completed: false,
+            show_completed_projects: false,
             place: None,
             at: None,
             split: [0.6, 0.58],
@@ -137,6 +139,13 @@ impl App {
         self.project_dock.prefs.projects.contains(&project)
     }
 
+    fn dock_project_visible(&self, project: usize) -> bool {
+        #[cfg(feature = "catalog-revamp")]
+        if !self.project_dock.prefs.show_completed_projects && self.dock_project_done(project) {
+            return false;
+        }
+        self.in_project_dock(project)
+    }
     /// The memo may be seen and written in here. The list and the open memo
     /// both go by this.
     fn dock_note_available(&self, id: usize) -> bool {
@@ -144,7 +153,7 @@ impl App {
             !n.purged
                 && self.visible(id)
                 && !(n.locked && self.desktop.hide_locked)
-                && n.project.is_some_and(|p| self.in_project_dock(p))
+                && n.project.is_some_and(|p| self.dock_project_visible(p))
         })
     }
 
@@ -234,11 +243,15 @@ impl App {
         self.revamp_touch_access(id, chrono::Local::now().timestamp() as f64);
     }
 
-    /// The memo comes out as a sticker, and is no longer open in the notebook.
-    fn take_out_dock_note(&mut self, id: usize) {
+    pub(crate) fn close_dock_editor_for(&mut self, id: usize) {
         if self.project_dock.selected == Some(id) {
             self.open_in_dock(None);
         }
+    }
+
+    /// The memo comes out as a sticker, and is no longer open in the notebook.
+    fn take_out_dock_note(&mut self, id: usize) {
+        self.close_dock_editor_for(id);
         self.open_sticker(id, self.completion_day(id, None));
     }
 

@@ -552,33 +552,18 @@ impl App {
             let activity = self.revamp_activity_recorded();
             let pool = candidates(self, index, tab);
             self.catalog.revamp.mine_cache.evaluations += 1;
-            let ids = query::select(self, &editor.draft.query, today, &open, activity, pool);
-            let titles = ids.as_ref().map(|ids| {
-                let mut newest = ids.clone();
-                newest.sort_by(|&a, &b| {
+            let mut ids = query::select(self, &editor.draft.query, today, &open, activity, pool);
+            if let Some(ids) = &mut ids {
+                ids.sort_by(|&a, &b| {
                     self.data.notes[b]
                         .created
                         .cmp(&self.data.notes[a].created)
                         .then(a.cmp(&b))
                 });
-                newest
-                    .into_iter()
-                    .take(5)
-                    .map(|id| {
-                        let t = &self.data.notes[id].title;
-                        if t.trim().is_empty() {
-                            "제목 없음".to_string()
-                        } else {
-                            shorten(t, 40)
-                        }
-                    })
-                    .collect()
-            });
-            editor.preview = Some((
-                editor.generation,
-                ids.map(|v| v.len()),
-                titles.unwrap_or_default(),
-            ));
+            }
+            // Keep the sorted IDs, not a copy of every matching title.
+            editor.preview = Some((editor.generation, ids));
+            editor.preview_page = 0;
         } else if editor
             .preview
             .as_ref()
@@ -606,7 +591,9 @@ impl App {
                 if ui::escape_pressed(ui) {
                     done = Some(false);
                 }
-                done = editor.ui(ui, &choices, activity, now).or(done);
+                done = editor
+                    .ui(ui, &choices, activity, now, &self.data.notes)
+                    .or(done);
             },
         );
         match done {
@@ -889,6 +876,42 @@ fn date_choices(activity: bool) -> Vec<(&'static str, Option<DateRange>)> {
     list
 }
 
+fn preview_rows(ui: &mut egui::Ui, ids: &[usize], notes: &[Note], page: &mut usize) {
+    const ROWS: usize = 5;
+    let pages = ids.len().div_ceil(ROWS);
+    ui.horizontal(|ui| {
+        ui.strong(format!("일치 {}개", ids.len()));
+        if pages > 1 {
+            if ui
+                .add_enabled(*page > 0, egui::Button::new("이전"))
+                .clicked()
+            {
+                *page -= 1;
+            }
+            ui.label(format!("{} / {pages}", *page + 1));
+            if ui
+                .add_enabled(*page + 1 < pages, egui::Button::new("다음"))
+                .clicked()
+            {
+                *page += 1;
+            }
+        }
+    });
+    for &id in ids.iter().skip(*page * ROWS).take(ROWS) {
+        let Some(n) = notes.get(id) else { continue };
+        let title = if n.title.trim().is_empty() {
+            "제목 없음"
+        } else {
+            &n.title
+        };
+        let text = RichText::new(format!("· {title}"))
+            .small()
+            .color(ui::t(ui).muted);
+        ui.add(egui::Label::new(text).truncate())
+            .on_hover_text(title);
+    }
+}
+
 /// A smart folder being made or changed: nothing is saved until 적용.
 pub(super) struct Editor {
     /// The folder being changed (`None`: a new one).
@@ -898,8 +921,9 @@ pub(super) struct Editor {
     generation: u64,
     /// When the query last changed (context time; `None`: at once).
     changed_at: Option<f64>,
-    /// (generation, count or `None` for a problem, first titles).
-    preview: Option<(u64, Option<usize>, Vec<String>)>,
+    /// Query generation and matches, or `None` for an invalid query.
+    preview: Option<(u64, Option<Vec<usize>>)>,
+    preview_page: usize,
     /// Typed day texts of range conditions, by condition (from, to).
     days: Vec<(String, String)>,
     focus: bool,
@@ -922,6 +946,7 @@ impl Editor {
             generation: 0,
             changed_at: None,
             preview: None,
+            preview_page: 0,
             days,
             focus: true,
             allowed: |_| true,
@@ -966,6 +991,7 @@ impl Editor {
         choices: &Choices,
         activity: bool,
         now: f64,
+        notes: &[Note],
     ) -> Option<bool> {
         let name_ok = !self.draft.name.trim().is_empty();
         let ok = self.problems(activity).is_empty() && name_ok && self.draft.views != 0;
@@ -981,7 +1007,7 @@ impl Editor {
             .auto_shrink(false)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width() - 10.);
-                self.body(ui, choices, activity, now);
+                self.body(ui, choices, activity, now, notes);
             });
         done
     }
@@ -1008,7 +1034,14 @@ impl Editor {
         }
     }
 
-    fn body(&mut self, ui: &mut egui::Ui, choices: &Choices, activity: bool, now: f64) {
+    fn body(
+        &mut self,
+        ui: &mut egui::Ui,
+        choices: &Choices,
+        activity: bool,
+        now: f64,
+        notes: &[Note],
+    ) {
         let mut changed = false;
         egui::Grid::new("mine_head")
             .num_columns(2)
@@ -1075,13 +1108,8 @@ impl Editor {
         changed |= self.conditions_ui(ui, choices, activity);
         ui.separator();
         match &self.preview {
-            Some((generation, count, titles)) if *generation == self.generation => match count {
-                Some(count) => {
-                    ui.label(RichText::new(format!("일치 {count}개")).strong());
-                    for t in titles {
-                        ui::hint(ui, format!("· {t}"));
-                    }
-                }
+            Some((generation, results)) if *generation == self.generation => match results {
+                Some(ids) => preview_rows(ui, ids, notes, &mut self.preview_page),
                 None => {
                     ui::hint(ui, "조건을 고쳐야 결과를 볼 수 있어요");
                 }
@@ -1974,6 +2002,43 @@ mod tests {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         }]
+    }
+
+    #[test]
+    fn preview_reaches_the_last_match_and_returns_to_the_first() {
+        let notes: Vec<_> = (0..11)
+            .map(|i| Note::new(&format!("항목 {i}"), None, i))
+            .collect();
+        let ids = (0..11).collect::<Vec<_>>();
+        let ctx = egui::Context::default();
+        let mut page = 0;
+        let mut draw = |events| {
+            let out = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| preview_rows(ui, &ids, &notes, &mut page));
+                },
+            );
+            crate::date_line::tests::texts(&out)
+        };
+        let mut texts = draw(vec![]);
+        for (button, expected) in [("다음", 5), ("다음", 10), ("이전", 5), ("이전", 0)] {
+            let pos = texts.iter().find(|t| t.0 == button).unwrap().1.center();
+            let click = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            draw(vec![egui::Event::PointerMoved(pos), click(true)]);
+            draw(vec![click(false)]);
+            texts = draw(vec![]);
+            assert!(texts.iter().any(|t| t.0 == format!("· 항목 {expected}")));
+        }
     }
 
     #[test]

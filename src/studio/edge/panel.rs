@@ -1,5 +1,5 @@
-//! 캘린더와 수첩 숨기기: the calendar window and the project notebook can hide
-//! at the left or right edge of a monitor, one of them at an edge, and no memo
+//! Calendar, notebook and folders can share a left or right edge in tab mode.
+//! When a panel is assigned to an edge, no memo
 //! hides there then. Hidden, such a window does not exist. A tab of its own
 //! brings it out beside itself; it goes back once nobody uses it.
 use super::settings::{ink_on, paint_tab};
@@ -23,35 +23,32 @@ const BAR: f32 = 32.;
 pub(crate) enum Panel {
     Calendar,
     Notebook,
+    Folders,
 }
 impl Panel {
-    pub(crate) const ALL: [Self; 2] = [Self::Calendar, Self::Notebook];
+    pub(crate) const ALL: [Self; 3] = [Self::Calendar, Self::Notebook, Self::Folders];
     pub(crate) fn name(self) -> &'static str {
-        ["캘린더", "수첩"][self as usize]
+        ["캘린더", "수첩", "폴더"][self as usize]
     }
-    pub(super) fn other(self) -> Self {
-        Self::ALL[1 - self as usize]
-    }
-    /// With the particle of what is done to it, and of what does something.
+    /// With the object particle.
     fn object(self) -> &'static str {
-        ["캘린더를", "수첩을"][self as usize]
-    }
-    pub(super) fn subject(self) -> &'static str {
-        ["캘린더가", "수첩이"][self as usize]
+        ["캘린더를", "수첩을", "폴더를"][self as usize]
     }
     pub(crate) fn icon(self) -> Icon {
-        [Icon::Calendar, Icon::Book][self as usize]
+        [Icon::Calendar, Icon::Book, Icon::Folder][self as usize]
     }
-    pub(super) fn viewport(self) -> ViewportId {
+    pub(crate) fn viewport(self) -> ViewportId {
         match self {
             Self::Calendar => ViewportId::from_hash_of("calendar"),
             Self::Notebook => crate::project_dock::viewport(),
+            Self::Folders => ViewportId::from_hash_of("edge-folders"),
         }
     }
     /// The size of its window the first time, and the least, in points.
     pub(crate) fn sizes(self) -> (Vec2, Vec2) {
         match self {
             Self::Calendar => (Vec2::new(860., 720.), Vec2::new(480., 420.)),
+            Self::Folders => (Vec2::new(340., 560.), Vec2::new(230., 200.)),
             Self::Notebook => (Vec2::new(390., 610.), Vec2::new(320., 400.)),
         }
     }
@@ -76,20 +73,22 @@ pub(super) struct Place {
     open: bool,
 }
 
-/// The places of both and how they come and go. Kept with the settings.
+/// The places of the panels and how they come and go. Kept with the settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Panels {
     calendar: Option<Place>,
     notebook: Option<Place>,
-    /// 가장자리에 대면: 바로 펼치기, else its tab comes first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    folders: Option<Place>,
+    /// The user preference. Sharing a side suspends immediate opening without overwriting it.
     pub at_once: bool,
     /// 높이: 화면에 맞춤, else its own.
     pub full: bool,
     /// 나오는 시간 and 숨는 시간, in seconds.
     pub show_after: f32,
     pub hide_after: f32,
-    /// 메모를 끌면 캘린더 펼치기.
+    /// 메모를 끌면 패널 펼치기.
     pub drag_opens: bool,
 }
 impl Default for Panels {
@@ -97,6 +96,7 @@ impl Default for Panels {
         Self {
             calendar: None,
             notebook: None,
+            folders: None,
             at_once: false,
             full: false,
             show_after: 0.1,
@@ -133,29 +133,25 @@ impl Panels {
                 p.size.take_if(|s| !s.iter().all(good));
             }
         }
-        let same = |a: &Place, b: &Place| (&a.monitor, a.side) == (&b.monitor, b.side);
-        if let (Some(a), Some(b)) = (&self.calendar, &mut self.notebook) {
-            if same(a, b) {
-                b.side = b.side.across();
-            }
-        }
         self
     }
     fn slot(&mut self, panel: Panel) -> &mut Option<Place> {
         match panel {
             Panel::Calendar => &mut self.calendar,
             Panel::Notebook => &mut self.notebook,
+            Panel::Folders => &mut self.folders,
         }
     }
     fn place(&self, panel: Panel) -> Option<&Place> {
         match panel {
             Panel::Calendar => self.calendar.as_ref(),
             Panel::Notebook => self.notebook.as_ref(),
+            Panel::Folders => self.folders.as_ref(),
         }
     }
     /// One of them has a place at an edge.
     pub(super) fn any(&self) -> bool {
-        self.calendar.is_some() || self.notebook.is_some()
+        Panel::ALL.into_iter().any(|p| self.place(p).is_some())
     }
     pub(super) fn same_edges(&self, other: &Self) -> bool {
         Panel::ALL.into_iter().all(|p| {
@@ -166,68 +162,44 @@ impl Panels {
         })
     }
 
-    /// Tells the monitors where the panels are: each at its place, or while
-    /// its monitor is missing at the same side of the main one, or else at
-    /// the other. Never two at one side.
+    /// Resolve actual monitors first: an old device name and its current id
+    /// may refer to the same side. A missing monitor borrows another one.
     pub(super) fn mark(&self, screens: &mut [Screen]) {
         for s in screens.iter_mut() {
-            s.panel = [None; 4];
+            s.panel = Default::default();
         }
-        let own = |screens: &[Screen], p: &Place| {
-            let known = |s: &Screen| s.id == p.monitor || s.name == p.monitor;
-            screens.iter().position(known)
-        };
-        // Those that are at home first: a guest takes what is left.
-        for guest in [false, true] {
-            for panel in Panel::ALL {
-                let Some(p) = self.place(panel) else { continue };
-                if screens.iter().any(|s| s.side_of(panel).is_some()) {
-                    continue;
-                }
-                let home = own(screens, p);
-                let sides: &[Side] = if guest {
-                    &[p.side, p.side.across()]
-                } else {
-                    &[p.side]
-                };
-                let main = screens.iter().position(|s| s.primary);
-                let others = main.into_iter().chain(0..screens.len());
-                let found = home
-                    .into_iter()
-                    .chain(others.filter(|_| guest))
-                    .find_map(|k| {
-                        let free = |side: &&Side| screens[k].free_for(panel, **side);
-                        sides.iter().find(free).map(|side| (k, *side))
-                    });
-                if let Some((k, side)) = found {
-                    screens[k].panel[side as usize] = Some((panel, guest));
-                }
+        for panel in Panel::ALL {
+            let Some(p) = self.place(panel) else { continue };
+            if !p.side.vertical() {
+                continue;
+            }
+            let home = |s: &Screen| s.id == p.monitor || s.name == p.monitor;
+            let target = screens
+                .iter_mut()
+                .filter(|s| s.long_enough(p.side))
+                .min_by_key(|s| (!home(s), !s.primary));
+            if let Some(s) = target {
+                let guest = !home(s);
+                s.panel[p.side as usize].push((panel, guest));
             }
         }
     }
-}
 
-impl Side {
-    fn across(self) -> Self {
-        match self {
-            Self::Left => Self::Right,
-            Self::Right => Self::Left,
-            Self::Top => Self::Bottom,
-            Self::Bottom => Self::Top,
-        }
+    pub(super) fn shared(screens: &[Screen]) -> bool {
+        screens
+            .iter()
+            .any(|s| s.panel.iter().any(|peers| peers.len() > 1))
+    }
+
+    pub(super) fn opens_immediately(&self, screens: &[Screen]) -> bool {
+        self.at_once && !Self::shared(screens)
     }
 }
 
 impl Screen {
-    fn side_of(&self, panel: Panel) -> Option<Side> {
-        let here = |side: &Side| self.panel[*side as usize].is_some_and(|p| p.0 == panel);
+    pub(super) fn side_of(&self, panel: Panel) -> Option<Side> {
+        let here = |side: &Side| self.panel[*side as usize].iter().any(|p| p.0 == panel);
         Side::ALL.into_iter().find(here)
-    }
-    /// The panel could hide there.
-    fn free_for(&self, panel: Panel, side: Side) -> bool {
-        side.vertical()
-            && self.long_enough(side)
-            && self.panel[side as usize].is_none_or(|p| p.0 == panel)
     }
     /// The side with a panel that the pointer has come to.
     pub(super) fn panel_zone(&self, p: Pos2, reach: f32) -> Option<Side> {
@@ -238,7 +210,7 @@ impl Screen {
         }
         [Side::Left, Side::Right]
             .into_iter()
-            .find(|&side| self.panel[side as usize].is_some() && self.gap(side, p) < reach)
+            .find(|&side| !self.panel[side as usize].is_empty() && self.gap(side, p) < reach)
     }
     /// Pixels between a point on this monitor and its left or right side.
     fn gap(&self, side: Side, p: Pos2) -> f32 {
@@ -252,6 +224,55 @@ impl Screen {
     pub(super) fn tab(&self, side: Side, along: f32, cfg: Settings, zoom: f32) -> Option<Rect> {
         let tab = Layout::new(self, side, cfg, 1, zoom)?.slot(0);
         Some(tab.translate(side.along((self.travel(side, tab) * along).round())))
+    }
+    /// The same physical rectangle is used for painting, hover, drops and
+    /// window placement. Keep preferred positions intact when neighbours move.
+    pub(super) fn panel_tab(
+        &self,
+        side: Side,
+        panel: Panel,
+        along: f32,
+        panels: &Panels,
+        cfg: Settings,
+        zoom: f32,
+    ) -> Option<Rect> {
+        let peers = &self.panel[side as usize];
+        if peers.is_empty() || (peers.len() == 1 && peers[0].0 == panel) {
+            return self.tab(side, along, cfg, zoom);
+        }
+        // Include an incoming tab in the preview even before its place is saved.
+        let mut order: Vec<_> = peers
+            .iter()
+            .filter(|p| p.0 != panel)
+            .map(|&(p, _)| (p, panels.place(p).map_or(0.5, |p| p.along)))
+            .collect();
+        order.push((panel, along));
+        order.sort_by(|a, b| {
+            a.1.total_cmp(&b.1)
+                .then((a.0 as usize).cmp(&(b.0 as usize)))
+        });
+        let n = order.len();
+        let layout = Layout::new(self, side, cfg, n, zoom)?;
+        let mut tab = layout.slot(0);
+        let span = self.work.height() - 2. * CORNER;
+        let step = if layout.count < n {
+            let step = (span / n as f32).floor();
+            tab.max.y = tab.top() + step;
+            step
+        } else {
+            layout.step
+        };
+        let travel = (span - tab.height()).max(0.);
+        let mut next = 0_f32;
+        for (i, (p, preferred)) in order.into_iter().enumerate() {
+            let last = travel - (n - 1 - i) as f32 * step;
+            let y = (preferred * travel).round().max(next).min(last);
+            if p == panel {
+                return Some(tab.translate(Vec2::new(0., y)));
+            }
+            next = y + step;
+        }
+        None
     }
     /// How far such a tab can be moved.
     fn travel(&self, side: Side, tab: Rect) -> f32 {
@@ -350,11 +371,11 @@ struct Carry {
 /// What the panels do, only while the program runs.
 #[derive(Default)]
 pub(super) struct Run {
-    out: [Out; 2],
-    tab: [Option<Tab>; 2],
+    out: [Out; Panel::ALL.len()],
+    tab: [Option<Tab>; Panel::ALL.len()],
     carry: Option<Carry>,
     /// Whether each has an edge now; `None`: not looked at yet.
-    at: [Option<bool>; 2],
+    at: [Option<bool>; Panel::ALL.len()],
     pointer: Option<Pos2>,
     blocked_at: Option<Pos2>,
     /// The pointer lay still on something until now.
@@ -456,10 +477,6 @@ impl App {
     pub(crate) fn edge_screens(&self) -> Vec<Screen> {
         usable_screens(&self.desktop)
     }
-    /// The panel at this side of a monitor of [`Self::edge_screens`].
-    pub(crate) fn panel_at(&self, screen: &Screen, side: Side) -> Option<Panel> {
-        screen.panel[side as usize].map(|p| p.0)
-    }
     /// The panel has a place at an edge, whether its monitor is there or not.
     pub(crate) fn panel_hides(&self, panel: Panel) -> bool {
         self.desktop.panels.place(panel).is_some()
@@ -492,9 +509,6 @@ impl App {
         // As it is now: `screen` may be from before.
         let now = self.edge_screens();
         let screen = now.iter().find(|s| s.id == screen.id).unwrap_or(screen);
-        if let Some(other) = self.panel_at(screen, side).filter(|p| *p != panel) {
-            return Err(format!("{} 숨는 자리예요", other.subject()));
-        }
         if !screen.long_enough(side) {
             return Err("여기는 너무 짧아서 숨길 수 없어요".into());
         }
@@ -508,6 +522,7 @@ impl App {
         let old = self.desktop.panels.place(panel).cloned();
         let size = match panel {
             Panel::Calendar => self.cal.ordinary().map(|p| p.1),
+            Panel::Folders => None,
             Panel::Notebook => (self.project_dock.prefs.at).map(|p| Vec2::new(p[2], p[3])),
         };
         let place = Place {
@@ -531,6 +546,7 @@ impl App {
         match panel {
             Panel::Calendar => self.cal.leave_desktop_quietly(),
             Panel::Notebook => self.project_dock.leave_desktop_quietly(),
+            Panel::Folders => (),
         }
         if self.panel_state(panel) == Was::Box {
             self.cal.state = DockState::Hidden;
@@ -540,6 +556,9 @@ impl App {
     }
     /// The panel has no edge any more, and is a window if it is open.
     fn take_from_edge(&mut self, panel: Panel) {
+        if panel == Panel::Folders {
+            self.studio.folders_open = false;
+        }
         *self.desktop.panels.slot(panel) = None;
         self.panels_moved();
         self.panel_goes_home(panel);
@@ -564,6 +583,7 @@ impl App {
         match panel {
             Panel::Calendar => self.cal.goes_home(),
             Panel::Notebook => self.project_dock.goes_home(),
+            Panel::Folders => (),
         }
     }
 
@@ -575,6 +595,7 @@ impl App {
                 DockState::Window if self.cal.stands() => Was::Desktop,
                 DockState::Window => Was::Window,
             },
+            Panel::Folders => Was::Closed,
             Panel::Notebook => match &self.project_dock.prefs {
                 p if !p.open => Was::Closed,
                 p if p.pinned => Was::Desktop,
@@ -583,10 +604,11 @@ impl App {
         }
     }
     /// Its window is there.
-    pub(super) fn panel_open(&self, panel: Panel) -> bool {
+    pub(in crate::studio) fn panel_open(&self, panel: Panel) -> bool {
         match panel {
             Panel::Calendar => self.cal.state == DockState::Window,
             Panel::Notebook => self.project_dock.prefs.open,
+            Panel::Folders => self.studio.folders_open,
         }
     }
     fn set_panel_open(&mut self, panel: Panel, open: bool) {
@@ -598,6 +620,7 @@ impl App {
             Panel::Calendar => self.cal.hide(),
             Panel::Notebook if open => self.project_dock.prefs.open = true,
             Panel::Notebook => self.hide_project_dock(),
+            Panel::Folders => self.studio.folders_open = open && self.panel_hides(panel),
         }
     }
 
@@ -637,6 +660,7 @@ impl App {
                         let prefs = &mut self.project_dock.prefs;
                         (prefs.open, prefs.pinned) = (false, false);
                     }
+                    Panel::Folders => self.studio.folders_open = false,
                 }
             }
         }
@@ -645,6 +669,16 @@ impl App {
 
 /// Coming out and hiding.
 impl App {
+    /// The sticker temporarily joins the topmost window group. Its normal
+    /// window level is restored by the viewport builder when the drag ends.
+    pub(in crate::studio) fn over_filing_panel(&self, note: usize) -> bool {
+        self.studio.drag.as_ref().is_some_and(|d| d.note == note)
+            && [Panel::Notebook, Panel::Folders].into_iter().any(|p| {
+                self.panel_has_edge(p)
+                    && (self.panel_open(p) || self.studio.edge.panels.tab[p as usize].is_some())
+            })
+    }
+
     /// The panel hides at an edge that is there: its window is at that edge.
     pub(crate) fn panel_has_edge(&self, panel: Panel) -> bool {
         self.panel_hides(panel) && self.studio.edge.edge_of(panel).is_some()
@@ -702,7 +736,14 @@ impl App {
     pub(super) fn beside_tab(&self, panel: Panel, place: &Place, zoom: f32) -> Option<Beside> {
         let (screen, side) = self.studio.edge.edge_of(panel)?;
         Some(Beside {
-            tab: screen.tab(side, place.along, self.desktop.edge, zoom)?,
+            tab: screen.panel_tab(
+                side,
+                panel,
+                place.along,
+                &self.desktop.panels,
+                self.desktop.edge,
+                zoom,
+            )?,
             side,
             work: screen.work,
             scale: screen.scale * zoom,
@@ -768,6 +809,15 @@ impl App {
         let out = &mut self.studio.edge.panels.out[panel as usize];
         (out.busy, out.inner) = (busy, inner);
         out.hwnd = native::window(ctx);
+        // A newly opened panel can come above a sticker that was already
+        // pinned. Do not activate it or change the memo's pin preference.
+        #[cfg(windows)]
+        if panel != Panel::Calendar {
+            let carried = self.studio.drag.as_ref().and_then(|d| d.carry.as_ref());
+            if let (Some(carry), Some(hwnd)) = (carried, out.hwnd) {
+                crate::win_style::keep_above_panel(carry.hwnd, hwnd);
+            }
+        }
         let known = ctx.input(|i| {
             let v = i.viewport();
             let usual = v.maximized != Some(true) && v.minimized != Some(true);
@@ -870,16 +920,18 @@ impl App {
         match panel {
             Panel::Calendar => self.cal.stand_soon(),
             Panel::Notebook => self.project_dock.prefs.pinned = true,
+            Panel::Folders => (),
         }
         ctx.request_repaint();
     }
 
-    /// Hides it at the free left or right side of its monitor nearest to its
+    /// Hides it at the left or right side of its monitor nearest to its
     /// window, and tells where.
     fn hide_at_nearest(&mut self, panel: Panel, rect: Option<Rect>) {
         let screens = self.edge_screens();
         let known = || match panel {
             Panel::Calendar => self.cal.ordinary(),
+            Panel::Folders => None,
             Panel::Notebook => {
                 (self.project_dock.prefs.at).map(|[x, y, w, h]| (Pos2::new(x, y), Vec2::new(w, h)))
             }
@@ -899,7 +951,7 @@ impl App {
         let found = screen.and_then(|s| {
             let side = [Side::Right, Side::Left]
                 .into_iter()
-                .filter(|&side| s.free_for(panel, side))
+                .filter(|&side| s.long_enough(side))
                 .min_by(|&a, &b| gap(&s, a).total_cmp(&gap(&s, b)))?;
             Some((s, side))
         });
@@ -991,7 +1043,7 @@ impl App {
                 (None | Some(true), Some(false)) => {
                     state.panels.forget(panel);
                     self.panel_goes_home(panel);
-                    self.set_panel_open(panel, true);
+                    self.set_panel_open(panel, panel != Panel::Folders);
                 }
                 (Some(false), Some(true)) => self.set_panel_open(panel, false),
                 _ => continue,
@@ -1025,6 +1077,7 @@ impl App {
         }
         self.carry_panel(root, state, &mut run, now, &s);
         let look = Look {
+            at_once: self.desktop.panels.opens_immediately(&state.screens),
             s,
             now,
             modal,
@@ -1033,13 +1086,20 @@ impl App {
         };
         let mut wait = f64::INFINITY;
         for panel in Panel::ALL {
-            let edge = state.edge_of(panel).map(|(s, side)| (s.clone(), side));
+            let edge = state.edge_of(panel);
             let place = self.desktop.panels.place(panel);
             let Some((along, (screen, side))) = place.map(|p| p.along).zip(edge) else {
                 run.forget(panel);
                 continue;
             };
-            let tab = screen.tab(side, along, self.desktop.edge, root.zoom_factor());
+            let tab = screen.panel_tab(
+                side,
+                panel,
+                along,
+                &self.desktop.panels,
+                self.desktop.edge,
+                root.zoom_factor(),
+            );
             if let Some(tab) = tab {
                 let at = Edge { screen, side, tab };
                 wait = wait.min(self.panel_step(root, &mut run, panel, &at, &look));
@@ -1057,28 +1117,30 @@ impl App {
         root: &egui::Context,
         run: &mut Run,
         panel: Panel,
-        at: &Edge,
+        at: &Edge<'_>,
         look: &Look,
     ) -> f64 {
         let k = panel as usize;
         let Look { s, now, .. } = *look;
         let set = &self.desktop.panels;
         let (show, hide) = (f64::from(set.show_after), f64::from(set.hide_after));
-        let (at_once, drag_opens) = (set.at_once, set.drag_opens);
+        let (at_once, drag_opens) = (look.at_once, set.drag_opens);
         let wake = f32::from(self.desktop.edge.wake_px);
         let depth = at.tab.width().max(wake);
         let band = contains_pixel(at.screen.work, s.pos) && at.screen.gap(at.side, s.pos) < depth;
         let mut open = self.panel_open(panel);
         let carried = run.carry.is_some_and(|c| c.started && c.panel == panel);
 
-        // A memo on its way to a day.
-        let memo =
-            self.studio.drag.is_some() || self.drag.as_ref().is_some_and(|d| d.carried().is_some());
-        let brings = panel == Panel::Calendar
-            && memo
+        // On a shared side reveal all the tabs, but only open the target.
+        // A carried sticker can be above the tab in the native window stack.
+        let peers = &at.screen.panel[at.side as usize];
+        let dragging = (self.studio.drag.is_some()
+            || (panel == Panel::Calendar
+                && self.drag.as_ref().is_some_and(|d| d.carried().is_some())))
             && drag_opens
             && !look.modal
             && at.screen.panel_zone(s.pos, depth) == Some(at.side);
+        let brings = dragging && (peers.len() == 1 || contains_pixel(at.tab, s.pos));
 
         if run.tab[k].is_none() {
             let covers = |hwnd: Option<isize>| hwnd.is_some() && hwnd == s.hit;
@@ -1088,10 +1150,10 @@ impl App {
                 && run.blocked_at.is_none()
                 && run.carry.is_none()
                 && at.screen.panel_zone(s.pos, wake) == Some(at.side)
-                && !covers(run.out[panel.other() as usize].hwnd)
+                && !run.out.iter().any(|o| covers(o.hwnd))
                 && !memos.any(|w| w.stay.out && covers(w.hwnd))
                 && !native::screen_taken(s.pos);
-            if !open && !wakes && !brings {
+            if !open && !wakes && !dragging {
                 return f64::INFINITY;
             }
             run.tab[k] = Some(Tab {
@@ -1118,6 +1180,12 @@ impl App {
             let seen = if show > 0. { tab.since + SEEN } else { now };
             let left = (since + show).max(seen) - now;
             if left <= 0. {
+                for &(other, _) in peers {
+                    let out = &mut run.out[other as usize];
+                    if other != panel && self.panel_open(other) && !out.keep && !out.busy {
+                        self.panel_goes(other, std::mem::take(out), s.front);
+                    }
+                }
                 self.set_panel_open(panel, true);
                 run.out[k] = Out {
                     back: s.front,
@@ -1180,7 +1248,7 @@ impl App {
                 }
             }
         }
-        if open || carried || brings || (band && !look.blocked) {
+        if open || carried || dragging || (band && !look.blocked) {
             tab.touched = now;
         }
         let gone = now - tab.touched >= LEAVE || (look.modal && !open);
@@ -1208,7 +1276,7 @@ impl App {
         root: &egui::Context,
         run: &mut Run,
         panel: Panel,
-        at: &Edge,
+        at: &Edge<'_>,
         tab: Tab,
         look: &Look,
     ) {
@@ -1254,6 +1322,7 @@ impl App {
         match panel {
             Panel::Calendar => self.cal.box_color,
             Panel::Notebook => crate::project_dock::COVER,
+            Panel::Folders => Color32::from_rgb(240, 183, 73),
         }
     }
     /// A panel's tab: like that of a memo, with an icon.
@@ -1372,13 +1441,14 @@ impl App {
                     (tab.since, tab.touched, tab.rests) = (now, now, None);
                 }
             }
-            Goes::Taken => {
-                self.toast = format!("{} 숨는 자리예요", panel.other().subject());
+            Goes::Away if panel == Panel::Folders => {
+                self.toast = "폴더 탭은 왼쪽과 오른쪽으로 옮길 수 있어요".into();
                 return;
             }
             Goes::Away => {
                 let size = match panel {
                     Panel::Calendar => self.cal.ordinary().map(|p| p.1),
+                    Panel::Folders => None,
                     Panel::Notebook => (self.project_dock.prefs.at).map(|p| Vec2::new(p[2], p[3])),
                 };
                 let size = size.unwrap_or(panel.sizes().0);
@@ -1390,6 +1460,7 @@ impl App {
                 let at = screen.map_or(at, fit);
                 match panel {
                     Panel::Calendar => self.cal.set_place(at, size),
+                    Panel::Folders => return,
                     Panel::Notebook => {
                         self.project_dock.prefs.at = Some([at.x, at.y, size.x, size.y]);
                     }
@@ -1406,10 +1477,17 @@ impl App {
         match panel {
             Panel::Calendar => self.cal.take_keys(),
             Panel::Notebook => self.project_dock.take_keys(),
+            Panel::Folders => (),
         }
     }
 
-    fn panel_goes_to(&self, screens: &[Screen], panel: Panel, p: Pos2, zoom: f32) -> Goes {
+    fn panel_goes_to<'a>(
+        &self,
+        screens: &'a [Screen],
+        panel: Panel,
+        p: Pos2,
+        zoom: f32,
+    ) -> Goes<'a> {
         let cfg = self.desktop.edge;
         let Some(screen) = screens.iter().find(|s| contains_pixel(s.work, p)) else {
             return Goes::Away;
@@ -1425,32 +1503,32 @@ impl App {
         if screen.gap(side, p) >= reach {
             return Goes::Away;
         }
-        if !screen.free_for(panel, side) {
-            return Goes::Taken;
+        if !screen.long_enough(side) {
+            return Goes::Away;
         }
         let along = screen.along(side, p.y - first.height() * 0.5, cfg, zoom);
-        let tab = tab(side, along).unwrap_or(first);
-        let screen = screen.clone();
+        let tab = screen
+            .panel_tab(side, panel, along, &self.desktop.panels, cfg, zoom)
+            .unwrap_or(first);
         Goes::Edge(Edge { screen, side, tab }, along)
     }
 }
 
 /// An edge with the tab of a panel, in pixels.
-struct Edge {
-    screen: Screen,
+struct Edge<'a> {
+    screen: &'a Screen,
     side: Side,
     tab: Rect,
 }
 /// Where a panel is let go.
-enum Goes {
-    Edge(Edge, f32),
-    /// The other one is there.
-    Taken,
+enum Goes<'a> {
+    Edge(Edge<'a>, f32),
     Away,
 }
-/// This frame, for both panels.
+/// This frame, shared by all panels.
 #[derive(Clone, Copy)]
 struct Look {
+    at_once: bool,
     s: Pointer,
     now: f64,
     modal: bool,

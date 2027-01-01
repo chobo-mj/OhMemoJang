@@ -356,25 +356,19 @@ impl App {
                     self.open_note_on(i, occurrence);
                 }
             }
-            crate::float::context_menu(&row, 180., |ui| {
-                if ui.button("크게 열기").clicked() {
-                    self.open_editor_on(i, occurrence);
-                    ui.close_menu();
-                }
-                if ui.button("스티커로 꺼내기").clicked() {
-                    self.open_sticker(i, occurrence);
-                    ui.close_menu();
-                }
-                if ui.button("알람 설정").clicked() {
-                    self.open_reminder(i);
-                    ui.close_menu();
-                }
-                ui.separator();
-                if ui.button("휴지통으로 이동").clicked() {
-                    self.trash_note(i);
-                    ui.close_menu();
-                }
-            });
+            // A calendar day may show a memo's creation or alarm date instead
+            // of its scheduled occurrence. Never use the latter for creation.
+            let at = if !found {
+                Some(occurrence.unwrap_or(self.day))
+            } else if self.extra.search_mode {
+                None
+            } else if self.extra.created_basis {
+                Some(self.data.notes[i].created.date())
+            } else {
+                occurrence
+            };
+            let list = at.map_or(crate::catalog::List::Notes, crate::catalog::List::Calendar);
+            self.memo_list_menu(&row, i, occurrence, list);
             if let Some(d) = jump {
                 let at = Rect::from_min_size(
                     egui::pos2(rect.left() + 48. + lead, rect.top() + base - 2.),
@@ -590,7 +584,13 @@ impl App {
                     format!("{} {}{rel}", d.format("%-m월 %-d일"), ui::weekday(d))
                 })
                 .unwrap_or("일정 없는 메모".into());
-            group_header(ui, &label, items.len());
+            let header = group_header(ui, &label, items.len());
+            if let Some(day) = d {
+                let r = ui.interact(header, ui.id().with(("agenda_day", day)), Sense::click());
+                crate::float::context_menu(&r, 204., |ui| {
+                    self.list_create_items(ui, crate::catalog::Place::Day(day));
+                });
+            }
             for (i, occurrence) in items {
                 crate::lists::lazy_row(ui, (i, occurrence), 48., false, |ui| {
                     self.task_row_on(ui, i, occurrence)
@@ -677,7 +677,21 @@ impl App {
         // Narrower than this the month and the choice below it share no line:
         // both take more room with larger letters.
         let larger = (self.desktop.font_size - 10.).max(0.);
-        let roomy = ui.available_width() >= GRID_MIN + 14. * larger;
+        let roomy = ui.available_width() >= GRID_MIN + 96. + 18. * larger;
+        let mut roster_rect = egui::Rect::NOTHING;
+        let basis_buttons = |ui: &mut egui::Ui, basis: &mut usize| {
+            ui::segmented(ui, basis, &["작성일", "일정", "알람"]);
+        };
+        let roster = |ui: &mut egui::Ui, mode: &mut usize| {
+            let labels = ["근무자", "휴가자", "일정"];
+            let r = ui
+                .add_sized([74. + 3. * larger, 28.], egui::Button::new(labels[*mode]))
+                .on_hover_text("근무표 표시 전환 · 근무자 → 휴가자 → 일정");
+            if r.clicked() {
+                *mode = (*mode + 1) % labels.len();
+            }
+            r.rect
+        };
         ui.horizontal(|ui| {
             ui.set_min_height(32.);
             if spaced_header {
@@ -737,14 +751,37 @@ impl App {
                     }
                 }
                 if roomy {
-                    let basis = &mut self.desktop.calendar_basis;
-                    ui::segmented(ui, basis, &["작성일", "일정", "알람"]);
+                    basis_buttons(ui, &mut self.desktop.calendar_basis);
+                    roster_rect = roster(ui, &mut self.cal.roster_mode);
                 }
             });
         });
         if !roomy {
-            let basis = &mut self.desktop.calendar_basis;
-            ui::segmented(ui, basis, &["작성일", "일정", "알람"]);
+            ui.horizontal_wrapped(|ui| {
+                roster_rect = roster(ui, &mut self.cal.roster_mode);
+                basis_buttons(ui, &mut self.desktop.calendar_basis);
+            });
+        }
+        // Keep the timestamp outside the button row so it cannot change
+        // vertical centering, or shift the controls as the text changes.
+        if let Some(updated) = self.cal.roster_updated {
+            let label = updated
+                .format("근무표갱신 시간 %m/%d %H시 %M분")
+                .to_string();
+            let galley =
+                ui.painter()
+                    .layout_no_wrap(label, egui::FontId::proportional(11.), tone.muted);
+            let (line, _) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), galley.size().y),
+                Sense::hover(),
+            );
+            let x = roster_rect.left().clamp(
+                line.left(),
+                (line.right() - galley.size().x).max(line.left()),
+            );
+            ui.painter()
+                .with_clip_rect(line)
+                .galley(egui::pos2(x, line.top()), galley, tone.muted);
         }
         ui.add_space(if spaced_header { 14. } else { 10. });
         let width = ui.available_width().max(280.);
@@ -1039,6 +1076,7 @@ impl App {
                 t
             })
         };
+        self.calendar_view_menu(ui);
         if toggled {
             let flag = if work {
                 &mut self.prefs.cal_side_work
@@ -1156,7 +1194,12 @@ impl App {
         ui.add_space(4.);
         ui::divider(ui);
         let mut cache = std::mem::take(&mut self.lists);
-        let key = crate::lists::key((self.day, self.data.notes.len()));
+        let key = crate::lists::key((
+            self.day,
+            self.data.notes.len(),
+            self.desktop.calendar_basis,
+            self.prefs.cal_hide_done,
+        ));
         let ids = cache.get("calendar_day", key, || {
             let mut ids = self
                 .data
@@ -1168,6 +1211,7 @@ impl App {
                         && !self.is_guide(*i)
                         && !n.deadline
                         && self.calendar_matches(n, self.day)
+                        && !(self.prefs.cal_hide_done && n.done_on(Some(self.day)))
                 })
                 .map(|(i, _)| i)
                 .collect::<Vec<_>>();
@@ -1261,7 +1305,7 @@ impl App {
         col: f32,
         height: f32,
     ) {
-        let (tone, ..) = self.calendar_tone(ui);
+        let (tone, _, _, accent) = self.calendar_tone(ui);
         // Remember where each date is on the screen: a sticker carried here
         // and let go takes the date under the pointer.
         {
@@ -1301,7 +1345,13 @@ impl App {
         let capacity = (((height - crate::date_line::LINE - 3.) / step).floor() as usize).max(1);
         // Bands and lanes of every week row, reused until something changes.
         let mut cache = std::mem::take(&mut self.lists);
-        let key = crate::lists::key((first, rows, hide_done, self.data.notes.len()));
+        let key = crate::lists::key((
+            first,
+            rows,
+            hide_done,
+            self.desktop.calendar_basis,
+            self.data.notes.len(),
+        ));
         let weeks = cache.get("calendar_bands", key, || {
             (0..rows)
                 .map(|row| {
@@ -1329,6 +1379,9 @@ impl App {
                 .collect::<Vec<_>>()
         });
         self.lists = cache;
+        let popup = egui::Id::new(("calendar_more", ui.ctx().viewport_id()));
+        let mut anchored = false;
+        let view_only = self.cal.painting && self.cal.standing_active() && !self.prefs.stand_input;
         for (row, (segments, lanes)) in weeks.iter().enumerate() {
             let start = first + Duration::days((row * 7) as i64);
             let days: Vec<NaiveDate> = (0..7).map(|c| start + Duration::days(c)).collect();
@@ -1386,25 +1439,135 @@ impl App {
                 }
             }
             for (c, &n) in hidden.iter().enumerate() {
-                if n > 0 {
-                    let shown = capacity - 1;
-                    // In a narrow day the number says enough.
-                    let more = if col < 82. { "" } else { " 더보기" };
-                    ui.painter().text(
-                        egui::pos2(
-                            all.left() + c as f32 * col + 9.,
-                            row_top + crate::date_line::LINE + shown as f32 * step + band / 2.,
-                        ),
-                        egui::Align2::LEFT_CENTER,
-                        format!("+{n}개{more}"),
-                        egui::FontId::proportional(11.),
-                        tone.muted,
-                    );
+                if n == 0 {
+                    continue;
+                }
+                let day = days[c];
+                let rect = Rect::from_min_size(
+                    egui::pos2(
+                        all.left() + c as f32 * col + 4.,
+                        row_top + crate::date_line::LINE + (capacity - 1) as f32 * step,
+                    ),
+                    Vec2::new(col - 8., band),
+                );
+                let more = if col < 82. { "" } else { " 더보기" };
+                let label = format!("+{n}개{more}");
+                let response = ui.interact(
+                    rect,
+                    ui.id().with(("more", day)),
+                    if view_only {
+                        Sense::hover()
+                    } else {
+                        Sense::click_and_drag()
+                    },
+                );
+                let active = !view_only && (response.hovered() || response.has_focus());
+                if active {
+                    ui.painter().rect_filled(rect, 4., tone.accent_soft);
+                }
+                ui.painter_at(rect).text(
+                    rect.left_center() + Vec2::new(4., 0.),
+                    egui::Align2::LEFT_CENTER,
+                    label,
+                    egui::FontId::proportional(11.),
+                    if view_only { tone.muted } else { accent },
+                );
+                if view_only {
+                    continue;
+                }
+                let tip = format!("{} 메모 {n}개 더보기", day.format("%-m월 %-d일"));
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &tip)
+                });
+                let response = response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(tip);
+                if response.clicked() {
+                    self.day = day;
+                    ui.memory_mut(|m| m.toggle_popup(popup));
+                }
+                if self.day == day && ui.is_rect_visible(rect) {
+                    anchored = true;
+                    crate::float::popup(ui, popup, &response, 320., |ui| {
+                        // Use the exact lanes counted above, including multi-day
+                        // schedules and deadlines, even when lanes have gaps.
+                        let ids: Vec<_> = on(c)
+                            .filter(|(_, &lane)| lane >= visible_lanes[c])
+                            .map(|(s, _)| s.note)
+                            .collect();
+                        self.calendar_more_list(ui, day, &ids);
+                    });
                 }
             }
         }
+        if !anchored {
+            crate::float::close(ui.ctx(), popup);
+        }
         self.band_resize_step(ui, all, first, rows, col, height);
         self.paint_sticker_schedule_preview(ui);
+    }
+
+    fn calendar_more_list(&mut self, ui: &mut egui::Ui, day: NaiveDate, ids: &[usize]) {
+        ui.horizontal(|ui| {
+            ui.strong(format!(
+                "{} · 메모 {}개",
+                day.format("%-m월 %-d일"),
+                ids.len()
+            ));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if icons::small_icon(ui, icons::Icon::Close, "닫기").clicked() {
+                    ui.memory_mut(|m| m.close_popup());
+                }
+            });
+        });
+        ui::divider(ui);
+        let can_open = self.stand_allows(crate::calendar_dock::StandFeature::Band);
+        let row = (ui.text_style_height(&egui::TextStyle::Body) + 12.).max(30.);
+        let height = (row + ui.spacing().item_spacing.y) * ids.len().min(9) as f32;
+        egui::ScrollArea::vertical()
+            .id_salt(("more_memos", day, self.desktop.calendar_basis))
+            .min_scrolled_height(height)
+            .max_height(height)
+            .show_rows(ui, row, ids.len(), |ui, range| {
+                for &i in &ids[range] {
+                    let n = &self.data.notes[i];
+                    let title = if n.title.trim().is_empty() {
+                        "제목 없음"
+                    } else {
+                        &n.title
+                    };
+                    let mut label = String::new();
+                    if n.deadline {
+                        label.push_str("🚩 ");
+                    }
+                    if self.desktop.calendar_basis == 1 && !n.untimed {
+                        label.push_str(&format!("{}  ", n.time.format("%H:%M")));
+                    }
+                    label.push_str(title);
+                    let mut text = RichText::new(&label);
+                    if self.prefs.cal_strike && n.done_on(Some(day)) {
+                        text = text.strikethrough();
+                    }
+                    let button = egui::Button::new(text)
+                        .truncate()
+                        .min_size(Vec2::new(ui.available_width(), row));
+                    let r = ui.add_enabled(can_open, button).on_hover_text(label);
+                    if can_open
+                        && self.popup_memo_menu(
+                            &r,
+                            i,
+                            (self.desktop.calendar_basis == 1).then_some(day),
+                            crate::catalog::List::Calendar(day),
+                        )
+                    {
+                        ui.memory_mut(|m| m.close_popup());
+                    }
+                    if r.clicked() {
+                        self.open_sticker(i, (self.desktop.calendar_basis == 1).then_some(day));
+                        ui.memory_mut(|m| m.close_popup());
+                    }
+                }
+            });
     }
 
     fn paint_sticker_schedule_preview(&self, ui: &egui::Ui) {
@@ -1729,7 +1892,27 @@ impl App {
         if response.clicked() {
             self.open_sticker(i, occurrence);
         }
-        self.band_menu(&response, i, occurrence);
+        // The pointer leaves the band for the menu's separate window. Keep
+        // the day that was clicked, even in the middle of a multi-day band.
+        let clicked = if days.len() == 1 {
+            day
+        } else {
+            let key = response.id.with(("menu_day", ui.ctx().viewport_id()));
+            if response.secondary_clicked() {
+                let selected = ui
+                    .input(|v| v.pointer.interact_pos())
+                    .and_then(|at| self.day_at(ui.ctx(), ui.ctx().viewport_id(), at))
+                    .unwrap_or(day);
+                ui.data_mut(|d| d.insert_temp(key, selected));
+            }
+            ui.data(|d| d.get_temp(key)).unwrap_or(day)
+        };
+        self.memo_list_menu(
+            &response,
+            i,
+            occurrence.map(|_| clicked),
+            crate::catalog::List::Calendar(clicked),
+        );
     }
     /// "일정에서 빼기": the memo stays (with its content and alarm), only its
     /// schedule goes, so it leaves the calendar's schedule view.
@@ -1746,29 +1929,6 @@ impl App {
         );
     }
     /// Right click on a memo in the calendar grid.
-    fn band_menu(&mut self, response: &egui::Response, i: usize, occurrence: Option<NaiveDate>) {
-        crate::float::context_menu(response, 180., |ui| {
-            if ui.button("스티커로 열기").clicked() {
-                self.open_sticker(i, occurrence);
-                ui.close_menu();
-            }
-            if ui.button("크게 열기").clicked() {
-                self.open_editor_on(i, occurrence);
-                ui.close_menu();
-            }
-            // Only a memo with a schedule (not one shown by its creation
-            // or alarm date) has one to take out.
-            if self.data.notes[i].date.is_some() && ui.button("일정에서 빼기").clicked() {
-                self.unschedule(i);
-                ui.close_menu();
-            }
-            ui.separator();
-            if ui.button("메모 삭제 · 휴지통").clicked() {
-                self.trash_note(i);
-                ui.close_menu();
-            }
-        });
-    }
     /// The two ends of a band (where the memo's days start and stop): the
     /// pointer turns into a left-right arrow there, and dragging one moves
     /// that end to another day. Only for schedules that do not repeat.
@@ -2347,6 +2507,7 @@ impl App {
                                 )
                                 .inner;
                             self.drag_source(ui, &grip, i, true);
+                            self.memo_list_menu(&grip, i, None, crate::catalog::List::Notes);
                             if grip.double_clicked() {
                                 self.open_note(i);
                             }
@@ -2474,9 +2635,9 @@ impl App {
     }
 }
 
-fn group_header(ui: &mut egui::Ui, label: &str, count: usize) {
+fn group_header(ui: &mut egui::Ui, label: &str, count: usize) -> Rect {
     let tone = ui::t(ui);
-    ui.horizontal(|ui| {
+    let header = ui.horizontal(|ui| {
         ui.add_space(4.);
         egui::Frame::NONE
             .fill(tone.accent_soft)
@@ -2495,6 +2656,7 @@ fn group_header(ui: &mut egui::Ui, label: &str, count: usize) {
     });
     ui.add_space(2.);
     ui::divider(ui);
+    header.response.rect
 }
 pub fn overlay(ui: &mut egui::Ui, rect: Rect, id: usize, f: impl FnOnce(&mut egui::Ui)) {
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect));
@@ -3128,6 +3290,43 @@ mod sticker_drop_tests {
             "a window that stopped drawing is ignored"
         );
         assert_eq!(app.calendar_date_at(egui::pos2(-50., -50.), 0.2), None);
+    }
+    #[test]
+    fn changing_calendar_basis_and_visibility_refreshes_grid_and_list() {
+        let day = NaiveDate::from_ymd_opt(2026, 11, 10).unwrap();
+        let mut app = App::sample(day);
+        app.day = day;
+        app.month = day.with_day(1).unwrap();
+        let mut n = Note::new("예약 일정", Some(day), 0);
+        n.done = true;
+        n.untimed = true;
+        app.data.notes = vec![n].into();
+        let ctx = egui::Context::default();
+        for (basis, hide, count) in [(1, false, 2), (2, false, 0), (1, true, 0), (1, false, 2)] {
+            app.desktop.calendar_basis = basis;
+            app.prefs.cal_hide_done = hide;
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(1100., 1100.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| app.calendar(ui));
+                },
+            );
+            let titles = crate::date_line::tests::texts(&out);
+            assert_eq!(
+                titles
+                    .iter()
+                    .filter(|(s, _)| s.contains("예약 일정"))
+                    .count(),
+                count,
+                "basis {basis}, hide {hide}"
+            );
+        }
     }
     #[test]
     fn the_next_months_days_in_the_grid_show_and_take_memos() {

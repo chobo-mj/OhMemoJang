@@ -633,6 +633,8 @@ impl App {
                     let mut group_act = None;
                     let mut delete = false;
                     response.context_menu(|ui| {
+                        self.list_create_items(ui, Place::Project(branch, false));
+                        ui.separator();
                         #[cfg(feature = "catalog-revamp")]
                         {
                             if let Some(act) =
@@ -641,11 +643,6 @@ impl App {
                                 group_act = Some(act);
                             }
                             ui.separator();
-                        }
-                        if menu_cmd(ui, crate::icons::Icon::FolderPlus, "새 하위 폴더").clicked()
-                        {
-                            self.create_project_folder(location);
-                            ui.close_menu();
                         }
                         if menu_cmd(ui, crate::icons::Icon::Edit, "이름 바꾸기").clicked() {
                             self.rename_branch(branch);
@@ -916,9 +913,10 @@ impl App {
                     let mut pin = None;
                     r.context_menu(|ui| {
                         if menu_cmd(ui, crate::icons::Icon::Detach, "크게 열기").clicked() {
-                            self.open_note(id);
+                            self.open_editor_on(id, day);
                             ui.close_menu();
                         }
+                        self.memo_submenus(ui, id, day, List::Projects);
                         #[cfg(feature = "catalog-revamp")]
                         self.revamp_origin_menu(ui, id);
                         // Any folder or project, found by typing (M5.6).

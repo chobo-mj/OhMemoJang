@@ -161,7 +161,7 @@ pub(crate) fn screens() -> Vec<Screen> {
             scale: x as f32 / 96.,
             primary: info.monitorInfo.dwFlags & 1 != 0,
             off: [false; 4],
-            panel: [None; 4],
+            panel: Default::default(),
         });
         1
     }

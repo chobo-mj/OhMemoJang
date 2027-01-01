@@ -28,6 +28,7 @@ use std::{
 /// All that decides how a body looks, besides its text and its width.
 #[derive(Clone, PartialEq)]
 pub(super) struct Look {
+    pub zoom: f32,
     pub spans: Vec<Span>,
     pub font: FontId,
     pub bold_font: FontId,
@@ -46,7 +47,8 @@ impl Look {
 
     /// Measured letters stay right.
     fn same_letters(&self, other: &Self) -> bool {
-        self.font == other.font
+        self.zoom == other.zoom
+            && self.font == other.font
             && self.bold_font == other.bold_font
             && self.color == other.color
             && self.spacer == other.spacer
@@ -55,6 +57,7 @@ impl Look {
 
     fn format(&self, style: u64, width: f32) -> TextFormat {
         let format = Format {
+            size_pt: (style >> 24) as u8,
             bold: style & 1 != 0,
             italic: style & 2 != 0,
             underline: style & 4 != 0,
@@ -63,6 +66,9 @@ impl Look {
             highlight: (style >> 16) as u8,
         };
         let mut out = text_format(&format, &self.font, &self.bold_font, self.color);
+        if format.size_pt != 0 {
+            out.font_id.size *= self.zoom;
+        }
         if style & LINK != 0 {
             link_format(&mut out, self.color);
         }
@@ -88,7 +94,9 @@ impl Look {
 fn style_of(format: &Format) -> u64 {
     let flags = [format.bold, format.italic, format.underline, format.strike];
     let bits = (flags.iter().enumerate()).fold(0, |all, (k, &on)| all | (u64::from(on) << k));
-    bits | u64::from(format.color) << 8 | u64::from(format.highlight) << 16
+    bits | u64::from(format.color) << 8
+        | u64::from(format.highlight) << 16
+        | u64::from(format.size_pt) << 24
 }
 const LINK: u64 = 1 << 4;
 

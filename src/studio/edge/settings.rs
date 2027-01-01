@@ -20,6 +20,9 @@ pub struct Settings {
     pub hide_folded: bool,
 }
 
+const WAKE_MAX: u8 = 100;
+const DROP_MAX: u8 = 200;
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -39,8 +42,8 @@ impl Default for Settings {
 
 impl Settings {
     pub fn normalized(mut self) -> Self {
-        self.wake_px = self.wake_px.clamp(1, 100);
-        self.drop_px = self.drop_px.clamp(1, 100);
+        self.wake_px = self.wake_px.clamp(1, WAKE_MAX);
+        self.drop_px = self.drop_px.clamp(1, DROP_MAX);
         self.preset = self.preset.min(2);
         for dim in self.sides.iter_mut().chain(&mut self.ends) {
             *dim = if dim.is_finite() {
@@ -76,7 +79,7 @@ impl Settings {
     }
     /// How the tabs look and how near the pointer has to come.
     pub(super) fn details(&mut self, ui: &mut egui::Ui) {
-        crate::ui::toggle_row(ui, &mut self.show_title, "탭에 제목 표시", "");
+        crate::settings::toggle_row(ui, &mut self.show_title, "탭에 제목 표시", "");
         crate::ui::setting(ui, "탭 두께", "", |ui| {
             let mut option = if self.manual { 3 } else { self.preset };
             if crate::ui::segmented(ui, &mut option, &["얇게", "보통", "두껍게", "직접"]) {
@@ -161,20 +164,22 @@ impl Settings {
                 sample(ui, "위쪽 · 아래쪽", &mut self.ends);
             }
         }
-        for (label, explain, dim) in [
+        for (label, explain, dim, max) in [
             (
                 "펼치는 거리",
                 "마우스가 화면 끝에서 이만큼 안으로 오면 탭이 나타나요",
                 &mut self.wake_px,
+                WAKE_MAX,
             ),
             (
                 "숨기는 거리",
                 "스티커나 탭을 끌어 화면 끝에서 이만큼 안에 놓으면 숨어요",
                 &mut self.drop_px,
+                DROP_MAX,
             ),
         ] {
             crate::ui::setting(ui, label, explain, |ui| {
-                ui.add(egui::Slider::new(dim, 1..=100).suffix(" px"));
+                ui.add(egui::Slider::new(dim, 1..=max).suffix(" px"));
             });
         }
         if ui.button("처음 값으로").clicked() {
@@ -188,19 +193,16 @@ impl Settings {
     }
 }
 
-/// Whose places the page shows: 0 the memos, then those of [`Panel::ALL`].
-fn whose() -> egui::Id {
-    egui::Id::new("edge_whose")
-}
-
 impl crate::App {
     /// 설정 › 화면 끝 숨기기: what hides at which edge of the screen, and how.
     pub(crate) fn edge_settings(&mut self, ui: &mut egui::Ui) {
         use crate::settings::group;
-        group(ui, "숨길 자리", |ui| self.edge_places(ui));
+        crate::settings::group_with_tip(ui, "숨길 자리",
+            "왼쪽이나 오른쪽 아이콘을 누르면 탭이 배치되고, 다시 누르면 해제돼요.\n맨 아래의 겹친 아이콘으로 세 탭을 한꺼번에 배치하거나 해제할 수 있어요.\n바깥 선은 스티커를 숨길 변이에요. 패널이 있는 변은 제외돼요.",
+            |ui| self.edge_places(ui));
         group(ui, "스티커", |ui| {
             let edge = &mut self.desktop.edge;
-            crate::ui::toggle_row(
+            crate::settings::toggle_row(
                 ui,
                 &mut edge.enabled,
                 "화면 끝에 숨기기",
@@ -209,66 +211,62 @@ impl crate::App {
             // What there is to it can be seen before it is switched on.
             ui.add_enabled_ui(edge.enabled, |ui| edge.hiding(ui));
         });
-        let [calendar, notebook] = Panel::ALL.map(|p| self.panel_hides(p));
-        group(ui, "캘린더와 수첩", |ui| {
-            ui.add_enabled_ui(calendar || notebook, |ui| {
-                self.desktop.panels.options(ui, calendar);
+        let any = self.desktop.panels.any();
+        group(ui, "캘린더 · 수첩 · 폴더", |ui| {
+            ui.add_enabled_ui(any, |ui| {
+                let shared = Panels::shared(&self.edge_screens());
+                self.desktop.panels.options(ui, shared);
             });
         });
-        // The tabs of all three look alike.
-        if self.desktop.edge.enabled || calendar || notebook {
+        if self.desktop.edge.enabled || any {
             group(ui, "탭", |ui| self.desktop.edge.details(ui));
         }
     }
 
     /// The same page over the window of a panel, for its place.
     pub(crate) fn edge_settings_here(&mut self, ctx: &egui::Context, panel: Panel) {
-        ctx.data_mut(|d| d.insert_temp(whose(), 1 + panel as usize));
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("edge_highlight"), panel));
         self.settings_here(ctx, crate::settings::EDGE);
     }
 
-    /// Whose places are chosen, and the picture they are chosen in.
     fn edge_places(&mut self, ui: &mut egui::Ui) {
-        let key = whose();
-        let mut whose = ui.data(|d| d.get_temp::<usize>(key)).unwrap_or(0);
-        let names = ["스티커", Panel::Calendar.name(), Panel::Notebook.name()];
-        if crate::ui::segmented(ui, &mut whose, &names) {
-            ui.data_mut(|d| d.insert_temp(key, whose));
-        }
-        let panel = whose.checked_sub(1).map(|k| Panel::ALL[k]);
         let on = self.desktop.edge.enabled;
-        crate::ui::hint(
-            ui,
-            match panel {
-                None if on => "변을 누르면 켜고 꺼요".to_owned(),
-                None => "꺼져 있어요 · 변을 누르면 켜져요".to_owned(),
-                Some(p) if self.panel_hides(p) => {
-                    "화면 끝에 마우스를 대면 나와요 · 다시 누르면 꺼내요".to_owned()
-                }
-                Some(p) => format!("왼쪽이나 오른쪽 변을 누르면 {} 거기 숨어요", p.subject()),
-            },
-        );
         let screens = self.edge_screens();
         let look = Look {
-            panel,
+            highlight: self
+                .desktop
+                .settings_dialog
+                .and_then(|_| ui.data(|d| d.get_temp(egui::Id::new("edge_highlight")))),
             stickers: on,
             colors: Panel::ALL.map(|p| self.panel_color(p)),
         };
         let pressed = sides_map(ui, &screens, look, |s, side| self.edge_tabs(s, side));
-        let Some((k, side)) = pressed else {
+        let Some((k, side, target)) = pressed else {
             return;
         };
         let screen = &screens[k];
-        match panel {
-            None => {
+        match target {
+            Target::Stickers => {
                 let turned_on = !on || screen.off[side as usize];
                 self.desktop.edge.enabled = true;
                 self.set_edge_side(screen, side, turned_on);
             }
-            Some(p) => {
-                let own = self.panel_at(screen, side) == Some(p);
-                if let Err(why) = self.set_panel_edge(p, (!own).then_some((screen, side))) {
-                    self.toast = why;
+            Target::One(_) | Target::All => {
+                let remove = match target {
+                    Target::One(p) => screen.side_of(p) == Some(side),
+                    _ => screen.panel[side as usize].len() == Panel::ALL.len(),
+                };
+                for p in Panel::ALL {
+                    if target != Target::All && target != Target::One(p) {
+                        continue;
+                    }
+                    if !remove && screen.side_of(p) == Some(side) {
+                        continue;
+                    }
+                    if let Err(why) = self.set_panel_edge(p, (!remove).then_some((screen, side))) {
+                        self.toast = why;
+                        break;
+                    }
                 }
             }
         }
@@ -278,14 +276,14 @@ impl crate::App {
 
 impl Settings {
     fn hiding(&mut self, ui: &mut egui::Ui) {
-        crate::ui::toggle_row(
+        crate::settings::toggle_row(
             ui,
             &mut self.auto_hide,
             "자동 숨기기",
             "탭에서 꺼내 옮기거나 쓰던 메모가, 다 쓰면 제 탭으로 돌아가요.\n압정으로 고정한 동안에는 숨지 않아요.",
         );
         if self.auto_hide {
-            crate::ui::toggle_row(
+            crate::settings::toggle_row(
                 ui,
                 &mut self.hide_folded,
                 "접은 메모도 숨기기",
@@ -296,9 +294,7 @@ impl Settings {
 }
 
 impl Panels {
-    /// How the calendar and the notebook come and go; one set for both.
-    /// `calendar`: that one hides at an edge.
-    fn options(&mut self, ui: &mut egui::Ui, calendar: bool) {
+    fn options(&mut self, ui: &mut egui::Ui, shared: bool) {
         use crate::ui::setting;
         let choice = |ui: &mut egui::Ui, name, tip, on: &mut bool, labels: [&str; 2]| {
             setting(ui, name, tip, |ui| {
@@ -308,13 +304,23 @@ impl Panels {
                 }
             });
         };
-        choice(
-            ui,
-            "가장자리에 대면",
-            "‘탭 보이기’는 나온 탭에 마우스를 올려야 펼쳐져요",
-            &mut self.at_once,
-            ["탭 보이기", "바로 펼치기"],
-        );
+        let tip = if shared && self.at_once {
+            "여러 탭이 한쪽에 있어 ‘바로 펼치기’를 잠시 껐어요. 각 변에 탭이 하나씩만 남으면 다시 켜져요."
+        } else if shared {
+            "같은 변에 여러 탭이 있으면 원하는 탭에 마우스를 올려 펼쳐요."
+        } else {
+            "‘바로 펼치기’는 한 변에 탭이 하나일 때 사용할 수 있어요."
+        };
+        setting(ui, "가장자리에 대면", tip, |ui| {
+            let mut mode = usize::from(!shared && self.at_once);
+            ui.add_enabled_ui(!shared, |ui| {
+                if crate::ui::segmented(ui, &mut mode, &["탭 보이기", "바로 펼치기"]) {
+                    self.at_once = mode == 1;
+                }
+            })
+            .response
+            .on_hover_text(tip);
+        });
         choice(ui, "높이", "", &mut self.full, ["원래 크기", "화면에 맞춤"]);
         for (name, tip, value, range) in [
             (
@@ -335,216 +341,339 @@ impl Panels {
                 ui.add(slider.fixed_decimals(1).suffix("초"));
             });
         }
-        ui.add_enabled_ui(calendar, |ui| {
-            crate::ui::toggle_row(
-                ui,
-                &mut self.drag_opens,
-                "메모를 끌면 캘린더 펼치기",
-                "메모를 캘린더가 숨은 변으로 끌고 가면 펼쳐져서 날짜에 놓을 수 있어요",
-            );
-        });
+        crate::settings::toggle_row(
+            ui,
+            &mut self.drag_opens,
+            "메모를 끌면 패널 펼치기",
+            "스티커를 탭으로 끌어 날짜, 프로젝트 또는 폴더에 놓으세요",
+        );
     }
 }
 
 /// What [`sides_map`] shows.
 #[derive(Clone, Copy)]
 pub(super) struct Look {
-    /// Whose edge is chosen; `None`: those of the memos.
-    pub panel: Option<Panel>,
-    /// Memos are hidden at all.
+    pub highlight: Option<Panel>,
     pub stickers: bool,
-    /// The tabs of the calendar and the notebook.
-    pub colors: [Color32; 2],
+    pub colors: [Color32; Panel::ALL.len()],
 }
 
-/// The monitors as Windows arranges them; each side can be pressed. Returns
-/// the one that was. `tabs` tells how many memos a side holds.
+/// Keep the Windows layout when it leaves room for separate hit targets.
+/// Otherwise wrap monitors instead of shrinking buttons below a usable size.
+fn monitor_rects(ui: &mut egui::Ui, screens: &[Screen]) -> Vec<Rect> {
+    let all = screens.iter().fold(Rect::NOTHING, |r, s| r.union(s.full));
+    if !all.is_positive() {
+        crate::ui::hint(ui, "모니터를 찾지 못했어요");
+        return Vec::new();
+    }
+    let width = ui.available_width().min(700.);
+    let scale = (width / all.width()).min(230. / all.height());
+    if screens
+        .iter()
+        .all(|s| s.full.width() * scale >= 164. && s.full.height() * scale >= 194.)
+    {
+        let size = all.size() * scale;
+        let (canvas, _) = ui.allocate_exact_size(Vec2::new(width, size.y), egui::Sense::hover());
+        let start = canvas.center() - size * 0.5;
+        return screens
+            .iter()
+            .map(|s| {
+                Rect::from_min_size(
+                    start + (s.full.min - all.min) * scale,
+                    s.full.size() * scale,
+                )
+                .shrink(4.)
+            })
+            .collect();
+    }
+    let columns = ((width / 164.).floor() as usize).max(1).min(screens.len());
+    let cell = Vec2::new(width / columns as f32, 196.);
+    let size = Vec2::new(width, cell.y * screens.len().div_ceil(columns) as f32);
+    let (canvas, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let mut order: Vec<_> = (0..screens.len()).collect();
+    order.sort_by_key(|&i| (screens[i].full.left() as i32, screens[i].full.top() as i32));
+    let mut rects = vec![Rect::NOTHING; screens.len()];
+    for (k, i) in order.into_iter().enumerate() {
+        let at = canvas.min + cell * Vec2::new((k % columns) as f32, (k / columns) as f32);
+        rects[i] = Rect::from_min_size(at, cell).shrink(4.);
+    }
+    rects
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Target {
+    Stickers,
+    One(Panel),
+    All,
+}
+
+/// Each panel has a direct toggle inside both sides of the monitor.
+/// The four outside strips are only for stickers.
 pub(super) fn sides_map(
     ui: &mut egui::Ui,
     screens: &[Screen],
     look: Look,
     tabs: impl Fn(&Screen, Side) -> usize,
-) -> Option<(usize, Side)> {
+) -> Option<(usize, Side, Target)> {
     let tone = crate::ui::t(ui);
     let accent = crate::ui::accent(ui);
-    let all = screens
-        .iter()
-        .fold(Rect::NOTHING, |all, s| all.union(s.full));
-    if !all.is_positive() {
-        crate::ui::hint(ui, "모니터를 찾지 못했어요");
-        return None;
-    }
-    let room = Vec2::new(ui.available_width().min(620.), 230.);
-    let scale = (room.x / all.width()).min(room.y / all.height());
-    let (canvas, _) = ui.allocate_exact_size(all.size() * scale, egui::Sense::hover());
     let mut clicked = None;
-    for (k, s) in screens.iter().enumerate() {
-        let min = canvas.min + (s.full.min - all.min) * scale;
-        let r = Rect::from_min_size(min, s.full.size() * scale).shrink(5.);
-        ui.painter().rect_filled(r, 8., tone.field);
-        ui.painter().text(
+    let rects = monitor_rects(ui, screens);
+    for (k, (s, r)) in screens.iter().zip(rects).enumerate() {
+        let p = ui.painter();
+        p.rect_filled(r, 10., tone.field);
+        p.rect_stroke(
+            r,
+            10.,
+            egui::Stroke::new(1_f32, tone.line),
+            egui::StrokeKind::Inside,
+        );
+        let number = p.text(
             r.center(),
             egui::Align2::CENTER_CENTER,
             (k + 1).to_string(),
-            egui::FontId::proportional((r.height() * 0.34).clamp(18., 54.)),
-            tone.faint,
+            egui::FontId::proportional((r.width() * 0.13).clamp(20., 34.)),
+            tone.muted,
         );
-        // How far from a side it can be hit: less on a small picture. Where
-        // only left and right count they have more room.
-        let reach = Vec2::new(
-            if look.panel.is_some() {
-                (r.width() * 0.4).min(44.)
-            } else {
-                (r.width() * 0.3).min(24.)
-            },
-            (r.height() * 0.3).min(24.),
-        );
+        let display = if s.primary {
+            "주 모니터"
+        } else {
+            "모니터"
+        };
+        ui.interact(number, ui.id().with(("display", k)), egui::Sense::hover())
+            .on_hover_text(format!(
+                "{display} {} · {} × {}",
+                k + 1,
+                s.full.width(),
+                s.full.height()
+            ));
         for side in Side::ALL {
-            // A part of the side: so deep, and so long.
-            let at = |depth: f32, long: f32| {
-                let edge = match side {
-                    Side::Left => r.left_center(),
-                    Side::Right => r.right_center(),
-                    Side::Top => r.center_top(),
-                    Side::Bottom => r.center_bottom(),
-                };
-                let size = if side.vertical() {
-                    Vec2::new(depth, long)
+            let edge = match side {
+                Side::Left => r.left_center(),
+                Side::Right => r.right_center(),
+                Side::Top => r.center_top(),
+                Side::Bottom => r.center_bottom(),
+            };
+            let vertical = side.vertical();
+            let span = if vertical { r.height() } else { r.width() };
+            let strip = |depth: f32, length: f32| {
+                let size = if vertical {
+                    Vec2::new(depth, length)
                 } else {
-                    Vec2::new(long, depth)
+                    Vec2::new(length, depth)
                 };
                 Rect::from_center_size(edge + side.inward() * depth * 0.5, size)
             };
-            let (bar, hit) = if side.vertical() {
-                let corners = if look.panel.is_some() { 0. } else { reach.y };
-                let long = r.height() - 2. * corners;
-                (at(8., r.height() * 0.62), at(reach.x, long))
-            } else {
-                let long = r.width() - 2. * reach.x;
-                (at(8., r.width() * 0.62), at(reach.y, long))
-            };
-            let name = format!("모니터 {} {}", k + 1, side.name());
-            let here = s.panel[side as usize];
+            let peers = &s.panel[side as usize];
             let n = tabs(s, side);
-            // Whether it is on, whether a press does something, and why.
-            let (on, can, mut tip) = match (look.panel, here) {
-                (Some(p), Some((q, _))) if p == q => (true, true, format!("{name}\n누르면 꺼내요")),
-                (_, Some((q, _))) => (false, false, format!("{} 숨는 자리예요", q.subject())),
-                (Some(_), _) if !side.vertical() => {
-                    (false, false, "왼쪽과 오른쪽에만 숨겨요".to_owned())
-                }
-                (Some(_), _) if !s.long_enough(side) => {
-                    (false, false, "너무 짧아서 숨길 수 없어요".to_owned())
-                }
-                (Some(p), _) => {
-                    let mut tip = format!("{name}\n누르면 {} 여기 숨어요", p.subject());
-                    if n > 0 {
-                        tip.push_str(&format!("\n숨긴 메모 {n}개는 다른 변으로 가요"));
-                    }
-                    (false, true, tip)
-                }
-                (None, _) => {
-                    let on = !s.off[side as usize];
-                    let what = if on && look.stickers {
-                        "켜짐 · 누르면 꺼요"
-                    } else {
-                        "꺼짐 · 누르면 켜요"
-                    };
-                    let mut tip = format!("{name} · {what}");
-                    if n > 0 {
-                        tip.push_str(&format!("\n숨긴 메모 {n}개"));
-                    }
-                    (on, true, tip)
-                }
-            };
-            if here.is_some_and(|(_, guest)| guest) {
-                tip.push_str("\n빠진 모니터를 다시 연결하면 제자리로 가요");
-            }
-            let sense = if can {
-                egui::Sense::click()
-            } else {
-                egui::Sense::hover()
-            };
-            let id = ui.id().with(("edge_side", k, side as u8));
-            let response = ui.interact(hit, id, sense);
-            response.widget_info(|| {
-                let whose = here.map_or("", |(p, _)| p.name());
-                let name = if whose.is_empty() {
-                    name.clone()
+            let can = peers.is_empty() && s.long_enough(side);
+            let enabled = can && look.stickers && !s.off[side as usize];
+            let name = format!("모니터 {} {}", k + 1, side.name());
+            let hit = strip(20., span - 42.);
+            let response = ui.interact(
+                hit,
+                ui.id().with(("edge_side", k, side as u8)),
+                if can {
+                    egui::Sense::click()
                 } else {
-                    format!("{name} — {whose}")
-                };
-                egui::WidgetInfo::selected(egui::WidgetType::Checkbox, can, on, name)
+                    egui::Sense::hover()
+                },
+            );
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::WidgetType::Checkbox, can, enabled, &name)
             });
-            let hovered = can && (response.hovered() || response.has_focus());
-            let p = ui.painter();
-            if hovered {
-                p.rect_filled(hit, 6., accent.gamma_multiply(0.14));
-            }
-            let outline = |color| {
-                let line = egui::Stroke::new(1.2_f32, color);
-                p.rect_stroke(bar, 4., line, egui::StrokeKind::Inside);
-            };
-            // A tab of a panel, as it is at the edge of the screen.
-            let chip = at((reach.x * 0.9).min(22.), (r.height() * 0.62).min(40.));
-            let icon = |panel: Panel, ink: Color32| {
-                let size = (chip.width().min(chip.height()) - 6.).min(16.);
-                let place = Rect::from_center_size(chip.center(), Vec2::splat(size));
-                crate::icons::paint_icon(p, place, panel.icon(), ink);
-            };
-            match (look.panel, here) {
-                (_, Some((q, _))) => {
-                    // The whole side is its own.
-                    let color = look.colors[q as usize];
-                    let ink = ink_on(color);
-                    let edge = egui::Stroke::new(1_f32, ink.gamma_multiply(0.28));
-                    let line = if look.panel == Some(q) {
-                        egui::Stroke::new(2_f32, accent)
-                    } else {
-                        edge
-                    };
-                    for (part, line) in [(bar, edge), (chip, line)] {
-                        p.rect_filled(part, 4., color);
-                        p.rect_stroke(part, 4., line, egui::StrokeKind::Outside);
-                    }
-                    icon(q, ink);
-                }
-                (Some(q), _) if can => {
-                    outline(accent);
-                    if hovered {
-                        p.rect_filled(chip, 4., look.colors[q as usize].gamma_multiply(0.7));
-                        icon(q, ink_on(look.colors[q as usize]));
-                    }
-                }
-                (Some(_), _) => {
-                    p.rect_filled(bar, 4., tone.line);
-                }
-                (None, _) if on => {
-                    let faint = if look.stickers { 1. } else { 0.3 };
-                    p.rect_filled(bar, 4., accent.gamma_multiply(faint));
-                }
-                (None, _) => outline(tone.line_strong),
-            }
-            if n > 0 && here.is_none() && !(hovered && look.panel.is_some()) {
-                p.text(
-                    bar.center() + side.inward() * 14.,
-                    egui::Align2::CENTER_CENTER,
-                    n.to_string(),
-                    egui::FontId::proportional(11.5),
-                    tone.muted,
-                );
-            }
-            let cursor = if can {
-                egui::CursorIcon::PointingHand
+            let color = if enabled || (can && (response.hovered() || response.has_focus())) {
+                accent
+            } else if can {
+                tone.line_strong
             } else {
-                egui::CursorIcon::Default
+                tone.line
+            };
+            let bar = strip(7., (span - 48.).min(132.)).translate(side.inward() * 5.);
+            p.rect_filled(bar, 4., color);
+            let tip = if !can {
+                "패널이 있거나 너무 짧은 변에는 스티커를 숨길 수 없어요".into()
+            } else {
+                format!(
+                    "{name} · 스티커 {}개 · 누르면 {}",
+                    n,
+                    if enabled { "꺼요" } else { "켜요" }
+                )
             };
             if response
                 .on_hover_text(tip)
-                .on_hover_cursor(cursor)
+                .on_hover_cursor(if can {
+                    egui::CursorIcon::PointingHand
+                } else {
+                    egui::CursorIcon::Default
+                })
                 .clicked()
+                && can
             {
-                clicked = Some((k, side));
+                clicked = Some((k, side, Target::Stickers));
+            }
+            if n > 0 && can {
+                let at = edge + side.inward() * 9.;
+                p.circle_filled(at, 9., color);
+                p.text(
+                    at,
+                    egui::Align2::CENTER_CENTER,
+                    n.to_string(),
+                    egui::FontId::proportional(11.),
+                    ink_on(color),
+                );
+            }
+            if !vertical {
+                continue;
+            }
+            let width = ((r.width() - 76.) * 0.5).clamp(28., 38.);
+            let column = edge + side.inward() * (22. + width * 0.5);
+            let available = s.long_enough(side);
+            if available {
+                let all = peers.len() == Panel::ALL.len();
+                let title = if all {
+                    "모두 해제"
+                } else {
+                    "모두 배치"
+                };
+                let button =
+                    Rect::from_center_size(column + Vec2::new(0., 56.), Vec2::new(width, 27.));
+                let r = ui.interact(
+                    button,
+                    ui.id().with(("panel_all", k, side as u8)),
+                    egui::Sense::click(),
+                );
+                let label = format!("{name} {title}");
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+                if r.hovered() || r.has_focus() {
+                    p.rect_filled(button, 6., tone.hover);
+                }
+                let layers = button.center() - Vec2::new(2., 0.);
+                crate::icons::paint_icon(
+                    p,
+                    Rect::from_center_size(layers, Vec2::splat(19.)),
+                    crate::icons::Icon::Preset,
+                    tone.muted,
+                );
+                let badge = layers + Vec2::new(9., 5.);
+                p.circle_filled(badge, 5.5, accent);
+                let sign = if all {
+                    crate::icons::Icon::Minus
+                } else {
+                    crate::icons::Icon::Plus
+                };
+                crate::icons::paint_icon(
+                    p,
+                    Rect::from_center_size(badge, Vec2::splat(11.)),
+                    sign,
+                    ink_on(accent),
+                );
+                let tip = if all {
+                    "이쪽에 배치한 세 탭을 모두 해제해요".to_owned()
+                } else if n > 0 {
+                    format!("세 탭을 이쪽으로 모아요. 숨긴 스티커 {n}개는 다른 변으로 가요")
+                } else {
+                    "캘린더, 수첩, 폴더를 이쪽으로 모아요".to_owned()
+                };
+                if r.on_hover_text(format!("{label}\n{tip}"))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    clicked = Some((k, side, Target::All));
+                }
+            }
+            for (i, panel) in Panel::ALL.into_iter().enumerate() {
+                let rect = Rect::from_center_size(
+                    column + Vec2::new(0., (i as f32 - 1.) * 36. - 16.),
+                    Vec2::new(width, 31.),
+                );
+                let active = s.side_of(panel) == Some(side);
+                let label = format!("{name} {}", panel.name());
+                let response = ui.interact(
+                    rect,
+                    ui.id().with(("panel_side", k, side as u8, i)),
+                    if available {
+                        egui::Sense::click()
+                    } else {
+                        egui::Sense::hover()
+                    },
+                );
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::Checkbox,
+                        available,
+                        active,
+                        &label,
+                    )
+                });
+                let hover = response.hovered() || response.has_focus();
+                let fill = if active {
+                    look.colors[i]
+                } else if hover {
+                    tone.hover
+                } else {
+                    tone.bg
+                };
+                let ink = if active {
+                    ink_on(fill)
+                } else if available {
+                    tone.ink
+                } else {
+                    tone.faint
+                };
+                let line = if hover || look.highlight == Some(panel) {
+                    accent
+                } else {
+                    tone.line
+                };
+                p.rect_filled(rect, 7., fill);
+                p.rect_stroke(
+                    rect,
+                    7.,
+                    egui::Stroke::new(if hover { 2_f32 } else { 1_f32 }, line),
+                    egui::StrokeKind::Inside,
+                );
+                if active {
+                    // Mark the choice even when the calendar color matches the theme.
+                    let badge = rect.right_top() + Vec2::new(-4., 4.);
+                    p.circle_filled(badge, 6., ink);
+                    crate::icons::paint_icon(
+                        p,
+                        Rect::from_center_size(badge, Vec2::splat(10.)),
+                        crate::icons::Icon::Check,
+                        fill,
+                    );
+                }
+                crate::icons::paint_icon(
+                    p,
+                    Rect::from_center_size(rect.center(), Vec2::splat(19.)),
+                    panel.icon(),
+                    ink,
+                );
+                let mut tip = if active {
+                    format!("{label} · 누르면 해제해요")
+                } else {
+                    format!("{label} · 누르면 이쪽에 배치해요")
+                };
+                if !available {
+                    tip = "너무 짧아서 숨길 수 없어요".into();
+                } else if peers.contains(&(panel, true)) {
+                    tip.push_str("\n빠진 모니터를 다시 연결하면 제자리로 가요");
+                } else if n > 0 {
+                    tip.push_str(&format!("\n숨긴 스티커 {n}개는 다른 변으로 가요"));
+                }
+                if response
+                    .on_hover_text(tip)
+                    .on_hover_cursor(if available {
+                        egui::CursorIcon::PointingHand
+                    } else {
+                        egui::CursorIcon::Default
+                    })
+                    .clicked()
+                    && available
+                {
+                    clicked = Some((k, side, Target::One(panel)));
+                }
             }
         }
     }

@@ -339,14 +339,26 @@ impl App {
             self.toast = READ_ONLY.into();
             return;
         }
-        let dialog = if self.catalog.tab == FOLDER_TAB {
-            let Some(id) = self
-                .catalog
-                .folder_selected
-                .filter(|&f| self.catalog.folders.get(f).is_some_and(|f| !f.deleted))
-            else {
+        let target = if self.catalog.tab == FOLDER_TAB {
+            self.catalog.folder_selected.map(|id| (false, id))
+        } else if let Some(ProjectBranch::Project(id)) = self.catalog.project_branch {
+            Some((true, id))
+        } else {
+            None
+        };
+        if let Some((project, id)) = target {
+            self.open_group_style(project, id);
+        }
+    }
+    pub(super) fn open_group_style(&mut self, project: bool, id: usize) {
+        if self.catalog.view_read_only() {
+            self.toast = READ_ONLY.into();
+            return;
+        }
+        let dialog = if !project {
+            if !self.catalog_valid_folder(Some(id)) {
                 return;
-            };
+            }
             let draft = self
                 .catalog
                 .styles
@@ -363,9 +375,6 @@ impl App {
                 subtree: false,
             }
         } else {
-            let Some(ProjectBranch::Project(id)) = self.catalog.project_branch else {
-                return;
-            };
             if !self.catalog_valid_project(Some(id)) {
                 return;
             }
@@ -571,7 +580,9 @@ impl App {
         let mut view = self.catalog.styles.views[tab].clone();
         let families = ui.fonts(|f| f.families());
         ui.add_enabled_ui(!read_only, |ui| {
-            view_editor(ui, &mut view, tab == PROJECT_TAB, &families);
+            crate::settings::card_grid(ui, |ui| {
+                view_editor(ui, &mut view, tab == PROJECT_TAB, &families)
+            });
             ui.add_space(8.);
             if icons::icon_button(
                 ui,
@@ -590,6 +601,7 @@ impl App {
             self.catalog_changed();
         }
         ui.add_space(10.);
+        ui.set_max_width(ui.available_width().min(560.));
         crate::settings::group(ui, "미리보기", |ui| {
             let look = self.revamp_resolve_look(ui, tab);
             preview(ui, &look, tab == PROJECT_TAB);
@@ -652,6 +664,10 @@ fn font_row(
                     ui.selectable_value(font, name.to_string(), name);
                 }
             });
+        if ui.available_width() < 530. {
+            ui.end_row();
+            ui.add_space(78.);
+        }
         ui.add(
             egui::Slider::new(size, 10.0..=22.0)
                 .step_by(0.5)
@@ -710,7 +726,6 @@ fn view_editor(
             ),
         );
     });
-    ui.add_space(8.);
     crate::settings::group(ui, "글꼴", |ui| {
         font_row(
             ui,
@@ -746,7 +761,6 @@ fn view_editor(
             }
         }
     });
-    ui.add_space(8.);
     crate::settings::group(ui, "행과 아이콘", |ui| {
         let min = view.sanitized().min_row();
         let rows: [(&str, &mut f32, std::ops::RangeInclusive<f32>); 4] = [
@@ -762,7 +776,6 @@ fn view_editor(
             });
         }
     });
-    ui.add_space(8.);
     crate::settings::group(ui, "색 표시", |ui| {
         let mut mode = (view.color_mode as usize).min(style::ColorMode::LABELS.len() - 1);
         let default = format!(
@@ -799,18 +812,17 @@ fn view_editor(
             "글자 색은 배경과의 대비가 부족하면 읽을 수 있게 보정해 표시해요.",
         );
     });
-    ui.add_space(8.);
     crate::settings::group(ui, "표시 항목", |ui| {
-        ui::toggle_row(ui, &mut view.counts, "개수", "그룹 옆에 메모 수를 표시해요");
+        crate::settings::toggle_row(ui, &mut view.counts, "개수", "그룹 옆에 메모 수를 표시해요");
         if project {
-            ui::toggle_row(
+            crate::settings::toggle_row(
                 ui,
                 &mut view.progress,
                 "진행률",
                 "프로젝트 옆에 완료/전체를 표시해요",
             );
         }
-        ui::toggle_row(
+        crate::settings::toggle_row(
             ui,
             &mut view.dividers,
             "구분선",
