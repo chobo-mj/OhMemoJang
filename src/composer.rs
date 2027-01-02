@@ -11,59 +11,9 @@ mod cell_look;
 mod flow;
 mod links;
 mod table_bar;
+mod transfer;
 use cell_look::{Look, Looks};
 pub(crate) use flow::release as release_layouts;
-
-/// Fonts offered throughout the app (the toolbar's font picker, the
-/// settings page's font pills), each mapped from a file under
-/// `C:/Windows/Fonts` by `main.rs`'s font loader. `index` selects a face
-/// inside a multi-face file (`.ttc`); 0 for an ordinary `.ttf`.
-///
-/// An entry named "<name> Bold" is not a separate choice — the picker
-/// never lists it (see `font_choices`) — it is the face `font_id` looks up
-/// on its own for bold text in that family. Most families here have no
-/// such entry and fall back to the default font's bold face instead,
-/// matching the limitation already accepted for 굴림/돋움/바탕/궁서체.
-pub const FONTS: &[(&str, &str, u32)] = &[
-    ("맑은 고딕", "malgun.ttf", 0),
-    ("맑은 고딕 Bold", "malgunbd.ttf", 0),
-    ("굴림", "gulim.ttc", 0),
-    ("돋움", "gulim.ttc", 2),
-    ("바탕", "batang.ttc", 0),
-    ("궁서체", "batang.ttc", 2),
-    // "개구쟁이" was never an installed font, so selecting it silently
-    // fell back to the default face. 휴먼매직체 is the closest playful
-    // hand-lettered face actually present in C:/Windows/Fonts.
-    ("휴먼매직체", "HMKMMAG.TTF", 0),
-    ("새굴림", "NGULIM.TTF", 0),
-    ("HY중고딕", "H2GTRM.TTF", 0),
-    ("HY견고딕", "H2GTRE.TTF", 0),
-    ("HY신명조", "H2MJSM.TTF", 0),
-    ("HY궁서B", "H2GSRB.TTF", 0),
-    ("HY헤드라인M", "H2HDRM.TTF", 0),
-    ("휴먼둥근헤드라인", "HMKMRHD.TTF", 0),
-    ("휴먼아미체", "HMKMAMI.TTF", 0),
-    ("휴먼편지체", "HMFMPYUN.TTF", 0),
-    ("Noto Sans KR", "NotoSansKR-VF.ttf", 0),
-    ("Calibri", "calibri.ttf", 0),
-    ("Calibri Bold", "calibrib.ttf", 0),
-    ("Georgia", "georgia.ttf", 0),
-    ("Georgia Bold", "georgiab.ttf", 0),
-    ("Consolas", "consola.ttf", 0),
-    ("Consolas Bold", "consolab.ttf", 0),
-    ("Verdana", "verdana.ttf", 0),
-    ("Verdana Bold", "verdanab.ttf", 0),
-    ("Segoe UI", "segoeui.ttf", 0),
-    ("Segoe UI Bold", "segoeuib.ttf", 0),
-];
-/// The names worth showing in a font picker: every `FONTS` entry except
-/// the synthetic "<name> Bold" faces, which are not choices of their own.
-pub fn font_choices() -> impl Iterator<Item = &'static str> {
-    FONTS
-        .iter()
-        .map(|&(name, _, _)| name)
-        .filter(|name| !name.ends_with(" Bold"))
-}
 
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Format {
@@ -824,6 +774,7 @@ pub struct Document {
     ime: bool,
     zoom_until: f64,
     first_tab_changed: bool,
+    tab_generation: u64,
     /// The picture that has its tools, and the tab it is in.
     selected_picture: Option<(usize, u32)>,
     /// Where a right click on the picture asked for its toolbar.
@@ -883,6 +834,7 @@ impl Default for Document {
             ime: false,
             zoom_until: 0.,
             first_tab_changed: false,
+            tab_generation: 0,
             selected_picture: None,
             picture_tool_at: None,
             last_caret: 0,
@@ -977,6 +929,10 @@ impl Document {
     }
     fn push_tab(&mut self, title: String) {
         let mut tab = Tab::new(title);
+        tab.id = self.allocate_tab_id();
+        self.tabs.push(tab);
+    }
+    fn allocate_tab_id(&mut self) -> u64 {
         while self
             .tabs
             .iter()
@@ -985,9 +941,9 @@ impl Document {
         {
             self.next_tab_id = self.next_tab_id.wrapping_add(1).max(1);
         }
-        tab.id = self.next_tab_id;
-        self.next_tab_id = self.next_tab_id.wrapping_add(1).max(1);
-        self.tabs.push(tab);
+        let id = self.next_tab_id;
+        self.next_tab_id = id.wrapping_add(1).max(1);
+        id
     }
     pub fn plain_text(&self, first_body: &str) -> String {
         let mut parts = vec![strip_pictures(first_body)];
@@ -1701,29 +1657,65 @@ pub fn font_panel(ui: &mut egui::Ui, c: &mut FontChoice, sample: &str) -> bool {
     let list_height = 168.;
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
-            ui.strong("글꼴");
             ui.set_width(178.);
+            let search = ui.make_persistent_id("font_filter");
+            let mut query = ui
+                .data(|d| d.get_temp::<String>(search))
+                .unwrap_or_default();
+            let changed = ui
+                .horizontal(|ui| {
+                    ui.strong("글꼴");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut query)
+                            .hint_text("이름 검색")
+                            .desired_width(114.),
+                    )
+                    .changed()
+                })
+                .inner;
+            if changed {
+                ui.data_mut(|d| d.insert_temp(search, query.clone()));
+            }
+            let filter = query.trim().to_lowercase();
+            let matches: Vec<_> = crate::fonts::choices()
+                .iter()
+                .filter(|name| filter.is_empty() || name.to_lowercase().contains(&filter))
+                .collect();
             egui::Frame::NONE
                 .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
                 .corner_radius(4.)
                 .inner_margin(egui::Margin::same(3))
                 .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
+                    let list = egui::ScrollArea::vertical()
                         .id_salt("font_dialog_fonts")
                         .max_height(list_height)
                         .min_scrolled_height(list_height)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            for name in font_choices() {
+                        .auto_shrink([false, false]);
+                    let list = if changed {
+                        list.vertical_scroll_offset(0.)
+                    } else {
+                        list
+                    };
+                    if matches.is_empty() {
+                        ui.set_height(list_height);
+                        ui.weak("검색 결과 없음");
+                    } else {
+                        list.show_rows(ui, 23., matches.len(), |ui, rows| {
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                            for &name in &matches[rows] {
                                 let face = font_id(ui, 14., name, false);
-                                let selected = c.font_name == name;
-                                let r =
-                                    ui.selectable_label(selected, RichText::new(name).font(face));
-                                if r.clicked() {
-                                    c.font_name = name.into();
+                                let label = egui::SelectableLabel::new(
+                                    &c.font_name == name,
+                                    RichText::new(name).font(face),
+                                );
+                                let r = ui.add_sized([ui.available_width(), 23.], label);
+                                if r.on_hover_text(name).clicked() {
+                                    c.font_name.clone_from(name);
+                                    ui.data_mut(|d| d.remove::<String>(search));
                                 }
                             }
                         });
+                    }
                 });
         });
         ui.vertical(|ui| {
@@ -1949,7 +1941,7 @@ fn show_sized(
         trailing_space,
         tools_first,
         true,
-        false,
+        None,
     );
     let content_bottom =
         (footer_ui.min_rect().top() - ui.spacing().item_spacing.y).max(bounds.top());
@@ -1974,6 +1966,14 @@ pub fn content(
     let id = ui.make_persistent_id(id);
     content_impl(ui, legacy_body, doc, id)
 }
+#[derive(Default)]
+pub(crate) struct TabStrip {
+    pub chips: Vec<(usize, Rect)>,
+    pub dragged: Option<u64>,
+    pub arrows: [Option<Rect>; 2],
+    pub right: f32,
+}
+
 /// Render tabs, a divider, then the existing icon tools. `trailing_space` reserves
 /// the right end of the icon row for the parent's related-note control.
 pub fn footer(
@@ -1982,10 +1982,11 @@ pub fn footer(
     id: impl Hash,
     trailing_space: f32,
     divider: bool,
-) -> egui::Response {
+) -> (egui::Response, TabStrip) {
     let id = ui.make_persistent_id(id);
-    // Editing toolbar on top, the tabs at the very bottom.
-    render_footer(ui, doc, id, trailing_space, true, divider, true)
+    let mut strip = TabStrip::default();
+    let r = render_footer(ui, doc, id, trailing_space, true, divider, Some(&mut strip));
+    (r, strip)
 }
 /// Maps a char-index cursor position from `old` text to `new` text after an
 /// external edit replaced some span of `old` with different content. A
@@ -2025,6 +2026,7 @@ fn content_impl(
         doc.push_tab("본문".into());
     }
     doc.active = doc.active.min(doc.tabs.len() - 1);
+    let id = doc.editor_id(id);
     if doc.first_tab_changed {
         *legacy_body = doc.tabs[0].body.clone();
         doc.first_tab_changed = false;
@@ -3436,11 +3438,13 @@ fn font_id(ui: &egui::Ui, size: f32, name: &str, bold: bool) -> FontId {
         name.into()
     };
     let family = FontFamily::Name(wanted.clone().into());
-    let found = ui.fonts(|f| f.families().contains(&family));
+    let found = ui.fonts(|f| f.lock().fonts.definitions().families.contains_key(&family));
     FontId::new(
         size,
         if found {
             family
+        } else if bold {
+            return font_id(ui, size, name, false);
         } else {
             FontFamily::Proportional
         },
@@ -3682,8 +3686,10 @@ fn render_footer(
     trailing_space: f32,
     tools_first: bool,
     divider: bool,
-    opacity: bool,
+    mut strip: Option<&mut TabStrip>,
 ) -> egui::Response {
+    let id = doc.editor_id(id);
+    let opacity = strip.is_some();
     if doc.tabs.is_empty() {
         doc.push_tab("본문".into());
     }
@@ -3707,10 +3713,10 @@ fn render_footer(
             toolbar(ui, doc, id, opacity);
         };
         // The corner buttons (project, linked memos) sit on the tab row.
-        let tab_row = |ui: &mut egui::Ui, doc: &mut Document| {
+        let mut tab_row = |ui: &mut egui::Ui, doc: &mut Document| {
             ui.scope(|ui| {
                 ui.set_max_width((ui.available_width() - trailing_space.max(0.)).max(28.));
-                tabs(ui, doc, id);
+                tabs(ui, doc, id, strip.as_deref_mut());
             });
         };
         let line = |ui: &mut egui::Ui| {
@@ -3902,10 +3908,10 @@ fn toolbar_tools(
                                                 .max_height(220.)
                                                 .min_scrolled_height(220.)
                                                 .show(ui, |ui| {
-                                                    for name in font_choices() {
+                                                    for name in crate::fonts::choices() {
                                                         if ui
                                                             .selectable_label(
-                                                                doc.font_name == name,
+                                                                &doc.font_name == name,
                                                                 name,
                                                             )
                                                             .clicked()
@@ -4311,13 +4317,25 @@ fn tabs_least_width(ui: &egui::Ui, doc: &Document) -> f32 {
 }
 /// A compact tab chip: the selected one is lifted, the rest are plain text.
 /// A document tab: plain text, the selected one carries an underline.
-fn tab_chip(ui: &mut egui::Ui, text: &str, selected: bool, most: f32) -> egui::Response {
+fn tab_chip(
+    ui: &mut egui::Ui,
+    text: &str,
+    selected: bool,
+    most: f32,
+    movable: bool,
+) -> egui::Response {
     let ink = ui.visuals().text_color();
     let faint = ink.gamma_multiply(0.55);
     let galley = tab_name(ui, text, if selected { ink } else { faint }, most);
     let cut = galley.elided;
-    let (rect, r) =
-        ui.allocate_exact_size(Vec2::new(galley.size().x + 16., 24.), egui::Sense::click());
+    let (rect, r) = ui.allocate_exact_size(
+        Vec2::new(galley.size().x + 16., 24.),
+        if movable {
+            egui::Sense::click_and_drag()
+        } else {
+            egui::Sense::click()
+        },
+    );
     if r.hovered() && !selected {
         ui.painter().rect_filled(rect, 6., ink.gamma_multiply(0.07));
     }
@@ -4353,7 +4371,7 @@ fn tab_icon(ui: &mut egui::Ui, icon: crate::icons::Icon, tip: &str) -> egui::Res
     r.on_hover_text(tip)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
-fn tabs(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
+fn tabs(ui: &mut egui::Ui, doc: &mut Document, id: Id, mut strip: Option<&mut TabStrip>) {
     ui.add_space(2.);
     let mut delete = None;
     ui.horizontal(|ui| {
@@ -4381,12 +4399,39 @@ fn tabs(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
             .saturating_sub(tabs_in(widths.iter().rev(), room));
         doc.tab_scroll = doc.tab_scroll.min(max_scroll);
         let limit = tabs_in(widths.iter().skip(doc.tab_scroll), room);
-        if max_scroll > 0 && tab_icon(ui, crate::icons::Icon::ChevronLeft, "이전 탭").clicked() {
-            doc.tab_scroll = doc.tab_scroll.saturating_sub(1);
+        if let Some(s) = &mut strip {
+            s.right = ui.max_rect().right();
+        }
+        if max_scroll > 0 {
+            let arrow = tab_icon(ui, crate::icons::Icon::ChevronLeft, "이전 탭");
+            if let Some(s) = &mut strip {
+                s.arrows[0] = Some(arrow.rect);
+            }
+            if arrow.clicked() {
+                doc.tab_scroll = doc.tab_scroll.saturating_sub(1);
+            }
         }
         for &i in visible.iter().skip(doc.tab_scroll).take(limit) {
             let name = short(&doc.tabs[i].title, 10);
-            let r = tab_chip(ui, &name, doc.active == i, (room - 16. - 3.).max(1.));
+            let r = tab_chip(
+                ui,
+                &name,
+                doc.active == i,
+                (room - 16. - 3.).max(1.),
+                strip.is_some(),
+            );
+            if let Some(s) = &mut strip {
+                s.chips.push((i, r.rect));
+                if r.drag_started_by(egui::PointerButton::Primary) {
+                    s.dragged = Some(doc.tabs[i].id);
+                }
+                if r.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                }
+                r.clone().on_hover_text(
+                    "끌어서 순서 변경 · 다른 메모로 이동\n창 밖으로 끌어서 새 스티커 만들기",
+                );
+            }
             if r.clicked() {
                 doc.active = i;
                 doc.leave_cells(ui.input(|i| i.time));
@@ -4427,9 +4472,14 @@ fn tabs(ui: &mut egui::Ui, doc: &mut Document, id: Id) {
                 }
             });
         }
-        if max_scroll > 0 && tab_icon(ui, crate::icons::Icon::ChevronRight, "다음 탭").clicked()
-        {
-            doc.tab_scroll = (doc.tab_scroll + 1).min(max_scroll);
+        if max_scroll > 0 {
+            let arrow = tab_icon(ui, crate::icons::Icon::ChevronRight, "다음 탭");
+            if let Some(s) = &mut strip {
+                s.arrows[1] = Some(arrow.rect);
+            }
+            if arrow.clicked() {
+                doc.tab_scroll = (doc.tab_scroll + 1).min(max_scroll);
+            }
         }
         if tab_icon(
             ui,
@@ -4796,7 +4846,7 @@ pub fn add_spacer_font(fonts: &mut egui::FontDefinitions) {
 }
 fn spacer_family(ui: &egui::Ui) -> Option<FontFamily> {
     let family = FontFamily::Name(SPACER_FONT.into());
-    ui.fonts(|f| f.families().contains(&family))
+    ui.fonts(|f| f.lock().fonts.definitions().families.contains_key(&family))
         .then_some(family)
 }
 /// Moves the invisible spaces `inline_pictures` and `inline_tables` made
@@ -7719,7 +7769,7 @@ pub(crate) mod tests {
                     let out = ctx.run(input, |ctx| {
                         egui::CentralPanel::default()
                             .frame(egui::Frame::NONE)
-                            .show(ctx, |ui| tabs(ui, doc, Id::new("tabs")));
+                            .show(ctx, |ui| tabs(ui, doc, Id::new("tabs"), None));
                     });
                     let texts = crate::date_line::tests::texts(&out);
                     ctx.viewport(|v| {
@@ -8261,30 +8311,6 @@ pub(crate) mod tests {
         let at_top = egui::Rect::from_min_size(egui::pos2(10., 42.), Vec2::new(200., 80.));
         let pos = picture_toolbar_pos(at_top, clip_top);
         assert_eq!(pos, at_top.left_bottom() + Vec2::new(0., 2.));
-    }
-    #[test]
-    fn font_choices_excludes_synthetic_bold_faces_and_the_broken_entry() {
-        let names: Vec<&str> = font_choices().collect();
-        assert!(
-            !names.contains(&"개구쟁이"),
-            "개구쟁이 was never an installed font; it was replaced, not kept"
-        );
-        assert!(names.contains(&"맑은 고딕"));
-        assert!(names.contains(&"휴먼매직체"));
-        assert!(names.contains(&"Noto Sans KR"));
-        assert!(names.contains(&"Calibri"));
-        for name in &names {
-            assert!(
-                !name.ends_with(" Bold"),
-                "{name} is a bold face variant, not its own picker entry"
-            );
-        }
-        // No duplicate display names, and every name appears exactly once
-        // in FONTS (so the picker and the font loader agree on the set).
-        let mut sorted = names.clone();
-        sorted.sort_unstable();
-        sorted.dedup();
-        assert_eq!(sorted.len(), names.len());
     }
     #[test]
     fn tabs_keep_bodies_and_deleted_tab_content() {
@@ -8856,7 +8882,7 @@ pub(crate) mod tests {
                     .default_height(80.)
                     .frame(egui::Frame::NONE.inner_margin(8.))
                     .show(ctx, |ui| {
-                        footer_rect = footer(ui, &mut doc, "split_memo", 32., false).rect;
+                        footer_rect = footer(ui, &mut doc, "split_memo", 32., false).0.rect;
                     });
                 egui::CentralPanel::default().show(ctx, |ui| {
                     body_rect = ui.available_rect_before_wrap();
@@ -8993,6 +9019,7 @@ pub(crate) mod tests {
                                 if active { 32. } else { 0. },
                                 false,
                             )
+                            .0
                             .rect;
                         });
                     egui::CentralPanel::default().show(ctx, |ui| {

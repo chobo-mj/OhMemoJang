@@ -2876,6 +2876,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tray-icon",
+ "ttf-parser",
  "unicode-segmentation",
  "windows",
  "windows-sys 0.59.0",

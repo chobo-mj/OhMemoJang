@@ -23,6 +23,7 @@ mod emoji_raster;
 mod extras;
 mod files;
 mod float;
+mod fonts;
 mod guide;
 #[cfg(test)]
 mod guide_stage;
@@ -216,75 +217,14 @@ struct App {
 }
 /// The fonts of all windows: those of Windows that the program offers, with
 /// a Korean one behind each.
-/// Windows has its Korean font here; without it nothing Korean has a shape,
-/// and what tests measure of it means nothing.
+/// These tests measure Windows UI widths and symbol coverage.
 #[cfg(test)]
 fn has_korean_font() -> bool {
-    program_fonts().font_data.contains_key("korean")
+    fonts::choices().iter().any(|name| name == "맑은 고딕")
 }
 fn program_fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
-    // Font files are mapped, not read: each file is shared by the faces
-    // that come from it and only the parts in use occupy memory.
-    let mut mapped: std::collections::HashMap<&str, &'static [u8]> = Default::default();
-    let mut font_file = |file: &'static str| -> Option<&'static [u8]> {
-        if let Some(bytes) = mapped.get(file) {
-            return Some(bytes);
-        }
-        let f = std::fs::File::open(format!("C:/Windows/Fonts/{file}")).ok()?;
-        // SAFETY: read-only map of a system font file, kept for the
-        // whole run; Windows does not let a mapped file be rewritten.
-        let map = unsafe { memmap2::Mmap::map(&f) }.ok()?;
-        let bytes: &'static [u8] = Box::leak(Box::new(map));
-        mapped.insert(file, bytes);
-        Some(bytes)
-    };
-    if let Some(bytes) = font_file("malgun.ttf") {
-        fonts
-            .font_data
-            .insert("korean".into(), egui::FontData::from_static(bytes).into());
-        fonts
-            .families
-            .get_mut(&egui::FontFamily::Proportional)
-            .unwrap()
-            .insert(0, "korean".into());
-        let monospace = fonts.families.entry(egui::FontFamily::Monospace);
-        monospace.or_default().push("korean".into());
-    }
-    for &(name, file, index) in composer::FONTS {
-        if let Some(bytes) = font_file(file) {
-            let mut data = egui::FontData::from_static(bytes);
-            data.index = index;
-            fonts.font_data.insert(name.into(), data.into());
-            fonts.families.insert(
-                egui::FontFamily::Name(name.into()),
-                vec![name.into(), "korean".into()],
-            );
-        }
-    }
-    // Signs the others do not have (⋯ ✓ ▸ and whatever is pasted) would be
-    // drawn as an empty box.
-    if let Some(bytes) = font_file("seguisym.ttf") {
-        let data = egui::FontData::from_static(bytes);
-        fonts.font_data.insert("signs".into(), data.into());
-        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-            fonts
-                .families
-                .entry(family)
-                .or_default()
-                .push("signs".into());
-        }
-    }
-    let fallback = fonts.families[&egui::FontFamily::Proportional].clone();
-    for (key, entries) in &mut fonts.families {
-        if matches!(key, egui::FontFamily::Name(_)) {
-            for f in &fallback {
-                if !entries.contains(f) {
-                    entries.push(f.clone());
-                }
-            }
-        }
-    }
+    fonts::install(&mut fonts);
     // Emoji modifiers (skin tones, variation selectors) draw as nothing.
     composer::add_invisible_font(&mut fonts);
     // After the fallbacks above: this family must hold nothing else.
@@ -1648,11 +1588,11 @@ mod pane_width_tests {
         ctx.set_fonts(program_fonts());
         let _ = ctx.run(Default::default(), |_| {});
         let names = [egui::FontFamily::Proportional, egui::FontFamily::Monospace];
-        let named = composer::FONTS
+        let named = fonts::choices()
             .iter()
-            .map(|f| egui::FontFamily::Name(f.0.into()));
+            .map(|name| egui::FontFamily::Name(name.as_str().into()));
         for family in names.into_iter().chain(named) {
-            if !ctx.fonts(|f| f.families().contains(&family)) {
+            if !ctx.fonts(|f| f.lock().fonts.definitions().families.contains_key(&family)) {
                 continue;
             }
             let font = egui::FontId::new(14., family);

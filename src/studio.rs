@@ -2,6 +2,7 @@ pub(crate) mod edge;
 mod find;
 mod menu;
 mod reward;
+mod tab_drag;
 use crate::icons::{icon_button, Icon};
 use crate::*;
 use egui::{Pos2, Rect, Sense};
@@ -443,6 +444,7 @@ pub struct Studio {
     next_reward: usize,
     pending_completion_layout: bool,
     filing_rows: Vec<FilingRow>,
+    tab_drag: tab_drag::Runtime,
     pub(crate) folders_open: bool,
     pub(crate) folders_made: edge::Made,
     pub(crate) edge: edge::Runtime,
@@ -1305,6 +1307,7 @@ impl App {
     /// Resolve the release against the previous frame before drawing fresh
     /// rows. Dropping on a day or filing a sticker restores its position.
     pub fn finish_sticker_drag(&mut self, ctx: &egui::Context) {
+        self.poll_tab_drag(ctx);
         self.finish_sticker_drag_at_pointer(ctx);
         self.studio.filing_rows.clear();
     }
@@ -1319,10 +1322,11 @@ impl App {
         }
         let now = ctx.input(|v| v.time);
         let at = crate::system::cursor_pos().map(|(x, y)| Pos2::new(x as f32, y as f32));
+        let tab_target = self.studio.tab_drag.target;
         let filing = at.and_then(|p| self.filing_at(p, now));
         if crate::system::left_button_down() {
             if let Some(carry) = &mut d.carry {
-                carry.filing = filing.is_some();
+                carry.filing = filing.is_some() || tab_target.is_some();
                 carry.preview = at.and_then(|p| self.sticker_preview_at(p, now));
                 if let Some(p) = at.filter(|p| Some(*p) != carry.pointer) {
                     carry.follow(p, ctx.zoom_factor());
@@ -1340,6 +1344,18 @@ impl App {
             // the press has not shown up in the key state yet
             self.studio.drag = Some(d);
             ctx.request_repaint_after(std::time::Duration::from_millis(30));
+            return;
+        }
+        if let Some(target) = tab_target.filter(|_| d.saw_down) {
+            self.drag = None;
+            self.studio.tab_drag.clear();
+            if !self.move_tabs(d.note, None, target, now) {
+                if let Some(w) = self.studio.windows.get_mut(&d.note) {
+                    w.mode = d.mode;
+                    w.place = Some(d.origin);
+                }
+            }
+            ctx.request_repaint();
             return;
         }
         if let Some(target) = filing.filter(|_| d.saw_down) {
@@ -2224,7 +2240,7 @@ impl App {
                             paper_style(ui, paper);
                             self.data.notes[i].document.toolbar_visible = tools;
                             let rect = ui.max_rect();
-                            crate::composer::footer(
+                            let (_, strip) = crate::composer::footer(
                                 ui,
                                 &mut self.data.notes[i].document,
                                 ("memo_document", i),
@@ -2235,6 +2251,7 @@ impl App {
                                 },
                                 mode == Mode::Editor,
                             );
+                            self.track_tabs(ui, i, strip);
                             if engaged {
                                 // On the tab row, kept clear of the corner where
                                 // the window is resized.
@@ -2472,6 +2489,7 @@ impl App {
             || floating_area_shown(ctx)
             || self.drag.is_some()
             || self.studio.drag.is_some()
+            || self.studio.tab_drag.source.is_some()
             || self.extra.picker.as_ref().is_some_and(|p| p.owner == here)
             || (self.extra.scope_owner == here && self.extra.completion_scope.is_some())
     }
@@ -2599,6 +2617,10 @@ impl App {
         if ctx.input(|v| v.key_pressed(egui::Key::Escape) && v.modifiers.is_none())
             && !(open && self.data.notes[i].document.takes_escape())
         {
+            if self.studio.tab_drag.source.is_some() {
+                self.studio.tab_drag.clear();
+                return;
+            }
             // The find bar goes first; the memo stays.
             if let Some(bar) = &mut w.find {
                 bar.escape();
@@ -2610,6 +2632,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|d| d.note == i && d.carry.is_some())
             {
+                self.studio.tab_drag.clear();
                 let drag = self.studio.drag.take().unwrap();
                 w.mode = drag.mode;
                 w.place = Some(drag.origin);

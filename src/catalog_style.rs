@@ -191,7 +191,7 @@ impl ColorMode {
 pub(crate) struct ViewStyle {
     /// `PRESETS` index, or `CUSTOM`.
     pub preset: u8,
-    /// A `composer::FONTS` name; empty: the program's UI font.
+    /// A font family name; empty: the program's UI font.
     pub group_font: String,
     pub group_size: f32,
     pub group_bold: bool,

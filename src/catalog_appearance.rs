@@ -658,10 +658,11 @@ fn font_row(
                 font.as_str()
             })
             .width(150.)
+            .truncate()
             .show_ui(ui, |ui| {
                 ui.selectable_value(font, String::new(), "기본 글꼴");
-                for name in crate::composer::font_choices() {
-                    ui.selectable_value(font, name.to_string(), name);
+                for name in crate::fonts::choices() {
+                    ui.selectable_value(font, name.clone(), name);
                 }
             });
         if ui.available_width() < 530. {

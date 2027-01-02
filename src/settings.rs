@@ -861,6 +861,34 @@ impl App {
         ui.add_space(14.);
         ui.label(RichText::new("만든 사람 : 오민재 (minjae1.oh)").strong());
         crate::ui::hint(ui, "불편한 점이나 버그를 알려 주시면 빠르게 고칠게요.");
+        ui.collapsing(
+            "기본 제공 글꼴 저작권 및 라이선스 (SIL OFL 1.1)",
+            |ui| {
+                for (name, license) in [
+                    (
+                        "개구쟁이 · Gaegu",
+                        include_str!("../assets/fonts/Gaegu-OFL.txt"),
+                    ),
+                    (
+                        "감자꽃 · Gamja Flower",
+                        include_str!("../assets/fonts/GamjaFlower-OFL.txt"),
+                    ),
+                    (
+                        "고운돋움 · Gowun Dodum",
+                        include_str!("../assets/fonts/GowunDodum-OFL.txt"),
+                    ),
+                    ("주아 · Jua", include_str!("../assets/fonts/Jua-OFL.txt")),
+                    (
+                        "하이멜로디 · Hi Melody",
+                        include_str!("../assets/fonts/HiMelody-OFL.txt"),
+                    ),
+                ] {
+                    ui.collapsing(name, |ui| {
+                        ui.label(license);
+                    });
+                }
+            },
+        );
     }
 }
 
@@ -1044,9 +1072,10 @@ fn font_choice(ui: &mut egui::Ui, id: &str, value: &mut String) {
     egui::ComboBox::from_id_salt(id)
         .selected_text(value.as_str())
         .width(200.)
+        .truncate()
         .show_ui(ui, |ui| {
-            for name in crate::composer::font_choices() {
-                ui.selectable_value(value, name.into(), name);
+            for name in crate::fonts::choices() {
+                ui.selectable_value(value, name.clone(), name);
             }
         });
 }

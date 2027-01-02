@@ -396,7 +396,7 @@ impl Drop for ForegroundWatch {
 #[cfg(windows)]
 pub use desk::{
     desktop_foreground, desktop_is_raised, is_desktop_sticker_visible, keep_above_panel,
-    keep_desktop_sticker, release_desktop_sticker,
+    keep_desktop_sticker, release_desktop_sticker, window_under_drag,
 };
 
 #[cfg(windows)]
@@ -776,6 +776,34 @@ mod desk {
             crate::wake::now();
         }
         hook_foreground(changed)
+    }
+
+    /// First visible window under the cursor, ignoring just the sticker
+    /// being carried. Never drop through another application onto a memo.
+    pub fn window_under_drag(p: eframe::egui::Pos2, skip: Option<isize>) -> Option<isize> {
+        // SAFETY: window handles are borrowed, rectangles are local outputs.
+        unsafe {
+            let mut h = GetTopWindow(std::ptr::null_mut());
+            for _ in 0..4096 {
+                if h.is_null() {
+                    break;
+                }
+                let mut r: RECT = std::mem::zeroed();
+                if Some(h as isize) != skip
+                    && GetWindowLongW(h, GWL_EXSTYLE) as u32
+                        & windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_TRANSPARENT
+                        == 0
+                    && GetWindowRect(h, &mut r) != 0
+                    && (r.left..r.right).contains(&(p.x as i32))
+                    && (r.top..r.bottom).contains(&(p.y as i32))
+                    && on_screen(h)
+                {
+                    return Some(h as isize);
+                }
+                h = GetWindow(h, GW_HWNDNEXT);
+            }
+        }
+        None
     }
 
     pub fn desktop_foreground() -> Option<isize> {

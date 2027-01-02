@@ -162,7 +162,13 @@ impl Look {
     /// The same with other colors.
     pub fn apply_with(&self, ctx: &egui::Context, palette: Palette) {
         let selected = egui::FontFamily::Name(self.font.clone().into());
-        let family = if ctx.fonts(|f| f.families().contains(&selected)) {
+        let family = if ctx.fonts(|f| {
+            f.lock()
+                .fonts
+                .definitions()
+                .families
+                .contains_key(&selected)
+        }) {
             selected
         } else {
             egui::FontFamily::Proportional

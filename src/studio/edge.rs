@@ -926,7 +926,17 @@ impl App {
             }
             let locked = note.is_some_and(|n| n.locked);
             if cfg.auto() && w.open && !locked {
-                let dragged = self.studio.drag.as_ref().is_some_and(|d| d.note == i);
+                let dragged = self.studio.drag.as_ref().is_some_and(|d| d.note == i)
+                    || self
+                        .studio
+                        .tab_drag
+                        .source
+                        .is_some_and(|(note, _)| note == i)
+                    || self
+                        .studio
+                        .tab_drag
+                        .target
+                        .is_some_and(|slot| slot.note == i);
                 let topmost = note.is_some_and(|n| n.topmost);
                 w.follow_member(cfg, &state, i, topmost, dragged);
                 any |= w.dock.is_some();

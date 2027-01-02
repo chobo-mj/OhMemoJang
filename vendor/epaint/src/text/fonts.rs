@@ -666,8 +666,7 @@ impl FontsImpl {
 
         let atlas = Arc::new(Mutex::new(atlas));
 
-        let font_impl_cache =
-            FontImplCache::new(atlas.clone(), pixels_per_point, &definitions.font_data);
+        let font_impl_cache = FontImplCache::new(atlas.clone(), pixels_per_point);
 
         Self {
             pixels_per_point,
@@ -703,7 +702,10 @@ impl FontsImpl {
 
                 let fonts: Vec<Arc<FontImpl>> = fonts
                     .iter()
-                    .map(|font_name| self.font_impl_cache.font_impl(size, font_name))
+                    .map(|font_name| {
+                        self.font_impl_cache
+                            .font_impl(size, font_name, &self.definitions.font_data)
+                    })
                     .collect();
 
                 Font::new(fonts)
@@ -821,35 +823,32 @@ struct FontImplCache {
 }
 
 impl FontImplCache {
-    pub fn new(
-        atlas: Arc<Mutex<TextureAtlas>>,
-        pixels_per_point: f32,
-        font_data: &BTreeMap<String, Arc<FontData>>,
-    ) -> Self {
-        let ab_glyph_fonts = font_data
-            .iter()
-            .map(|(name, font_data)| {
-                let tweak = font_data.tweak;
-                let ab_glyph = ab_glyph_font_from_font_data(name, font_data);
-                (name.clone(), (tweak, ab_glyph))
-            })
-            .collect();
-
+    pub fn new(atlas: Arc<Mutex<TextureAtlas>>, pixels_per_point: f32) -> Self {
         Self {
             atlas,
             pixels_per_point,
-            ab_glyph_fonts,
+            ab_glyph_fonts: BTreeMap::new(),
             cache: Default::default(),
         }
     }
 
-    pub fn font_impl(&mut self, scale_in_points: f32, font_name: &str) -> Arc<FontImpl> {
+    pub fn font_impl(
+        &mut self,
+        scale_in_points: f32,
+        font_name: &str,
+        font_data: &BTreeMap<String, Arc<FontData>>,
+    ) -> Arc<FontImpl> {
         use ab_glyph::Font as _;
 
+        // A desktop picker can register hundreds of families. Only parse
+        // faces actually used for layout, including after a DPI/atlas reset.
         let (tweak, ab_glyph_font) = self
             .ab_glyph_fonts
-            .get(font_name)
-            .unwrap_or_else(|| panic!("No font data found for {font_name:?}"))
+            .entry(font_name.to_owned())
+            .or_insert_with(|| {
+                let data = &font_data[font_name];
+                (data.tweak, ab_glyph_font_from_font_data(font_name, data))
+            })
             .clone();
 
         let scale_in_pixels = self.pixels_per_point * scale_in_points;

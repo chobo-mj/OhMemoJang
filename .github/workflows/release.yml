@@ -106,6 +106,7 @@ jobs:
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
           Copy-Item -LiteralPath "target/$env:TARGET/release/ohmemojang.exe" -Destination (Join-Path $stage 'OhMemoJang.exe')
           $readme = (Get-Content -LiteralPath 'packaging/README.md' -Raw -Encoding utf8).Split('## 개발자용 패키징')[0].TrimEnd()
+          $readme += "`n`nBundled fonts (SIL OFL 1.1)`n" + (Get-Content -Path 'assets/fonts/*-OFL.txt' -Raw -Encoding utf8 | Out-String)
           $readme.Replace('{RELEASE_LABEL}', $env:RELEASE_LABEL) | Set-Content -LiteralPath (Join-Path $stage 'README.txt') -Encoding utf8
           $hashes = @('OhMemoJang.exe', 'README.txt') | ForEach-Object {
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $stage $_)).Hash.ToLowerInvariant()

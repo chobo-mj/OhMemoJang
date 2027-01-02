@@ -252,7 +252,7 @@ fn purge_dialog_keys(ctx: &egui::Context, opened: bool) -> (bool, bool) {
 
 pub fn family(ui: &egui::Ui, name: &str) -> egui::FontFamily {
     let key = egui::FontFamily::Name(name.into());
-    if ui.fonts(|f| f.families().contains(&key)) {
+    if ui.fonts(|f| f.lock().fonts.definitions().families.contains_key(&key)) {
         key
     } else {
         egui::FontFamily::Proportional
