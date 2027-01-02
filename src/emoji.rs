@@ -18,16 +18,19 @@ use std::{
 };
 
 fn scale(d: &Desktop) -> u16 {
-    if d.color_emoji {
-        d.emoji_size.clamp(80, 150)
-    } else {
-        0
-    }
+    d.emoji_size.clamp(80, 150)
+}
+
+fn color_id() -> egui::Id {
+    egui::Id::new("emoji.color")
 }
 
 pub fn sync(ctx: &egui::Context, d: &Desktop) {
     let percent = scale(d);
-    if ctx.fonts(Fonts::emoji_scale) != percent {
+    if ctx.fonts(Fonts::emoji_scale) != percent
+        || ctx.data(|data| data.get_temp::<bool>(color_id())) != Some(d.color_emoji)
+    {
+        ctx.data_mut(|data| data.insert_temp(color_id(), d.color_emoji));
         ctx.set_emoji_scale(percent);
         for id in ctx.input(|i| i.raw.viewports.keys().copied().collect::<Vec<_>>()) {
             ctx.request_repaint_of(id);
@@ -37,6 +40,7 @@ pub fn sync(ctx: &egui::Context, d: &Desktop) {
 
 pub fn install(ctx: &egui::Context, d: &Desktop) {
     ctx.set_emoji_scale(scale(d));
+    ctx.data_mut(|data| data.insert_temp(color_id(), d.color_emoji));
     let cache = Mutex::new(Cache::default());
     ctx.on_end_pass(
         "OhMemoJang color emoji",
@@ -47,6 +51,9 @@ pub fn install(ctx: &egui::Context, d: &Desktop) {
             }
             let textures = ctx.tex_manager();
             let mut cache = cache.lock();
+            cache.color = ctx
+                .data(|data| data.get_temp::<bool>(color_id()))
+                .unwrap_or(true);
             cache.tick += 1;
             cache.pending = false;
             // Do not re-enter the Context while the graphics lock is held.
@@ -69,7 +76,11 @@ struct Request(Key, mpsc::Sender<Pixels>);
 
 enum Tile {
     Waiting(mpsc::Receiver<Pixels>),
-    Ready(TextureHandle),
+    Ready {
+        handle: TextureHandle,
+        source: Arc<ColorImage>,
+        color: bool,
+    },
     Missing,
 }
 struct Entry {
@@ -81,11 +92,32 @@ const BYTES: usize = 12 * 1024 * 1024;
 
 #[derive(Default)]
 struct Cache {
+    color: bool,
     tiles: HashMap<Key, Entry>,
     bytes: usize,
     tick: u64,
     pending: bool,
     worker: Option<mpsc::SyncSender<Request>>,
+}
+
+// Keep the same shaped cluster and coverage when color is off. Going back
+// to scalar fallback fonts would split ZWJ sequences and skin tones.
+fn display_image(source: &Arc<ColorImage>, color: bool) -> Arc<ColorImage> {
+    if color {
+        return source.clone();
+    }
+    let mut gray = (**source).clone();
+    for p in &mut gray.pixels {
+        let y = ((54 * u16::from(p.r()) + 183 * u16::from(p.g()) + 19 * u16::from(p.b()) + 128)
+            >> 8) as u8;
+        *p = Color32::from_rgba_premultiplied(y, y, y, p.a());
+    }
+    Arc::new(gray)
+}
+
+fn footprint(side: u32) -> usize {
+    // Original RGBA plus one resident texture.
+    (side * side * 8) as usize
 }
 
 impl Cache {
@@ -117,7 +149,7 @@ impl Cache {
 
     fn texture(&mut self, key: &Key, textures: &Textures) -> Option<egui::TextureId> {
         if !self.tiles.contains_key(key) {
-            let bytes = (key.1 * key.1 * 4) as usize;
+            let bytes = footprint(key.1);
             while self.tiles.len() >= CAPACITY || self.bytes + bytes > BYTES {
                 // Never evict a texture still needed by the current pass.
                 let oldest = self
@@ -128,7 +160,7 @@ impl Cache {
                     .0
                     .clone();
                 self.tiles.remove(&oldest);
-                self.bytes -= (oldest.1 * oldest.1 * 4) as usize;
+                self.bytes -= footprint(oldest.1);
             }
             let tile = self.request(key)?;
             self.bytes += bytes;
@@ -145,13 +177,20 @@ impl Cache {
         if let Tile::Waiting(rx) = &entry.tile {
             entry.tile = match rx.try_recv() {
                 Ok(Some(buf)) => {
-                    let image = ColorImage::from_rgba_premultiplied([key.1 as usize; 2], &buf);
+                    let source = Arc::new(ColorImage::from_rgba_premultiplied(
+                        [key.1 as usize; 2],
+                        &buf,
+                    ));
                     let id = textures.write().alloc(
                         "emoji".into(),
-                        image.into(),
+                        display_image(&source, self.color).into(),
                         TextureOptions::LINEAR,
                     );
-                    Tile::Ready(TextureHandle::new(textures.clone(), id))
+                    Tile::Ready {
+                        handle: TextureHandle::new(textures.clone(), id),
+                        source,
+                        color: self.color,
+                    }
                 }
                 Err(mpsc::TryRecvError::Empty) => {
                     self.pending = true;
@@ -160,8 +199,18 @@ impl Cache {
                 _ => Tile::Missing,
             };
         }
-        match &entry.tile {
-            Tile::Ready(t) => Some(t.id()),
+        match &mut entry.tile {
+            Tile::Ready {
+                handle,
+                source,
+                color,
+            } => {
+                if *color != self.color {
+                    handle.set(display_image(source, self.color), TextureOptions::LINEAR);
+                    *color = self.color;
+                }
+                Some(handle.id())
+            }
             _ => None,
         }
     }
@@ -280,7 +329,8 @@ mod tests {
         serde_json::from_str::<SettingsRec>(&json)
             .unwrap()
             .write_desktop(&mut next);
-        assert_eq!(scale(&next), 0);
+        assert!(!next.color_emoji);
+        assert_eq!(scale(&next), 135);
         next.color_emoji = true;
         assert_eq!(scale(&next), 135);
         let text = "앞👩🏽‍💻뒤";
@@ -370,8 +420,27 @@ mod tests {
             .flat_map(|m| &m.vertices)
             .all(|v| v.color == Color32::WHITE));
         d.color_emoji = false;
-        assert!(meshes(draw(&d)).is_empty());
+        let gray = draw(&d);
+        let image = gray
+            .textures_delta
+            .set
+            .iter()
+            .find(|(id, _)| *id == colored[0].texture_id)
+            .unwrap();
+        let egui::ImageData::Color(image) = &image.1.image else {
+            panic!("emoji texture")
+        };
+        assert!(image.pixels.iter().any(|c| c.a() > 0));
+        assert!(image
+            .pixels
+            .iter()
+            .all(|c| c.r() == c.g() && c.g() == c.b()));
+        assert_eq!(
+            meshes(gray),
+            colored,
+            "same size, position and texture handle"
+        );
         d.color_emoji = true;
-        assert!(!meshes(draw(&d)).is_empty());
+        assert_eq!(meshes(draw(&d)), colored);
     }
 }

@@ -307,21 +307,19 @@ impl App {
     #[cfg(windows)]
     fn emoji_settings(&mut self, ui: &mut egui::Ui) {
         group(ui, "이모지", |ui| {
-            toggle_row(ui, &mut self.desktop.color_emoji, "컬러 이모지", "Win + . 키로 입력한 이모지를 Windows 기본 색상으로 표시해요. 모든 화면에 적용되며, 꺼도 메모 내용은 유지돼요.");
-            ui.add_enabled_ui(self.desktop.color_emoji, |ui| {
-                setting(
-                    ui,
-                    "이모지 크기",
-                    "글자 크기에 맞춰 표시해요. 기본값은 100%예요.",
-                    |ui| {
-                        ui.add(
-                            egui::Slider::new(&mut self.desktop.emoji_size, 80..=150)
-                                .step_by(5.)
-                                .suffix("%"),
-                        );
-                    },
-                );
-            });
+            toggle_row(ui, &mut self.desktop.color_emoji, "컬러 이모지", "Win + . 키로 입력한 이모지를 Windows 기본 색상으로 표시해요. 끄면 모든 화면에서 같은 모양과 크기를 유지한 채 흑백으로 보여요.");
+            setting(
+                ui,
+                "이모지 크기",
+                "글자 크기에 맞춰 표시해요. 기본값은 100%예요.",
+                |ui| {
+                    ui.add(
+                        egui::Slider::new(&mut self.desktop.emoji_size, 80..=150)
+                            .step_by(5.)
+                            .suffix("%"),
+                    );
+                },
+            );
             ui.horizontal(|ui| {
                 ui.label("오늘 할 일  📌  ✅  ❤️  👍🏻");
                 if self.desktop.emoji_size != 100 && ui.small_button("기본 크기").clicked() {
