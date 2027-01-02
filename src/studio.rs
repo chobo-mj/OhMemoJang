@@ -2205,20 +2205,14 @@ impl App {
                     let width = ctx
                         .input(|v| v.viewport().inner_rect.map(|r| r.width()))
                         .unwrap_or(size.x);
-                    let status_height = if self.data.notes[i].document.status.is_empty() {
-                        0.
-                    } else {
-                        let small_font = egui::TextStyle::Small.resolve(&ctx.style());
-                        ctx.fonts(|f| f.row_height(&small_font)) + 4.
-                    };
                     // The tab row (40) and, in the editor window, the format
                     // buttons in as many rows as the width needs.
                     let tools = footer_tools(mode, engaged);
-                    let footer_height = (if tools {
+                    let footer_height = if tools {
                         44. + crate::composer::footer_tools_height(width - 18.)
                     } else {
                         40.
-                    }) + status_height;
+                    };
                     egui::TopBottomPanel::bottom(egui::Id::new(("memo_footer", i)))
                         .exact_height(footer_height)
                         .show_separator_line(false)
@@ -2254,13 +2248,17 @@ impl App {
                                 mode == Mode::Editor,
                             );
                             self.track_tabs(ui, i, strip);
+                            let status = &self.data.notes[i].document.status;
+                            if !status.is_empty() {
+                                edge::memo_notice(ctx, status);
+                            }
                             if engaged {
                                 // On the tab row, kept clear of the corner where
                                 // the window is resized.
                                 let arrows = Rect::from_min_size(
                                     Pos2::new(
                                         rect.right() - CORNER_ICONS_W - CORNER_ICONS_GAP,
-                                        rect.bottom() - status_height - 28.,
+                                        rect.bottom() - 28.,
                                     ),
                                     Vec2::new(CORNER_ICONS_W, 28.),
                                 );
@@ -2577,6 +2575,7 @@ impl App {
             || w.drag_opacity
             || w.applied != Some(key)
             || !w.native.idle()
+            || !doc.status.is_empty()
             || doc.requested_selection.is_some()
             || doc.requested_tab.is_some();
         Quiet {

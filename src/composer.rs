@@ -3783,7 +3783,9 @@ fn render_footer(
             line(ui);
             tools(ui, doc);
         }
-        status(ui, doc);
+        if !opacity {
+            status(ui, doc);
+        }
     })
     .response
 }
@@ -9017,7 +9019,7 @@ pub(crate) mod tests {
         }
     }
     #[test]
-    fn status_line_footer_keeps_tools_tabs_and_body_inside_active_and_passive_bounds() {
+    fn status_toast_keeps_tools_tabs_and_body_inside_active_and_passive_bounds() {
         let mut errors = vec![];
         for (active, width, base_height) in
             [(true, 360., 92.), (true, 320., 122.), (false, 360., 48.)]
@@ -9063,10 +9065,8 @@ pub(crate) mod tests {
                     ..Default::default()
                 },
                 |ctx| {
-                    let small_font = egui::TextStyle::Small.resolve(&ctx.style());
-                    let status_height = ctx.fonts(|f| f.row_height(&small_font)) + 4.;
                     egui::TopBottomPanel::bottom("status_footer")
-                        .exact_height(base_height + status_height)
+                        .exact_height(base_height)
                         .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12, 6)))
                         .show(ctx, |ui| {
                             bounds = ui.max_rect().intersect(ui.clip_rect());

@@ -1540,6 +1540,71 @@ impl Runtime {
     }
 }
 
+/// Locate a detached, click-through notice. Only a maximized window
+/// may need the last resort, a strip over the bottom chrome.
+fn notice_rect(owner: Rect, work: Rect, size: Vec2, gap: f32) -> Rect {
+    let x = (owner.center().x - size.x * 0.5)
+        .clamp(work.left(), (work.right() - size.x).max(work.left()));
+    let y = (owner.bottom() - size.y).clamp(work.top(), (work.bottom() - size.y).max(work.top()));
+    let at = if owner.bottom() + gap + size.y <= work.bottom() {
+        egui::pos2(x, owner.bottom() + gap)
+    } else if owner.right() + gap + size.x <= work.right() {
+        egui::pos2(owner.right() + gap, y)
+    } else if owner.left() - gap - size.x >= work.left() {
+        egui::pos2(owner.left() - gap - size.x, y)
+    } else if owner.top() - gap - size.y >= work.top() {
+        egui::pos2(x, owner.top() - gap - size.y)
+    } else {
+        egui::pos2(x, y)
+    };
+    Rect::from_min_size(at, size)
+}
+
+pub(super) fn memo_notice(ctx: &egui::Context, text: &str) {
+    let Some(owner) = crate::win_style::window_rect(ctx) else {
+        return;
+    };
+    let Some(screen) = crate::native_window::screen_at(owner.center()) else {
+        return;
+    };
+    let scale = screen.scale * ctx.zoom_factor();
+    let max_w = (owner.width().min(screen.work.width()) / scale).clamp(60., 420.);
+    let font = egui::FontId::proportional(13.);
+    let ink = egui::Color32::WHITE;
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, ink);
+    job.wrap.max_width = max_w - 24.;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let galley = ctx.fonts(|f| f.layout_job(job));
+    let size = Vec2::new(galley.size().x + 24., 28.) * scale;
+    let rect = notice_rect(owner, screen.work, size, 5. * scale);
+    let id = egui::ViewportId::from_hash_of(("memo-notice", ctx.viewport_id()));
+    let builder =
+        overlay(ctx, id, rect, screen.scale, "메모 작업 안내").with_mouse_passthrough(true);
+    ctx.show_viewport_immediate(id, builder, |child, _| {
+        native::place(child, rect);
+        let painter = child.layer_painter(egui::LayerId::background());
+        let r = child.screen_rect();
+        painter.rect_filled(r, 10., egui::Color32::from_rgb(42, 43, 47));
+        painter.galley(r.center() - galley.size() * 0.5, galley.clone(), ink);
+    });
+}
+
+#[test]
+fn notice_stays_outside_the_sticker_at_screen_edges() {
+    let work = Rect::from_min_size(egui::pos2(-1200., 0.), Vec2::new(1200., 900.));
+    for left in [-1200., -750., -320.] {
+        for top in [0., 320., 570.] {
+            let owner = Rect::from_min_size(egui::pos2(left, top), Vec2::new(320., 330.));
+            let r = notice_rect(owner, work, Vec2::new(200., 28.), 5.);
+            assert!(work.contains_rect(r) && !owner.intersects(r));
+            if top == 0. {
+                assert!(r.top() > owner.bottom());
+            }
+        }
+    }
+}
+
 fn overlay(
     ctx: &egui::Context,
     id: egui::ViewportId,
