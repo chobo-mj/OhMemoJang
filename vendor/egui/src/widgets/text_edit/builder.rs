@@ -613,29 +613,30 @@ impl TextEdit<'_> {
                 // TODO(emilk): drag selected text to either move or clone (ctrl on windows, alt on mac)
 
                 let singleline_offset = vec2(state.singleline_offset, 0.0);
-                let cursor_at_pointer =
-                    galley.cursor_from_pos(pointer_pos - rect.min + singleline_offset);
+                let pos = pointer_pos - rect.min + singleline_offset;
 
                 if ui.visuals().text_cursor.preview
                     && response.hovered()
                     && ui.input(|i| i.pointer.is_moving())
                 {
                     // text cursor preview:
+                    let cursor_at_pointer = text_selection::grapheme::at_pos(&galley, pos);
                     let cursor_rect = TSTransform::from_translation(rect.min.to_vec2())
                         * cursor_rect(&galley, &cursor_at_pointer, row_height);
                     text_selection::visuals::paint_cursor_end(&painter, ui.visuals(), cursor_rect);
                 }
 
                 let is_being_dragged = ui.ctx().is_being_dragged(response.id);
-                let did_interact = state.cursor.pointer_interaction(
+                let did_interact = state.cursor.pointer_interaction_at(
                     ui,
                     &response,
-                    cursor_at_pointer,
+                    pos,
                     &galley,
                     is_being_dragged,
                 );
 
                 if did_interact || response.clicked() {
+                    state.join_at = None;
                     ui.memory_mut(|mem| mem.request_focus(response.id));
 
                     state.last_interaction_time = ui.ctx().input(|i| i.time);
@@ -843,6 +844,9 @@ impl TextEdit<'_> {
             ui.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Ime(_))));
         }
 
+        if !response.has_focus() {
+            state.join_at = None;
+        }
         state.clone().store(ui.ctx(), id);
 
         if response.changed() {
@@ -990,7 +994,10 @@ fn events(
     for event in &events {
         let did_mutate_text = match event {
             // First handle events that only changes the selection cursor, not the text:
-            event if cursor_range.on_event(os, event, galley, id) => None,
+            event if cursor_range.on_event(os, event, galley, id) => {
+                state.join_at = None;
+                None
+            }
 
             Event::Copy => {
                 if cursor_range.is_empty() {
@@ -1023,6 +1030,18 @@ fn events(
                 // Newlines are handled by `Key::Enter`.
                 if !text_to_insert.is_empty() && text_to_insert != "\n" && text_to_insert != "\r" {
                     let mut ccursor = text.delete_selected(&cursor_range);
+                    if let Some(at) = state.join_at.take() {
+                        if cursor_range.is_empty()
+                            && text_selection::grapheme::continues(
+                                text.as_str(),
+                                at,
+                                ccursor.index,
+                                text_to_insert,
+                            )
+                        {
+                            ccursor.index = at;
+                        }
+                    }
 
                     text.insert_text_at(&mut ccursor, text_to_insert, char_limit);
 
@@ -1176,6 +1195,15 @@ fn events(
                 primary: galley.from_ccursor(new_ccursor_range.primary),
                 secondary: galley.from_ccursor(new_ccursor_range.secondary),
             };
+            // Preserve the exact range the IME owns until it commits.
+            state.join_at = None;
+            if !state.ime_enabled && !matches!(event, Event::Ime(ImeEvent::Preedit(_))) {
+                cursor_range = text_selection::grapheme::snap_range(galley, cursor_range);
+                let at = new_ccursor_range.primary.index;
+                if matches!(event, Event::Text(_)) && at < cursor_range.primary.ccursor.index {
+                    state.join_at = Some(at);
+                }
+            }
         }
     }
 

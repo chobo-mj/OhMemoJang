@@ -1,6 +1,6 @@
 [package]
 name = "ohmemojang"
-version = "3.3.3"
+version = "3.4.0"
 edition = "2021"
 
 [features]
@@ -9,6 +9,7 @@ default = ["catalog-revamp"]
 catalog-revamp = []
 
 [dependencies]
+unicode-segmentation = "1.13.3"
 log = "0.4"
 chrono = { version = "0.4", features = ["serde"] }
 global-hotkey = "0.7"
@@ -39,7 +40,7 @@ eframe = "=0.31.1"
 tray-icon = "0.26"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Diagnostics_Debug", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_UI_Shell", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_System_RemoteDesktop"] }
 # Windows notifications (alarms in the notification center).
-windows = { version = "0.58", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_EnhancedStorage"] }
+windows = { version = "0.58", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_EnhancedStorage", "Win32_Graphics_DirectWrite", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Imaging", "Win32_Graphics_Dxgi_Common", "Foundation_Numerics"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 winit = { version = "=0.30.13", default-features = false }
@@ -54,6 +55,8 @@ codegen-units = 1
 strip = true
 
 [patch.crates-io]
+# Preserve Unicode indices while laying out a single cell for emoji sequences.
+epaint = { path = "vendor/epaint" }
 eframe = { path = "vendor/eframe" }
 # One font atlas per monitor scale; see `FONT_ATLAS_PER_SCALE`.
 egui = { path = "vendor/egui" }

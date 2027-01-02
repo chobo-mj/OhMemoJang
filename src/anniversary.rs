@@ -487,7 +487,7 @@ impl App {
         let all = &mut self.extra.my_days;
         let day = MyDay {
             id: free_id(all),
-            name: name.chars().take(60).collect(),
+            name: crate::whole_prefix(name, 60).to_owned(),
             date,
             every: form.every,
             told: Some(now),

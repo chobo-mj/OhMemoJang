@@ -416,7 +416,7 @@ impl Worker {
                         (g, r, c)
                     })
             });
-        let text = text_full.map(|t| t.chars().take(20_000).collect());
+        let text = text_full.map(|t| crate::whole_prefix(&t, 20_000).to_owned());
         self.emit(Event::Detail { id, text, table });
     }
 
@@ -707,7 +707,7 @@ pub fn build_item(raw: Raw) -> Option<NewItem> {
         }
     }
     let search_text = match (&text, kind) {
-        (Some(t), _) => t.chars().take(2000).collect(),
+        (Some(t), _) => crate::whole_prefix(t, 2000).to_owned(),
         _ => summary.clone(),
     };
     Some(NewItem {

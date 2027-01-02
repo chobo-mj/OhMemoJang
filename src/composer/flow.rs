@@ -127,6 +127,7 @@ struct Line {
 /// How a line may be broken after a character.
 #[derive(Clone, Copy, PartialEq)]
 enum Break {
+    Joined,
     Word,
     Dash,
     Punctuation,
@@ -147,6 +148,7 @@ pub(super) struct Flow {
     text: Option<String>,
     look: Option<Look>,
     width: f32,
+    emoji_scale: u16,
     pixels_per_point: f32,
     /// The picture of all letters. egui starts a new one when it is full or
     /// the fonts change; the old places are wrong then.
@@ -171,6 +173,7 @@ impl Default for Flow {
             text: None,
             look: None,
             width: 0.,
+            emoji_scale: 0,
             pixels_per_point: 1.,
             atlas: Weak::new(),
             styles: vec![],
@@ -206,9 +209,11 @@ impl Flow {
             self.galley = flow_tests::reference(fonts, text, look, width);
             return self.galley.clone();
         }
+        let emoji_scale = fonts.emoji_scale();
         let atlas = fonts.texture_atlas();
         let pixels_per_point = fonts.pixels_per_point();
         let letters_kept = self.look.as_ref().is_some_and(|l| l.same_letters(look))
+            && self.emoji_scale == emoji_scale
             && self.pixels_per_point == pixels_per_point
             && std::ptr::eq(self.atlas.as_ptr(), Arc::as_ptr(&atlas));
         let known = self.text.as_deref().unwrap_or(self.galley.text());
@@ -217,6 +222,7 @@ impl Flow {
         if !letters_kept || restyle && self.styles.len() > MANY_STYLES {
             *self = Self {
                 atlas: Arc::downgrade(&atlas),
+                emoji_scale,
                 pixels_per_point,
                 ..Default::default()
             };
@@ -510,30 +516,50 @@ impl Flow {
         let before = range.start.checked_sub(1).map(|k| styles[k]);
         let after = styles.get(range.end).copied();
         let styles = &styles[range];
-        let around = before.iter().chain(&after).map(|style| ('\n', style));
-        let mut which: Vec<u32> = (text.chars().zip(styles).chain(around))
-            .map(|(c, &style)| {
-                let next = known.len() as u32;
+        let mut append = |c: char, style: u32| {
+            let c = match c {
+                _ if self.styles[style as usize] >> 32 != 0 => '\u{3000}',
+                '\n' => ' ', // Only the height of its font is used.
+                c => c,
+            };
+            let index = job.sections.len() as u32;
+            let at = job.text.len();
+            job.text.push(c);
+            job.sections.push(LayoutSection {
+                leading_space: 0.,
+                byte_range: at..job.text.len(),
+                format: self.sections[style as usize].format.clone(),
+            });
+            index
+        };
+        let mut which = Vec::with_capacity(styles.len() + 2);
+        if self.emoji_scale != 0 && egui::epaint::text::may_have_emoji(text) {
+            // Measure a repeated sequence once per style, even in a long memo.
+            // Separators keep unrelated clusters from forming a new flag or
+            // ZWJ ligature when we gather them into the measurement job.
+            use unicode_segmentation::UnicodeSegmentation;
+            let mut clusters = HashMap::new();
+            for cluster in text.graphemes(true) {
+                let len = cluster.chars().count();
+                let span = &styles[which.len()..][..len];
+                let first = *clusters.entry((cluster, span)).or_insert_with(|| {
+                    let start = append(' ', span[0]) + 1;
+                    for (c, &style) in cluster.chars().zip(span) {
+                        append(c, style);
+                    }
+                    start
+                });
+                which.extend(first..first + len as u32);
+            }
+        } else {
+            for (c, &style) in text.chars().zip(styles) {
                 let key = u64::from(style) << 32 | u64::from(c);
-                *known.entry(key).or_insert_with(|| {
-                    let block = self.styles[style as usize] >> 32 != 0;
-                    let c = match c {
-                        _ if block => '\u{3000}',
-                        // Asked only for the height of its font.
-                        '\n' => ' ',
-                        c => c,
-                    };
-                    let at = job.text.len();
-                    job.text.push(c);
-                    job.sections.push(LayoutSection {
-                        leading_space: 0.,
-                        byte_range: at..job.text.len(),
-                        format: self.sections[style as usize].format.clone(),
-                    });
-                    next
-                })
-            })
-            .collect();
+                which.push(*known.entry(key).or_insert_with(|| append(c, style)));
+            }
+        }
+        for &style in before.iter().chain(&after) {
+            which.push(append(' ', style));
+        }
         let made = measure(job);
         let made: &[Glyph] = made.rows.first().map_or(&[], |r| &r.glyphs);
         let height = |k: u32| made[k as usize].line_height;
@@ -561,7 +587,13 @@ impl Flow {
                 glyph.section_index = style;
                 letters.left.push(x);
                 letters.right.push(glyph.max_x());
-                letters.after.push(break_after(glyph.chr, following.next()));
+                let next = following.next();
+                if glyph.emoji_len == u8::MAX {
+                    if let Some(prev) = letters.after.last_mut() {
+                        *prev = Break::Joined;
+                    }
+                }
+                letters.after.push(break_after(glyph.chr, next));
                 block |= self.styles[style as usize] >> 32 != 0;
                 x += glyph.advance_width;
                 x = (x * per_point).round() / per_point;
@@ -736,7 +768,12 @@ impl Flow {
             out.num_vertices += visuals.mesh.vertices.len();
             out.num_indices += visuals.mesh.indices.len();
             out.rows.push(Row {
-                glyphs: vec![],
+                // Only visible emoji rows need their original scalars for painting.
+                glyphs: if row.glyphs.iter().any(|g| g.emoji_len != 0) {
+                    row.glyphs.clone()
+                } else {
+                    vec![]
+                },
                 visuals,
                 ..*row
             });
@@ -846,6 +883,9 @@ impl Letters {
         // One past the last place of each kind.
         let (mut word, mut dash, mut punctuation) = (0, 0, 0);
         for i in 0..right.len() {
+            if i > 0 && after[i - 1] == Break::Joined {
+                continue;
+            }
             if wrap < right[i] - start_x {
                 let at = [word, dash, punctuation, i]
                     .into_iter()
@@ -861,7 +901,7 @@ impl Letters {
                 Break::Word => word = i + 1,
                 Break::Dash => dash = i + 1,
                 Break::Punctuation => punctuation = i + 1,
-                Break::Any => {}
+                Break::Any | Break::Joined => {}
             }
         }
         false
@@ -1040,7 +1080,13 @@ fn row_visuals(row: &Row, sections: &[LayoutSection], per_point: f32) -> RowVisu
     let through = |g: &Glyph| (format(g).strikethrough, g.logical_rect().center().y);
     rules(row, per_point, &mut mesh, through);
     RowVisuals {
-        mesh_bounds: mesh.calc_bounds(),
+        mesh_bounds: row
+            .glyphs
+            .iter()
+            .filter(|g| (1..u8::MAX).contains(&g.emoji_len))
+            .fold(mesh.calc_bounds(), |bounds, g| {
+                bounds.union(g.logical_rect())
+            }),
         mesh,
         glyph_index_start,
         glyph_vertex_range,

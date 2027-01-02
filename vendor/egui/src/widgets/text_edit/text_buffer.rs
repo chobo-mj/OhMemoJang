@@ -9,6 +9,7 @@ use epaint::{
 };
 
 use crate::text_selection::{
+    grapheme,
     text_cursor_state::{
         byte_index_from_char_index, ccursor_next_word, ccursor_previous_word, find_line_start,
         slice_char_range,
@@ -77,7 +78,10 @@ pub trait TextBuffer {
 
             new_string = match new_string.char_indices().nth(cutoff) {
                 None => new_string,
-                Some((idx, _)) => &new_string[..idx],
+                Some(_) => {
+                    let limit = grapheme::bounds(new_string, cutoff).0;
+                    &new_string[..byte_index_from_char_index(new_string, limit)]
+                }
             };
 
             ccursor.index += self.insert_text(new_string, ccursor.index);
@@ -126,16 +130,20 @@ pub trait TextBuffer {
 
     fn delete_previous_char(&mut self, ccursor: CCursor) -> CCursor {
         if ccursor.index > 0 {
-            let max_ccursor = ccursor;
-            let min_ccursor = max_ccursor - 1;
-            self.delete_selected_ccursor_range([min_ccursor, max_ccursor])
+            let text = self.as_str();
+            let start = grapheme::bounds(text, ccursor.index - 1).0;
+            let end = grapheme::bounds(text, ccursor.index).1;
+            self.delete_selected_ccursor_range([CCursor::new(start), CCursor::new(end)])
         } else {
             ccursor
         }
     }
 
     fn delete_next_char(&mut self, ccursor: CCursor) -> CCursor {
-        self.delete_selected_ccursor_range([ccursor, ccursor + 1])
+        let text = self.as_str();
+        let start = grapheme::bounds(text, ccursor.index).0;
+        let end = grapheme::bounds(text, ccursor.index + 1).1;
+        self.delete_selected_ccursor_range([CCursor::new(start), CCursor::new(end)])
     }
 
     fn delete_previous_word(&mut self, max_ccursor: CCursor) -> CCursor {

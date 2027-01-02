@@ -609,7 +609,7 @@ impl App {
         };
         let leaf = path.rsplit(" / ").next().unwrap_or(&path);
         let short = if leaf.chars().count() > 14 {
-            format!("{}…", leaf.chars().take(13).collect::<String>())
+            format!("{}…", crate::whole_prefix(leaf, 13))
         } else {
             leaf.to_string()
         };

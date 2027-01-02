@@ -147,6 +147,8 @@ impl CursorRange {
             | Key::Home
             | Key::End => {
                 move_single_cursor(os, &mut self.primary, galley, key, modifiers);
+                let forward = matches!(key, Key::ArrowRight | Key::ArrowDown | Key::End);
+                self.primary = super::grapheme::snap(galley, self.primary, forward);
                 if !modifiers.shift {
                     self.secondary = self.primary;
                 }
@@ -157,6 +159,11 @@ impl CursorRange {
                 if os == OperatingSystem::Mac && modifiers.ctrl && !modifiers.shift =>
             {
                 move_single_cursor(os, &mut self.primary, galley, key, modifiers);
+                self.primary = super::grapheme::snap(
+                    galley,
+                    self.primary,
+                    matches!(key, Key::N | Key::F | Key::E),
+                );
                 self.secondary = self.primary;
                 true
             }
@@ -195,10 +202,13 @@ impl CursorRange {
                     let secondary =
                         ccursor_from_accesskit_text_position(_widget_id, galley, &selection.anchor);
                     if let (Some(primary), Some(secondary)) = (primary, secondary) {
-                        *self = Self {
-                            primary: galley.from_ccursor(primary),
-                            secondary: galley.from_ccursor(secondary),
-                        };
+                        *self = super::grapheme::snap_range(
+                            galley,
+                            Self {
+                                primary: galley.from_ccursor(primary),
+                                secondary: galley.from_ccursor(secondary),
+                            },
+                        );
                         return true;
                     }
                 }

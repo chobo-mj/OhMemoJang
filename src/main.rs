@@ -14,6 +14,12 @@ mod content_collections;
 mod date_line;
 mod desktop;
 mod dragging;
+#[cfg(windows)]
+mod emoji;
+#[cfg(test)]
+mod emoji_edit_tests;
+#[cfg(windows)]
+mod emoji_raster;
 mod extras;
 mod files;
 mod float;
@@ -306,6 +312,8 @@ impl App {
         a.sidebar = sidebar::Sidebar::new(a.prefs.sidebar_width, a.prefs.sidebar_wide);
         a.cal.theme = a.prefs.cal_theme;
         a.load_or_start();
+        #[cfg(windows)]
+        emoji::install(&cc.egui_ctx, &a.desktop);
         a.clipboard = clipboard_history::ClipboardHistory::start(&cc.egui_ctx);
         a.restore_main_widths();
         a.prefs_saved = a.prefs.clone();
@@ -576,6 +584,8 @@ impl eframe::App for App {
         self.save_for_good(false);
     }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        #[cfg(windows)]
+        emoji::sync(ctx, &self.desktop);
         tutorial::begin_frame(self.extra.tutorial != 0);
         for action in self.tray.poll() {
             match action {
@@ -1460,13 +1470,25 @@ fn page_name(page: usize) -> &'static str {
         .find(|p| page_shown(p.0, page))
         .map_or("OhMemoJang", |p| p.1)
 }
+/// Respect the existing scalar limit without cutting an emoji or a combining mark.
+fn whole_prefix(text: &str, limit: usize) -> &str {
+    use unicode_segmentation::GraphemeCursor;
+    let Some((at, _)) = text.char_indices().nth(limit) else {
+        return text;
+    };
+    let mut cursor = GraphemeCursor::new(at, text.len(), true);
+    let end = if cursor.is_boundary(text, 0) == Ok(false) {
+        cursor.prev_boundary(text, 0).ok().flatten().unwrap_or(0)
+    } else {
+        at
+    };
+    &text[..end]
+}
+
 fn shorten(s: &str, n: usize) -> String {
     let s = s.replace('\n', " ");
     if s.chars().count() > n {
-        format!(
-            "{}…",
-            s.chars().take(n.saturating_sub(1)).collect::<String>()
-        )
+        format!("{}…", whole_prefix(&s, n.saturating_sub(1)))
     } else {
         s
     }

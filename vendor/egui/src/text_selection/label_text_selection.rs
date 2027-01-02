@@ -351,7 +351,10 @@ impl LabelSelectionState {
 
                 let new_primary = if response.contains_pointer() {
                     // Dragging into this widget - easy case:
-                    Some(galley.cursor_from_pos((galley_from_global * pointer_pos).to_vec2()))
+                    Some(super::grapheme::at_pos(
+                        galley,
+                        (galley_from_global * pointer_pos).to_vec2(),
+                    ))
                 } else if is_in_same_column
                     && !self.has_reached_primary
                     && selection.primary.pos.y <= selection.secondary.pos.y
@@ -519,13 +522,12 @@ impl LabelSelectionState {
 
         if let Some(pointer_pos) = ui.ctx().pointer_interact_pos() {
             if response.contains_pointer() {
-                let cursor_at_pointer =
-                    galley.cursor_from_pos((galley_from_global * pointer_pos).to_vec2());
+                let pos = (galley_from_global * pointer_pos).to_vec2();
 
                 // This is where we handle start-of-drag and double-click-to-select.
                 // Actual drag-to-select happens elsewhere.
                 let dragged = false;
-                cursor_state.pointer_interaction(ui, response, cursor_at_pointer, galley, dragged);
+                cursor_state.pointer_interaction_at(ui, response, pos, galley, dragged);
             }
         }
 

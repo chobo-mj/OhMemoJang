@@ -7,7 +7,7 @@ use epaint::text::{
 
 use crate::{epaint, NumExt, Rect, Response, Ui};
 
-use super::{CCursorRange, CursorRange};
+use super::{grapheme, CCursorRange, CursorRange};
 
 /// The state of a text cursor selection.
 ///
@@ -73,9 +73,14 @@ impl TextCursorState {
                 }
             })
             .or_else(|| {
-                self.ccursor_range.map(|ccursor_range| CursorRange {
-                    primary: galley.from_ccursor(ccursor_range.primary),
-                    secondary: galley.from_ccursor(ccursor_range.secondary),
+                self.ccursor_range.map(|ccursor_range| {
+                    grapheme::snap_range(
+                        galley,
+                        CursorRange {
+                            primary: galley.from_ccursor(ccursor_range.primary),
+                            secondary: galley.from_ccursor(ccursor_range.secondary),
+                        },
+                    )
                 })
             })
     }
@@ -93,6 +98,31 @@ impl TextCursorState {
 }
 
 impl TextCursorState {
+    pub(crate) fn pointer_interaction_at(
+        &mut self,
+        ui: &Ui,
+        response: &Response,
+        pos: emath::Vec2,
+        galley: &Galley,
+        dragged: bool,
+    ) -> bool {
+        if !dragged
+            && !response.double_clicked()
+            && !response.triple_clicked()
+            && !(response.hovered() && ui.input(|i| i.pointer.any_pressed()))
+        {
+            return false;
+        }
+        let cursor = grapheme::at_pos(galley, pos);
+        if response.double_clicked() {
+            if let Some(range) = grapheme::emoji_at(galley, cursor, pos.x) {
+                self.set_range(Some(range));
+                return true;
+            }
+        }
+        self.pointer_interaction(ui, response, cursor, galley, dragged)
+    }
+
     /// Handle clicking and/or dragging text.
     ///
     /// Returns `true` if there was interaction.
@@ -223,8 +253,9 @@ fn select_line_at(text: &str, ccursor: CCursor) -> CCursorRange {
 }
 
 pub fn ccursor_next_word(text: &str, ccursor: CCursor) -> CCursor {
+    let index = next_word_boundary_char_index(text.chars(), ccursor.index);
     CCursor {
-        index: next_word_boundary_char_index(text.chars(), ccursor.index),
+        index: grapheme::bounds(text, index).1,
         prefer_next_row: false,
     }
 }
@@ -238,9 +269,10 @@ fn ccursor_next_line(text: &str, ccursor: CCursor) -> CCursor {
 
 pub fn ccursor_previous_word(text: &str, ccursor: CCursor) -> CCursor {
     let num_chars = text.chars().count();
+    let index =
+        num_chars - next_word_boundary_char_index(text.chars().rev(), num_chars - ccursor.index);
     CCursor {
-        index: num_chars
-            - next_word_boundary_char_index(text.chars().rev(), num_chars - ccursor.index),
+        index: grapheme::bounds(text, index).0,
         prefer_next_row: true,
     }
 }

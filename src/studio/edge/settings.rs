@@ -811,14 +811,15 @@ pub(super) fn paint_tab(
     if vertical {
         let advance = font.size + 1.;
         let cap = ((r.height() - 3.) / advance).floor().max(1.) as usize;
+        use unicode_segmentation::UnicodeSegmentation;
         let mut chars = title
-            .chars()
-            .filter(|c| !c.is_control())
+            .graphemes(true)
+            .filter(|s| !s.chars().any(char::is_control))
             .take(cap + 1)
             .collect::<Vec<_>>();
         if chars.len() > cap {
             chars.truncate(cap);
-            chars[cap - 1] = '…';
+            chars[cap - 1] = "…";
         }
         let top = r.center().y - advance * (chars.len() as f32 - 1.) * 0.5;
         for (i, c) in chars.into_iter().enumerate() {
@@ -832,7 +833,7 @@ pub(super) fn paint_tab(
         }
     } else {
         let mut job = egui::text::LayoutJob::single_section(
-            title.chars().take(128).collect(),
+            crate::whole_prefix(title, 128).to_owned(),
             egui::TextFormat {
                 font_id: font,
                 color: ink,

@@ -427,6 +427,10 @@ pub struct SettingsRec {
     pub note_font: String,
     pub font_size: f32,
     pub note_font_size: f32,
+    #[serde(deserialize_with = "lenient")]
+    pub emoji_off: bool,
+    #[serde(deserialize_with = "lenient")]
+    pub emoji_size: u16,
     pub letter_spacing: f32,
     pub row_spacing: usize,
     pub opacity: f32,
@@ -499,6 +503,8 @@ impl Default for SettingsRec {
             note_font: String::new(),
             font_size: 0.,
             note_font_size: 0.,
+            emoji_off: false,
+            emoji_size: 100,
             letter_spacing: 0.,
             row_spacing: 0,
             opacity: 100.,
@@ -561,6 +567,8 @@ impl SettingsRec {
         self.note_font = d.note_font.clone();
         self.font_size = d.font_size;
         self.note_font_size = d.note_font_size;
+        self.emoji_off = !d.color_emoji;
+        self.emoji_size = d.emoji_size;
         self.letter_spacing = d.letter_spacing;
         self.row_spacing = d.row_spacing;
         self.opacity = d.opacity;
@@ -626,6 +634,12 @@ impl SettingsRec {
         d.note_font = named(&self.note_font, &usual.note_font);
         d.font_size = self.font_size.clamp(8., 32.);
         d.note_font_size = self.note_font_size.clamp(8., 48.);
+        d.color_emoji = !self.emoji_off;
+        d.emoji_size = if (80..=150).contains(&self.emoji_size) {
+            self.emoji_size
+        } else {
+            100
+        };
         d.letter_spacing = self.letter_spacing;
         d.row_spacing = self.row_spacing.min(2);
         d.opacity = self.opacity.clamp(20., 100.);

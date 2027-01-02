@@ -285,6 +285,8 @@ impl App {
                 segmented(ui, &mut self.desktop.row_spacing, &["좁게", "기본", "넓게"]);
             });
         });
+        #[cfg(windows)]
+        self.emoji_settings(ui);
         group(ui, "내 작업실", |ui| {
             toggle_row(
                 ui,
@@ -299,6 +301,33 @@ impl App {
                 "",
             );
             toggle_row(ui, &mut self.desktop.hide_locked, "잠긴 메모 숨기기", "");
+        });
+    }
+
+    #[cfg(windows)]
+    fn emoji_settings(&mut self, ui: &mut egui::Ui) {
+        group(ui, "이모지", |ui| {
+            toggle_row(ui, &mut self.desktop.color_emoji, "컬러 이모지", "Win + . 키로 입력한 이모지를 Windows 기본 색상으로 표시해요. 모든 화면에 적용되며, 꺼도 메모 내용은 유지돼요.");
+            ui.add_enabled_ui(self.desktop.color_emoji, |ui| {
+                setting(
+                    ui,
+                    "이모지 크기",
+                    "글자 크기에 맞춰 표시해요. 기본값은 100%예요.",
+                    |ui| {
+                        ui.add(
+                            egui::Slider::new(&mut self.desktop.emoji_size, 80..=150)
+                                .step_by(5.)
+                                .suffix("%"),
+                        );
+                    },
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("오늘 할 일  📌  ✅  ❤️  👍🏻");
+                if self.desktop.emoji_size != 100 && ui.small_button("기본 크기").clicked() {
+                    self.desktop.emoji_size = 100;
+                }
+            });
         });
     }
 
@@ -417,6 +446,11 @@ impl App {
                 );
             });
         });
+        // The standalone memo dialog has no sidebar to reach 화면.
+        #[cfg(windows)]
+        if self.desktop.settings_dialog == Some(MEMO) {
+            self.emoji_settings(ui);
+        }
         group(ui, "스티커", |ui| {
             toggle_row(
                 ui,
@@ -1176,6 +1210,21 @@ mod tests {
             }
         }
         assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn standalone_memo_dialog_shares_emoji_controls() {
+        let mut a = App::sample(NaiveDate::from_ymd_opt(2026, 12, 29).unwrap());
+        let ctx = egui::Context::default();
+        a.desktop.emoji_size = 150;
+        a.settings_here(&ctx, MEMO);
+        let windows = crate::ui::tests::windows_with_texts(&ctx, |ctx| a.settings_dialog(ctx));
+        let [(size, texts)] = &windows[..] else {
+            panic!("one dialog")
+        };
+        assert_eq!(texts.iter().filter(|t| t.0 == "컬러 이모지").count(), 1);
+        crate::ui::tests::assert_apart(texts, size.x);
     }
 
     /// The names of one's own days can be long: they widened the page, and the

@@ -1766,6 +1766,21 @@ impl Context {
 }
 
 impl Context {
+    /// OhMemoJang: share the external emoji size across viewport scales.
+    pub fn set_emoji_scale(&self, percent: u16) {
+        self.write(|ctx| {
+            if let Some(next) = &mut ctx.memory.new_font_definitions {
+                next.emoji_scale = percent;
+            }
+            if ctx.font_definitions.emoji_scale != percent {
+                ctx.font_definitions.emoji_scale = percent;
+                for fonts in ctx.fonts.values() {
+                    fonts.set_emoji_scale(percent);
+                }
+            }
+        });
+    }
+
     /// Tell `egui` which fonts to use.
     ///
     /// The default `egui` fonts only support latin and cyrillic alphabets,

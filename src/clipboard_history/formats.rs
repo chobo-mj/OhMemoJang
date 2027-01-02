@@ -72,7 +72,7 @@ pub fn summarize(text: &str, max_chars: usize) -> String {
         .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or("");
-    let mut out: String = line.chars().take(max_chars).collect();
+    let mut out = crate::whole_prefix(line, max_chars).to_owned();
     if line.chars().count() > max_chars {
         out.push('…');
     }

@@ -49,6 +49,11 @@ pub struct TextEditState {
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) ime_cursor_range: CursorRange,
 
+    /// Win+. can send one scalar per frame. Until the next scalar arrives,
+    /// a joiner can temporarily attach to an emoji that was already there.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) join_at: Option<usize>,
+
     // Visual offset when editing singleline text bigger than the width.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) singleline_offset: f32,

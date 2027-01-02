@@ -202,6 +202,17 @@ impl PaintList {
 pub struct GraphicLayers([IdMap<PaintList>; Order::COUNT]);
 
 impl GraphicLayers {
+    /// OhMemoJang: augment text in its own layer before transforms and clipping.
+    pub fn for_each_shape_mut(&mut self, mut visit: impl FnMut(&mut ClippedShape)) {
+        for layer in &mut self.0 {
+            for list in layer.values_mut() {
+                for shape in &mut list.0 {
+                    visit(shape);
+                }
+            }
+        }
+    }
+
     /// Get or insert the [`PaintList`] for the given [`LayerId`].
     pub fn entry(&mut self, layer_id: LayerId) -> &mut PaintList {
         self.0[layer_id.order as usize]

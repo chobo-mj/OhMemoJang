@@ -107,6 +107,9 @@ features = [
 ]
 optional = true
 
+[dependencies.unicode-segmentation]
+version = "1.13.3"
+
 [features]
 _override_unity = ["epaint/_override_unity"]
 accesskit = ["dep:accesskit"]

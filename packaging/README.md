@@ -8,7 +8,7 @@ Windows 10/11 x64용 개인 메모·할 일·일정·위키 작업 공간입니�
 
 - 설치형: `OhMemoJang-{RELEASE_LABEL}-Windows-x64-Setup.exe`를 실행합니다. 기본 설치 위치는 현재 사용자의 `%LOCALAPPDATA%\Programs\OhMemoJang`이며 관리자 권한을 요청하지 않습니다. 시작 메뉴 바로가기를 만들고, 바탕화면 바로가기는 사용자가 선택할 수 있습니다.
 - 포터블: `OhMemoJang-{RELEASE_LABEL}-Windows-x64-Portable.zip`을 쓰기 가능한 폴더에 풀고 `OhMemoJang\OhMemoJang.exe`를 실행합니다.
-- 실행 PC에는 Rust·C++ 빌드 도구·Inno Setup이 필요하지 않습니다. 실행 중 인터넷이나 Visual C++ 런타임 다운로드를 요구하지 않습니다. 그래픽 드라이버(OpenGL·DirectX)를 쓰지 않으므로 그래픽 카드 종류나 드라이버 버전과 관계없이 같은 화면이 나옵니다. 글꼴은 Windows에 있는 것을 씁니다.
+- 실행 PC에는 Rust·C++ 빌드 도구·Inno Setup이 필요하지 않습니다. 실행 중 인터넷이나 Visual C++ 런타임 다운로드를 요구하지 않습니다. 화면은 CPU로 그립니다. 컬러 이모지는 Windows의 DirectWrite와 Direct2D 소프트웨어 렌더러를 사용합니다. Windows 글꼴에 따라 표시할 수 있는 이모지가 다릅니다. 설정 → 화면 → 이모지에서 표시 방식과 크기를 바꿀 수 있습니다.
 - 제거: Windows의 설치된 앱에서 `OhMemoJang`를 제거하거나 설치 폴더의 `unins000.exe`를 실행합니다. 포터블은 프로그램을 닫고 압축을 푼 폴더를 정리합니다. 메모 데이터(`%APPDATA%\OhMemoJang`)와 사용자가 내보낸 파일은 제거하지 않으므로 다시 설치해도 그대로 이어집니다.
 - 설치파일은 코드 서명되지 않았습니다. 사내 반입·실행 정책에 따라 시험하며, 차단된 정책을 변경하거나 우회하지 않습니다.
 

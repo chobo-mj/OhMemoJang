@@ -725,5 +725,5 @@ impl M5Store {
 
 /// A name cut to `NAME_MAX` characters.
 pub(super) fn shorten_name(name: &str) -> String {
-    name.trim().chars().take(NAME_MAX).collect()
+    crate::whole_prefix(name.trim(), NAME_MAX).to_owned()
 }

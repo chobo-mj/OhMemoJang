@@ -7166,7 +7166,7 @@ fn replace_chars(text: &mut String, range: Range<usize>, replacement: &str) {
 }
 fn short(s: &str, n: usize) -> String {
     if s.chars().count() > n {
-        format!("{}…", s.chars().take(n).collect::<String>())
+        format!("{}…", crate::whole_prefix(s, n))
     } else {
         s.into()
     }

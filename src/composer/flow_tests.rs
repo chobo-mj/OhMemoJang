@@ -118,6 +118,69 @@ fn check(flow: &mut Flow, fonts: &Fonts, text: &str, look: &Look, width: f32) {
     assert_same(flow, &got, &want, &what);
 }
 
+#[test]
+fn repeated_emoji_keep_their_neighbours_after_editing_a_long_memo() {
+    let fonts = fonts(1.25);
+    fonts.set_emoji_scale(100);
+    let look = look(&fonts);
+    let mut flow = Flow::default();
+    let paragraph = "메모 👩🏽‍💻👍🏽👍🏻👩🏼‍💻🇰🇷 1️⃣ ❤️\n";
+    let mut text = paragraph.repeat(500);
+    for width in [200., 85., 510.] {
+        let galley = flow.galley(&fonts, &text, &look, width);
+        assert_eq!(galley.text(), text);
+        assert!(galley
+            .rows
+            .iter()
+            .all(|r| r.glyphs.first().is_none_or(|g| g.emoji_len != u8::MAX)));
+        let (visible, _) = flow.painted(Rangef::new(2000., 2500.));
+        assert!(visible.rows.len() < 100);
+        assert!(visible.rows.iter().any(|r| r.text().contains("👩🏽‍💻")));
+        drop(galley);
+        text.insert_str(paragraph.len() * 250, "👨‍👩‍👦");
+    }
+}
+
+#[test]
+fn emoji_occupy_one_cell_through_styles_resize_and_setting_changes() {
+    let family = "👨‍👩‍👧‍👦";
+    let text = format!("앞{family}👍🏿👍🏻👩🏽‍💻❤️1️⃣\n{family}끝");
+    for ppp in [1., 1.25, 1.5, 2.] {
+        let fonts = fonts(ppp);
+        let mut look = look(&fonts);
+        let mut flow = Flow::default();
+        look.spans.push(Span {
+            range: 1..4,
+            format: Format {
+                size_pt: 18,
+                highlight: 1,
+                ..Default::default()
+            },
+        });
+        for percent in [100, 150, 80, 0, 100] {
+            fonts.set_emoji_scale(percent);
+            for width in [500., 63., 8., 120., 25.] {
+                check(&mut flow, &fonts, &text, &look, width);
+                let galley = flow.galley(&fonts, &text, &look, width);
+                assert_eq!(galley.text(), text);
+                if percent > 0 {
+                    assert_eq!(
+                        galley
+                            .rows
+                            .iter()
+                            .filter(|r| r.text().contains(family))
+                            .count(),
+                        2
+                    );
+                    for r in &galley.rows {
+                        assert!(r.glyphs.first().is_none_or(|g| g.emoji_len != u8::MAX));
+                    }
+                }
+            }
+        }
+    }
+}
+
 const PIECES: [&str; 40] = [
     "한글 메모 ",
     "가나다라마바사아자차카타파하",
