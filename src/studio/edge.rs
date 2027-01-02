@@ -1500,6 +1500,46 @@ fn scale_near(screens: &[Screen], r: Rect) -> f32 {
 }
 /// A window for `r` (pixels) on a monitor of this scale; `native::place`
 /// then keeps it there to the pixel.
+impl Runtime {
+    /// A passive viewport stays visible between memo windows without
+    /// taking the mouse capture or obstructing the insertion marker.
+    pub(super) fn show_tab_drag(
+        &self,
+        root: &egui::Context,
+        p: Pos2,
+        color: egui::Color32,
+        label: &str,
+    ) {
+        let screen = self.screens.iter().find(|s| s.full.contains(p));
+        let dpi = screen.map_or_else(|| root.pixels_per_point() / root.zoom_factor(), |s| s.scale);
+        let scale = dpi * root.zoom_factor();
+        let size = Vec2::new(136., 30.) * scale;
+        let mut at = p + Vec2::new(12., 16.) * scale;
+        if let Some(s) = screen {
+            if at.x + size.x > s.full.right() {
+                at.x = p.x - size.x - 12. * scale;
+            }
+            if at.y + size.y > s.full.bottom() {
+                at.y = p.y - size.y - 16. * scale;
+            }
+        }
+        let rect = Rect::from_min_size(at, size);
+        let id = egui::ViewportId::from_hash_of("memo-tab-preview");
+        let builder = overlay(root, id, rect, dpi, "본문 탭 이동").with_mouse_passthrough(true);
+        root.show_viewport_immediate(id, builder, |ctx, _| {
+            native::place(ctx, rect);
+            settings::paint_tab(
+                &ctx.layer_painter(egui::LayerId::background()),
+                ctx.screen_rect(),
+                color,
+                label,
+                true,
+                true,
+            );
+        });
+    }
+}
+
 fn overlay(
     ctx: &egui::Context,
     id: egui::ViewportId,

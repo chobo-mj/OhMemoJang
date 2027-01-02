@@ -1268,6 +1268,7 @@ impl App {
         restore: bool,
     ) -> bool {
         self.drag = None;
+        self.studio.tab_drag.release_point = None;
         let origin = crate::win_style::window_rect(ctx).map_or(Pos2::ZERO, |r| r.min);
         let grab = ctx.input(|i| {
             let maximized = i.viewport().maximized == Some(true);
@@ -1959,6 +1960,7 @@ impl App {
                     .filter(|d| d.note == i)
                     .and_then(|d| d.carry.as_ref());
                 let shown = match carry {
+                    Some(_) if self.studio.tab_drag.preview == Some(i) => 0.,
                     Some(c) if c.filing => opacity.min(0.62),
                     Some(c) if c.preview.is_some() => 0.,
                     _ => opacity,

@@ -1074,9 +1074,7 @@ fn font_choice(ui: &mut egui::Ui, id: &str, value: &mut String) {
         .width(200.)
         .truncate()
         .show_ui(ui, |ui| {
-            for name in crate::fonts::choices() {
-                ui.selectable_value(value, name.clone(), name);
-            }
+            crate::fonts::picker(ui, value, false);
         });
 }
 

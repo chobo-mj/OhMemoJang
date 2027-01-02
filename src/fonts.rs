@@ -210,6 +210,61 @@ pub fn choices() -> &'static [String] {
     })
 }
 
+/// The list may be filtered and virtualized. Follow the selection by
+/// name, even when its old row is no longer drawn.
+pub(crate) fn step(ui: &egui::Ui, rows: &[&str], value: &mut String) -> Option<usize> {
+    if rows.is_empty() {
+        return None;
+    }
+    let delta = ui.input_mut(|i| {
+        let m = egui::Modifiers::NONE;
+        i.count_and_consume_key(m, egui::Key::ArrowDown) as isize
+            - i.count_and_consume_key(m, egui::Key::ArrowUp) as isize
+    });
+    if delta == 0 {
+        return None;
+    }
+    let index = rows
+        .iter()
+        .position(|s| *s == value.as_str())
+        .map_or(if delta > 0 { 0 } else { rows.len() - 1 }, |k| {
+            k.saturating_add_signed(delta).min(rows.len() - 1)
+        });
+    rows[index].clone_into(value);
+    Some(index)
+}
+
+pub(crate) fn picker(ui: &mut egui::Ui, value: &mut String, default: bool) -> bool {
+    let mut rows: Vec<_> = choices().iter().map(String::as_str).collect();
+    if default {
+        rows.insert(0, "");
+    }
+    let moved = step(ui, &rows, value);
+    let mut picked = false;
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+    for (i, name) in rows.into_iter().enumerate() {
+        let r = ui.selectable_label(
+            name == value.as_str(),
+            if name.is_empty() {
+                "기본 글꼴"
+            } else {
+                name
+            },
+        );
+        if moved == Some(i) {
+            r.scroll_to_me(None);
+        }
+        if r.clicked() {
+            name.clone_into(value);
+            picked = true;
+        }
+    }
+    if picked || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+        ui.close_menu();
+    }
+    moved.is_some() || picked
+}
+
 pub fn install(fonts: &mut egui::FontDefinitions) {
     use egui::{FontData, FontFamily};
     let catalog = catalog();
@@ -265,6 +320,38 @@ pub fn install(fonts: &mut egui::FontDefinitions) {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn arrow_selection_follows_filtered_order_and_stops_at_ends() {
+        let ctx = egui::Context::default();
+        let mut name = String::new();
+        for (key, wanted) in [
+            (egui::Key::ArrowDown, "B"),
+            (egui::Key::ArrowDown, "D"),
+            (egui::Key::ArrowDown, "D"),
+            (egui::Key::ArrowUp, "B"),
+        ] {
+            let event = egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            };
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![event],
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        step(ui, &["B", "D"], &mut name);
+                    });
+                },
+            );
+            assert_eq!(name, wanted);
+        }
+    }
 
     #[test]
     fn every_choice_is_unique_and_bound_with_korean_fallback() {

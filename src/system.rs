@@ -460,6 +460,19 @@ pub fn left_button_down() -> bool {
     }
 }
 
+pub(crate) fn ctrl_down() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
+        // SAFETY: reads the current state of a virtual key.
+        unsafe { GetAsyncKeyState(i32::from(VK_CONTROL)) < 0 }
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 pub fn shift_down() -> bool {
     #[cfg(windows)]
     {

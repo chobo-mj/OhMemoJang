@@ -21,7 +21,7 @@ pub fn extract(raw: &[u8]) -> Option<String> {
 pub fn read() -> Option<String> {
     #[cfg(windows)]
     {
-        imp::read()
+        extract(&imp::read("HTML Format", 8 << 20)?)
     }
     #[cfg(not(windows))]
     {
@@ -30,7 +30,7 @@ pub fn read() -> Option<String> {
 }
 
 #[cfg(windows)]
-mod imp {
+pub(crate) mod imp {
     use windows_sys::Win32::Foundation::HGLOBAL;
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
@@ -38,13 +38,11 @@ mod imp {
     };
     use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 
-    const MAX_BYTES: usize = 8 << 20;
-
-    pub fn read() -> Option<String> {
-        let name: Vec<u16> = "HTML Format".encode_utf16().chain(Some(0)).collect();
+    pub fn read(format: &str, max_bytes: usize) -> Option<Vec<u8>> {
+        let name: Vec<u16> = format.encode_utf16().chain(Some(0)).collect();
         // SAFETY: plain clipboard calls; the data is copied out while the
         // clipboard is open and no pointer outlives it.
-        let raw = unsafe {
+        unsafe {
             let fmt = RegisterClipboardFormatW(name.as_ptr());
             if fmt == 0 || IsClipboardFormatAvailable(fmt) == 0 {
                 return None;
@@ -64,7 +62,7 @@ mod imp {
             let mut out = None;
             if !h.is_null() {
                 let size = GlobalSize(h as HGLOBAL);
-                if size > 0 && size <= MAX_BYTES {
+                if size > 0 && size <= max_bytes {
                     let p = GlobalLock(h as HGLOBAL) as *const u8;
                     if !p.is_null() {
                         out = Some(std::slice::from_raw_parts(p, size).to_vec());
@@ -74,8 +72,7 @@ mod imp {
             }
             CloseClipboard();
             out
-        }?;
-        super::extract(&raw)
+        }
     }
 }
 

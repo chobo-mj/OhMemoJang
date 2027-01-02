@@ -928,7 +928,7 @@ fn validate_picture(p: &Picture) -> Result<(), String> {
     Ok(())
 }
 
-fn picture_png(p: &Picture) -> Result<Vec<u8>, String> {
+pub(crate) fn picture_png(p: &Picture) -> Result<Vec<u8>, String> {
     validate_picture(p)?;
     // A stored picture is a PNG file already.
     if let Some(bytes) = crate::storage::stored_png(p) {

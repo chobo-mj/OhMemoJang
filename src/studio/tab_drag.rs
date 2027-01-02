@@ -17,10 +17,13 @@ pub(super) struct Runtime {
     strips: BTreeMap<usize, (isize, f32, TabStrip)>,
     pub(super) source: Option<(usize, u64)>,
     pub(super) target: Option<Slot>,
+    pub(super) preview: Option<usize>,
     scrolling: Option<(usize, bool, f64)>,
     pressed: Option<(usize, u64, Pos2)>,
     local_drop: Option<(usize, u64, usize)>,
-    released: Option<f64>,
+    released: Option<(f64, Pos2, bool)>,
+    copy_on_release: Option<bool>,
+    pub(super) release_point: Option<(usize, Pos2)>,
 }
 
 impl Runtime {
@@ -28,8 +31,11 @@ impl Runtime {
         self.source = None;
         self.pressed = None;
         self.released = None;
+        self.copy_on_release = None;
+        self.release_point = None;
         self.local_drop = None;
         self.target = None;
+        self.preview = None;
         self.scrolling = None;
     }
 }
@@ -70,6 +76,37 @@ impl App {
             return;
         };
         let state = &mut self.studio.tab_drag;
+        // A remote or very quick drag may have no sampled async button
+        // state. A captured WM_LBUTTONUP still gives the exact drop point.
+        if let Some(p) = ui.input(|v| {
+            v.events.iter().rev().find_map(|ev| match ev {
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    ..
+                } => Some(*pos),
+                _ => None,
+            })
+        }) {
+            let sticker = self
+                .studio
+                .drag
+                .as_mut()
+                .filter(|d| d.note == i && !d.always_restore);
+            if sticker.is_some()
+                || state.source.is_some_and(|(n, _)| n == i)
+                || state.pressed.is_some_and(|(n, _, _)| n == i)
+            {
+                if let Some(r) = crate::win_style::window_rect(ctx) {
+                    state.release_point = Some((i, r.min + p.to_vec2() * ctx.pixels_per_point()));
+                    if let Some(d) = sticker {
+                        d.saw_down = true;
+                    }
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                }
+            }
+        }
         // Input backends may deliver both movement and release in one
         // frame. Use the actual release point before the cursor moves on.
         if ui.input(|v| v.pointer.primary_pressed()) {
@@ -93,10 +130,30 @@ impl App {
                     .input(|v| v.pointer.interact_pos())
                     .filter(|p| p.distance(start) > 6.)
                 {
+                    state.copy_on_release = Some(
+                        ui.input(|v| {
+                            v.events
+                                .iter()
+                                .find_map(|event| match event {
+                                    egui::Event::PointerButton {
+                                        button: egui::PointerButton::Primary,
+                                        pressed: false,
+                                        modifiers,
+                                        ..
+                                    } => Some(modifiers.ctrl),
+                                    _ => None,
+                                })
+                                .unwrap_or(v.modifiers.ctrl)
+                        }) || crate::system::ctrl_down(),
+                    );
                     if let Some(slot) = strip.slot(p) {
                         state.local_drop = Some((note, id, slot));
-                        ctx.request_repaint_of(egui::ViewportId::ROOT);
+                    } else if !ui.ctx().screen_rect().contains(p) {
+                        state.source = Some((note, id));
+                    } else {
+                        state.clear();
                     }
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
                 }
             }
         }
@@ -133,40 +190,58 @@ impl App {
     pub(super) fn poll_tab_drag(&mut self, ctx: &egui::Context) {
         let state = &mut self.studio.tab_drag;
         if let Some((note, id, index)) = state.local_drop.take() {
+            let copy = state.copy_on_release.unwrap_or(false);
             state.clear();
             if self.tab_window(note) {
-                self.move_tabs(note, Some(id), Slot { note, index }, ctx.input(|v| v.time));
+                self.drop_tab(note, id, Slot { note, index }, copy, ctx.input(|v| v.time));
             }
             ctx.request_repaint();
             return;
         }
         state.target = None;
+        state.preview = None;
         let drag = state.source;
-        let carried = self
-            .studio
-            .drag
-            .as_ref()
-            .filter(|d| !d.always_restore && d.carry.is_some());
+        let carried = self.studio.drag.as_ref().filter(|d| {
+            !d.always_restore
+                && (d.carry.is_some() || state.release_point.is_some_and(|(i, _)| i == d.note))
+        });
         if drag.is_none() && carried.is_none() {
             state.scrolling = None;
+            state.release_point = None;
             return;
         }
         let down = crate::system::left_button_down();
-        if drag.is_some() && !down {
-            let now = ctx.input(|v| v.time);
-            if now - *state.released.get_or_insert(now) < 0.045 {
-                ctx.request_repaint_after(std::time::Duration::from_millis(16));
-                return;
-            }
-        }
         let Some((x, y)) = crate::system::cursor_pos() else {
             if !down {
                 state.clear();
             }
             return;
         };
-        let p = Pos2::new(x as f32, y as f32);
-        let skip = carried.and_then(|d| d.carry.as_ref()).map(|c| c.hwnd);
+        let mut p = Pos2::new(x as f32, y as f32);
+        let mut copy = drag.is_some() && crate::system::ctrl_down();
+        if drag.is_some() && !down {
+            let now = ctx.input(|v| v.time);
+            let &(when, pos, ctrl) = &*state.released.get_or_insert((now, p, copy));
+            if now - when < 0.045 {
+                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                return;
+            }
+            p = pos;
+            copy = state.copy_on_release.unwrap_or(ctrl);
+        }
+        if !down {
+            if let Some((_, point)) = state.release_point.take().filter(|(n, _)| {
+                drag.is_some_and(|(i, _)| i == *n) || carried.is_some_and(|d| d.note == *n)
+            }) {
+                p = point;
+            }
+        }
+        let skip = carried.and_then(|d| {
+            d.carry
+                .as_ref()
+                .map(|c| c.hwnd)
+                .or_else(|| self.studio.windows.get(&d.note)?.hwnd)
+        });
         #[cfg(windows)]
         let top = crate::win_style::window_under_drag(p, skip);
         #[cfg(not(windows))]
@@ -209,6 +284,45 @@ impl App {
         }
         self.studio.tab_drag.target = target;
         if down {
+            let source = drag.map(|(i, id)| (i, Some(id))).or_else(|| {
+                carried
+                    .filter(|_| target.is_some() || scroll.is_some())
+                    .map(|d| (d.note, None))
+            });
+            if let Some((i, id)) = source {
+                if let Some(n) = self
+                    .data
+                    .notes
+                    .get(i)
+                    .filter(|n| !n.locked && !n.deleted && !n.purged)
+                {
+                    let label = if let Some(id) = id {
+                        n.document
+                            .tabs
+                            .iter()
+                            .find(|t| t.id == id)
+                            .map(|t| t.title.clone())
+                    } else if !n.close_locked {
+                        let title = if n.title.trim().is_empty() {
+                            "새 메모"
+                        } else {
+                            n.title.as_str()
+                        };
+                        Some(if n.document.tabs.len() > 1 {
+                            format!("{}개 · {title}", n.document.tabs.len())
+                        } else {
+                            title.into()
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(label) = label {
+                        let label = if copy { format!("+  {label}") } else { label };
+                        self.studio.tab_drag.preview = Some(i);
+                        self.studio.edge.show_tab_drag(ctx, p, n.color, &label);
+                    }
+                }
+            }
             let old = self.studio.tab_drag.scrolling;
             self.studio.tab_drag.scrolling = scroll.map(|(i, right)| {
                 let mut next = old
@@ -231,7 +345,7 @@ impl App {
             return;
         }
         if let Some(slot) = target {
-            self.move_tabs(i, Some(id), slot, now);
+            self.drop_tab(i, id, slot, copy, now);
         } else if !over_memo {
             // Crossing the border by a few pixels is easy on a low tab row.
             #[cfg(windows)]
@@ -243,15 +357,53 @@ impl App {
                     return;
                 }
             }
-            self.detach_tab(i, id, p, ctx.zoom_factor(), now);
+            self.detach_tab(i, id, p, ctx.zoom_factor(), now, copy);
         }
         ctx.request_repaint();
     }
 
-    fn detach_tab(&mut self, src: usize, id: u64, p: Pos2, zoom: f32, now: f64) {
+    fn drop_tab(&mut self, src: usize, id: u64, dest: Slot, copy: bool, now: f64) -> bool {
+        if !copy {
+            return self.move_tabs(src, Some(id), dest, now);
+        }
+        let Slot { note: dst, index } = dest;
+        if [src, dst].into_iter().any(|i| {
+            self.data
+                .notes
+                .get(i)
+                .is_none_or(|n| n.deleted || n.locked || n.purged)
+        }) || index > self.data.notes[dst].document.tabs.len()
+        {
+            return false;
+        }
+        let n = &mut self.data.notes[src];
+        n.document.prepare_tabs(&mut n.body, now);
+        let Some(tab) = n
+            .document
+            .tabs
+            .iter()
+            .find(|t| t.id == id && !t.hidden)
+            .cloned()
+        else {
+            return false;
+        };
+        let n = &mut self.data.notes[dst];
+        n.document.prepare_tabs(&mut n.body, now);
+        n.document.copy_tab_at(index, &tab, now);
+        n.body.clone_from(&n.document.tabs[0].body);
+        n.has_image = n.document.has_images();
+        n.has_table = n.document.has_tables();
+        if let Some(w) = self.studio.windows.get_mut(&dst) {
+            w.focus = true;
+        }
+        self.save_soon();
+        true
+    }
+
+    fn detach_tab(&mut self, src: usize, id: u64, p: Pos2, zoom: f32, now: f64, copy: bool) {
         let n = &self.data.notes[src];
         let tabs = &n.document.tabs;
-        if tabs.len() < 2 || n.deleted || n.locked || n.purged {
+        if (tabs.len() < 2 && !copy) || n.deleted || n.locked || n.purged {
             return;
         }
         let Some(tab) = tabs.iter().find(|t| t.id == id && !t.hidden) else {
@@ -272,13 +424,14 @@ impl App {
             w.place = Some(p - Vec2::new(40., 18.) * zoom);
             w.fit_place = true;
         }
-        self.move_tabs(
+        self.drop_tab(
             src,
-            Some(id),
+            id,
             Slot {
                 note: dest,
                 index: 0,
             },
+            copy,
             now,
         );
     }

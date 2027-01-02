@@ -65,6 +65,7 @@ pub(super) struct NewPicture {
     pub name: String,
     pub size: [usize; 2],
     pub pixels: Vec<u8>,
+    pub gif: Option<std::sync::Arc<[u8]>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

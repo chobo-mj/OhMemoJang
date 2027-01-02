@@ -104,7 +104,7 @@ fn tear_off_preserves_pins_and_only_creates_one_new_window() {
     let id = tab.id;
     tab.insert_table(0..0, Table::new(1, 1));
     a.extra.pinned_content.insert((i, id, 0, false));
-    a.detach_tab(i, id, Pos2::new(-800., 300.), 1.5, 2.);
+    a.detach_tab(i, id, Pos2::new(-800., 300.), 1.5, 2., false);
     let n = &a.data.notes[count];
     assert_eq!(n.title, "계획");
     assert!(n.body.ends_with("둘째"));
@@ -116,7 +116,7 @@ fn tear_off_preserves_pins_and_only_creates_one_new_window() {
     assert!(!a.extra.pinned_content.contains(&(i, id, 0, false)));
     assert!(a.studio.windows[&count].place.unwrap().x < 0.);
     let last = a.data.notes[i].document.tabs[0].id;
-    a.detach_tab(i, last, Pos2::ZERO, 1., 3.);
+    a.detach_tab(i, last, Pos2::ZERO, 1., 3., false);
     assert_eq!(a.data.notes.len(), count + 1);
 }
 
@@ -136,6 +136,27 @@ fn locked_deleted_or_stale_drop_never_changes_either_document() {
     assert_eq!(a.data.notes[i].document.tabs.len(), 2);
     assert_eq!(a.data.notes[j].document.tabs.len(), 1);
     assert!(!a.data.notes[i].deleted);
+}
+
+#[test]
+fn ctrl_drop_duplicates_in_place_across_notes_and_outside() {
+    let (mut app, i, j) = setup();
+    let id = app.data.notes[i].document.tabs[1].id;
+    assert!(app.drop_tab(i, id, Slot { note: i, index: 0 }, true, 1.));
+    assert_eq!(app.data.notes[i].body, "둘째");
+    assert_eq!(app.data.notes[i].document.tabs[0].title, "계획 2");
+    assert_eq!(app.data.notes[i].document.tabs[2].id, id);
+    assert!(app.drop_tab(i, id, Slot { note: j, index: 1 }, true, 2.));
+    assert_eq!(app.data.notes[j].document.tabs[1].title, "계획");
+    assert_eq!(app.data.notes[i].document.tabs.len(), 3);
+    assert_eq!(app.data.notes[j].project, Some(0));
+    let k = app.new_sticker();
+    let only = app.data.notes[k].document.tabs[0].id;
+    app.data.notes[k].body = "하나".into();
+    app.detach_tab(k, only, Pos2::ZERO, 1., 3., true);
+    assert_eq!(app.data.notes[k + 1].body, "하나");
+    assert!(!app.data.notes[k].deleted);
+    assert_eq!(app.data.notes[k].body, "하나");
 }
 
 #[test]

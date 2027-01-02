@@ -4,7 +4,7 @@
 //! Data lives in `data.db` (SQLite) in the data folder (by default
 //! `%APPDATA%\OhMemoJang\data`): one row per memo plus one row for the
 //! rest (projects, wiki tree, settings, open memo windows). Pictures are PNG
-//! files named by their content (`images\<hash>.png`), written once and never
+//! or original GIF files named by their content, written once and never
 //! deleted; a saved picture is read back only while it is on screen, and lists
 //! use small cached thumbnails (`images\thumbs`).
 //!
@@ -757,7 +757,7 @@ pub fn use_image_dir(dir: &Path) {
     }
 }
 
-fn find_image(file: &str) -> Option<PathBuf> {
+pub(crate) fn find_image(file: &str) -> Option<PathBuf> {
     if file.is_empty() || file.contains(['/', '\\']) {
         return None;
     }
@@ -809,7 +809,11 @@ const THUMB: u32 = 320;
 pub fn thumbnail(p: &Picture) -> Option<egui::ColorImage> {
     let cached = find_image(&p.file).and_then(|f| {
         let thumbs = f.parent()?.join("thumbs");
-        Some((thumbs.join(&p.file), thumbs))
+        let mut path = thumbs.join(&p.file);
+        if p.file.ends_with(".gif") {
+            path.set_extension("gif.png");
+        }
+        Some((path, thumbs))
     });
     if let Some((path, _)) = &cached {
         if let Ok(img) = image::open(path) {
@@ -851,9 +855,14 @@ fn name_picture(p: &mut Picture) -> bool {
     }
     if p.file.is_empty() {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        p.pixels.hash(&mut h);
-        (p.width, p.height).hash(&mut h);
-        p.file = format!("{:016x}.png", h.finish());
+        if let Some(bytes) = &p.gif {
+            bytes.hash(&mut h);
+            p.file = format!("{:016x}.gif", h.finish());
+        } else {
+            p.pixels.hash(&mut h);
+            (p.width, p.height).hash(&mut h);
+            p.file = format!("{:016x}.png", h.finish());
+        }
     }
     true
 }
@@ -864,7 +873,11 @@ fn write_picture(dir: &Path, p: &writer::NewPicture) -> Result<(), String> {
     let path = images.join(&p.name);
     let size = (p.size[0] as u32, p.size[1] as u32);
     // One cut short by a power failure is written again.
-    if image::image_dimensions(&path).is_ok_and(|d| d == size) {
+    if image::image_dimensions(&path).is_ok_and(|d| d == size)
+        && p.gif
+            .as_ref()
+            .is_none_or(|b| std::fs::metadata(&path).is_ok_and(|m| m.len() == b.len() as u64))
+    {
         return Ok(());
     }
     std::fs::create_dir_all(&images).map_err(|e| e.to_string())?;
@@ -872,15 +885,19 @@ fn write_picture(dir: &Path, p: &writer::NewPicture) -> Result<(), String> {
     let tmp = images.join(format!("{}.tmp", p.name));
     let written = (|| {
         let mut file = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
-        image::write_buffer_with_format(
-            &mut file,
-            &p.pixels,
-            size.0,
-            size.1,
-            image::ExtendedColorType::Rgba8,
-            image::ImageFormat::Png,
-        )
-        .map_err(std::io::Error::other)?;
+        if let Some(bytes) = &p.gif {
+            std::io::Write::write_all(&mut file, bytes)?;
+        } else {
+            image::write_buffer_with_format(
+                &mut file,
+                &p.pixels,
+                size.0,
+                size.1,
+                image::ExtendedColorType::Rgba8,
+                image::ImageFormat::Png,
+            )
+            .map_err(std::io::Error::other)?;
+        }
         file.into_inner()?.sync_all()?;
         rename(&tmp, &path)
     })();
@@ -1313,7 +1330,12 @@ impl App {
                     pictures.push(writer::NewPicture {
                         name: p.file.clone(),
                         size: [p.width, p.height],
-                        pixels: p.pixels.clone(),
+                        pixels: if p.gif.is_some() {
+                            vec![]
+                        } else {
+                            p.pixels.clone()
+                        },
+                        gif: p.gif.clone(),
                     });
                 }
             }
@@ -1334,6 +1356,7 @@ impl App {
                 if let Block::Picture(p) = b {
                     if names.contains(&p.file) {
                         p.pixels = Vec::new();
+                        p.gif = None;
                     }
                 }
             }

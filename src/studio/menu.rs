@@ -515,7 +515,7 @@ impl App {
                     }
                     crate::float::keep_open(ui);
                 }
-                if tile(ui, Icon::Lock, "잠금", false).clicked() {
+                if tile(ui, Icon::Lock, "비밀", false).clicked() {
                     self.ask_lock(i);
                     done = true;
                 }
@@ -956,7 +956,7 @@ mod tests {
             "크게",
             "복제",
             "위키",
-            "잠금",
+            "비밀",
             "삭제",
             "프로젝트",
             "모두 닫기",

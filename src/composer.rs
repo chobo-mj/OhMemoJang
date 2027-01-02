@@ -9,11 +9,16 @@ use std::{hash::Hash, ops::Range, path::Path};
 
 mod cell_look;
 mod flow;
+mod gif;
 mod links;
+mod tab_clipboard;
 mod table_bar;
 mod transfer;
 use cell_look::{Look, Looks};
-pub(crate) use flow::release as release_layouts;
+pub(crate) fn release_layouts(ctx: &egui::Context) {
+    flow::release(ctx);
+    gif::release(ctx.input(|i| i.time));
+}
 
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Format {
@@ -281,6 +286,8 @@ pub struct Picture {
     instance: u64,
     pub name: String,
     pub pixels: Vec<u8>,
+    /// Original animation until storage has written it. Pixels are the poster.
+    pub(crate) gif: Option<std::sync::Arc<[u8]>>,
     pub width: usize,
     pub height: usize,
     pub scale: f32,
@@ -294,6 +301,14 @@ pub struct Picture {
     texture_used: f64,
 }
 impl Picture {
+    pub(crate) fn duplicate(&self) -> Self {
+        Self {
+            instance: new_block_instance(),
+            texture: None,
+            texture_used: 0.,
+            ..self.clone()
+        }
+    }
     /// A picture from RGBA pixels (used when loading saved memos).
     pub fn from_rgba(
         id: u32,
@@ -308,6 +323,7 @@ impl Picture {
             instance: new_block_instance(),
             name,
             pixels,
+            gif: None,
             width: size[0],
             height: size[1],
             scale,
@@ -1662,11 +1678,28 @@ pub fn font_panel(ui: &mut egui::Ui, c: &mut FontChoice, sample: &str) -> bool {
             let mut query = ui
                 .data(|d| d.get_temp::<String>(search))
                 .unwrap_or_default();
+            let field = search.with("input");
+            let filtered = |query: &str| {
+                let filter = query.trim().to_lowercase();
+                crate::fonts::choices()
+                    .iter()
+                    .filter(|name| filter.is_empty() || name.to_lowercase().contains(&filter))
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+            };
+            let mut matches = filtered(&query);
+            let navigate = ui.memory(|m| m.focused().is_none_or(|id| id == field));
+            let jumped = if navigate {
+                crate::fonts::step(ui, &matches, &mut c.font_name)
+            } else {
+                None
+            };
             let changed = ui
                 .horizontal(|ui| {
                     ui.strong("글꼴");
                     ui.add(
                         egui::TextEdit::singleline(&mut query)
+                            .id(field)
                             .hint_text("이름 검색")
                             .desired_width(114.),
                     )
@@ -1674,13 +1707,9 @@ pub fn font_panel(ui: &mut egui::Ui, c: &mut FontChoice, sample: &str) -> bool {
                 })
                 .inner;
             if changed {
+                matches = filtered(&query);
                 ui.data_mut(|d| d.insert_temp(search, query.clone()));
             }
-            let filter = query.trim().to_lowercase();
-            let matches: Vec<_> = crate::fonts::choices()
-                .iter()
-                .filter(|name| filter.is_empty() || name.to_lowercase().contains(&filter))
-                .collect();
             egui::Frame::NONE
                 .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
                 .corner_radius(4.)
@@ -1693,6 +1722,10 @@ pub fn font_panel(ui: &mut egui::Ui, c: &mut FontChoice, sample: &str) -> bool {
                         .auto_shrink([false, false]);
                     let list = if changed {
                         list.vertical_scroll_offset(0.)
+                    } else if let Some(k) = jumped {
+                        list.vertical_scroll_offset(
+                            k.saturating_sub(2) as f32 * (23. + ui.spacing().item_spacing.y),
+                        )
                     } else {
                         list
                     };
@@ -1705,13 +1738,13 @@ pub fn font_panel(ui: &mut egui::Ui, c: &mut FontChoice, sample: &str) -> bool {
                             for &name in &matches[rows] {
                                 let face = font_id(ui, 14., name, false);
                                 let label = egui::SelectableLabel::new(
-                                    &c.font_name == name,
+                                    c.font_name == name,
                                     RichText::new(name).font(face),
                                 );
                                 let r = ui.add_sized([ui.available_width(), 23.], label);
                                 if r.on_hover_text(name).clicked() {
-                                    c.font_name.clone_from(name);
-                                    ui.data_mut(|d| d.remove::<String>(search));
+                                    name.clone_into(&mut c.font_name);
+                                    ui.memory_mut(|m| m.request_focus(field));
                                 }
                             }
                         });
@@ -2413,11 +2446,24 @@ fn content_impl(
                 table_pasted = true;
             }
         }
-        if !table_pasted && !text_pasted && pasted_without_text(ui) {
-            if let Some(picture) = clipboard_picture_for_paste(doc.image_scale, doc.image_fit) {
+        if !table_pasted {
+            let picture = if text_pasted {
+                // A single embedded GIF may also supply its alt text.
+                html.as_deref()
+                    .and_then(|s| gif::embedded(s, &sheet))
+                    .and_then(|b| gif::picture(b, doc.image_scale, doc.image_fit))
+            } else if pasted_without_text(ui) {
+                clipboard_picture_for_paste(doc.image_scale, doc.image_fit)
+            } else {
+                None
+            };
+            if let Some(picture) = picture {
                 pending_cursor =
                     Some(doc.tabs[doc.active].insert_picture(old_range.clone(), picture));
-                ui.input_mut(|i| i.consume_key(i.modifiers, Key::Paste));
+                ui.input_mut(|i| {
+                    i.consume_key(i.modifiers, Key::Paste);
+                    i.events.retain(|e| !matches!(e, egui::Event::Paste(_)));
+                });
             }
         }
         if let Some(id) = doc.picture_shown().filter(|_| here) {
@@ -3908,19 +3954,11 @@ fn toolbar_tools(
                                                 .max_height(220.)
                                                 .min_scrolled_height(220.)
                                                 .show(ui, |ui| {
-                                                    for name in crate::fonts::choices() {
-                                                        if ui
-                                                            .selectable_label(
-                                                                &doc.font_name == name,
-                                                                name,
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            used = true;
-                                                            doc.font_name = name.into();
-                                                            ui.memory_mut(|m| m.close_popup());
-                                                        }
-                                                    }
+                                                    used |= crate::fonts::picker(
+                                                        ui,
+                                                        &mut doc.font_name,
+                                                        false,
+                                                    );
                                                 });
                                         }
                                         Tool::Size => {
@@ -4429,7 +4467,7 @@ fn tabs(ui: &mut egui::Ui, doc: &mut Document, id: Id, mut strip: Option<&mut Ta
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                 }
                 r.clone().on_hover_text(
-                    "끌어서 순서 변경 · 다른 메모로 이동\n창 밖으로 끌어서 새 스티커 만들기",
+                    "끌어서 순서 변경 · 다른 메모로 이동\n창 밖으로 끌어서 새 스티커 만들기\nCtrl을 누른 채 놓으면 복사",
                 );
             }
             if r.clicked() {
@@ -4442,6 +4480,7 @@ fn tabs(ui: &mut egui::Ui, doc: &mut Document, id: Id, mut strip: Option<&mut Ta
                 doc.rename = Some(i);
             }
             crate::float::context_menu(&r, 200., |ui| {
+                tab_clipboard::menu(ui,doc,i);
                 if ui.button("이름 바꾸기").clicked() {
                     doc.rename = Some(i);
                     ui.close_menu();
@@ -4955,7 +4994,10 @@ fn paint_pictures(
             continue;
         };
         // Pictures are read from disk only once they scroll into view.
-        if p.texture.is_none() && ui.is_rect_visible(rect) {
+        if !ui.is_rect_visible(rect) || !output.text_clip_rect.intersects(rect) {
+            continue;
+        }
+        if p.texture.is_none() {
             if let Some(image) = p.color_image() {
                 p.texture = Some(
                     ui.ctx().load_texture(
@@ -4967,6 +5009,9 @@ fn paint_pictures(
                 );
             }
         }
+        if p.texture.is_some() && (p.gif.is_some() || p.file.ends_with(".gif")) {
+            gif::animate(ui.ctx(), p);
+        }
         if let Some(t) = &p.texture {
             p.texture_used = ui.input(|i| i.time);
             painter.image(
@@ -4975,9 +5020,6 @@ fn paint_pictures(
                 egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
                 Color32::WHITE,
             );
-        }
-        if !output.text_clip_rect.intersects(rect) {
-            continue;
         }
         let r = ui
             .interact(
@@ -7130,6 +7172,17 @@ fn picture_from_file(path: &Path, scale: f32, fit: bool) -> Result<Picture, Stri
         .map_err(|e| e.to_string())?
         .with_guessed_format()
         .map_err(|e| e.to_string())?;
+    if reader.format() == Some(image::ImageFormat::Gif) {
+        let mut p = gif::read(path)
+            .and_then(|b| gif::picture(b, scale, fit))
+            .ok_or("GIF를 읽을 수 없어요. 16 MB, 400만 화소 이하의 GIF를 사용하세요")?;
+        p.name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into();
+        return Ok(p);
+    }
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
@@ -7137,7 +7190,7 @@ fn picture_from_file(path: &Path, scale: f32, fit: bool) -> Result<Picture, Stri
     reader.limits(limits);
     let img = reader
         .decode()
-        .map_err(|_| "PNG/JPEG 이미지를 읽을 수 없어요")?
+        .map_err(|_| "PNG/JPEG/GIF 이미지를 읽을 수 없어요")?
         .to_rgba8();
     Ok(Picture {
         instance: new_block_instance(),
@@ -7149,6 +7202,7 @@ fn picture_from_file(path: &Path, scale: f32, fit: bool) -> Result<Picture, Stri
         width: img.width() as usize,
         height: img.height() as usize,
         pixels: img.into_raw(),
+        gif: None,
         scale,
         fit,
         file: String::new(),
@@ -7159,6 +7213,9 @@ fn picture_from_file(path: &Path, scale: f32, fit: bool) -> Result<Picture, Stri
 }
 fn picture_from_clipboard(scale: f32, fit: bool) -> Result<Picture, String> {
     let mut clipboard = crate::clipboard_copy::Clipboard::new().map_err(|e| e.to_string())?;
+    if let Some(p) = gif::clipboard(&mut clipboard, scale, fit) {
+        return Ok(p);
+    }
     let image = clipboard
         .get_image()
         .map_err(|_| "클립보드에 이미지가 없어요".to_string())?;
@@ -7171,6 +7228,7 @@ fn picture_from_clipboard(scale: f32, fit: bool) -> Result<Picture, String> {
         width: image.width,
         height: image.height,
         pixels: image.bytes.into_owned(),
+        gif: None,
         scale,
         fit,
         file: String::new(),
@@ -9066,6 +9124,7 @@ mod inline_picture_tests {
             instance: new_block_instance(),
             name: "test".into(),
             pixels: vec![255; w * h * 4],
+            gif: None,
             width: w,
             height: h,
             scale: 1.,
@@ -11396,6 +11455,7 @@ mod paste_focus_tests {
             instance: new_block_instance(),
             name: "붙여 넣은 이미지".into(),
             pixels: vec![255; 2 * 2 * 4],
+            gif: None,
             width: 2,
             height: 2,
             scale: 1.,

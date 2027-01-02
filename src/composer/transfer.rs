@@ -25,6 +25,12 @@ impl Document {
     }
 
     pub(crate) fn finish_tabs(&mut self, body: &mut String, active: usize) {
+        body.clone_from(&self.tabs[0].body);
+        self.first_tab_changed = false;
+        self.select_after_transfer(active);
+    }
+
+    pub(super) fn select_after_transfer(&mut self, active: usize) {
         self.active = active.min(self.tabs.len() - 1);
         if self.tabs[self.active].hidden {
             self.active = self
@@ -34,8 +40,6 @@ impl Document {
                 .unwrap_or(self.active);
             self.tabs[self.active].hidden = false;
         }
-        body.clone_from(&self.tabs[0].body);
-        self.first_tab_changed = false;
         self.tab_scroll = self.tabs[..self.active]
             .iter()
             .filter(|t| !t.hidden)
